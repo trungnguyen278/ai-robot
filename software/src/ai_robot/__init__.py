@@ -12,10 +12,14 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from ai_robot.core.versions import from_python
+
 
 def software_version() -> str:
-    """The version of the installed package, or ``"(not installed)"``."""
+    """The version of the installed package, in SemVer 2.0.0, as the cloud link orders it
+    (platform/protocols/cloud/README.md, Update required): ``0.8.0rc1`` is ``0.8.0-rc.1``.
+    ``"(not installed)"`` when it runs from source, which SemVer cannot read."""
     try:
-        return version("ai-robot")
+        return from_python(version("ai-robot"))
     except PackageNotFoundError:
         return "(not installed)"

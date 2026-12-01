@@ -20,6 +20,7 @@ from ai_robot.core.data import frozen
 from ai_robot.ports.body import BatteryStatus
 from ai_robot.ports.cloud import Capability, CloudPart, ConversationAudio, EventKind, RobotPart
 from ai_robot.ports.screen import Panel, scene_data
+from ai_robot.ports.updates import UpdateState
 
 
 class InteractionState(StrEnum):
@@ -274,11 +275,24 @@ class RobotEvent(Message):
 
 @dataclass(frozen=True, slots=True)
 class CloudStatus(Message):
-    """Whether a session with the cloud is open, and whether it has conversations: the
-    robot offered them and the cloud takes them. Published by cloud on every change."""
+    """Whether a session with the cloud is open; whether it has conversations: the robot
+    offered them and the cloud takes them; and whether the cloud requires an update of
+    the robot (platform/protocols/cloud/README.md, Update required). Published by cloud
+    on every change."""
 
     online: bool
     conversations: bool = False
+    update_required: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatesChanged(Message):
+    """The robot's updates, as the cloud sees them (platform/protocols/cloud/README.md,
+    Updates): ``available`` only when newer than the robot's software, and the last
+    failed install until another starts. Published by updates once it has started, and
+    on every change; read by cloud."""
+
+    update: UpdateState
 
 
 # ---- Conversations (platform/protocols/cloud/README.md, Conversations) ----

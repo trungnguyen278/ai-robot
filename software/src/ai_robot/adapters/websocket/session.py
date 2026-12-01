@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 # Fixed by the protocol (platform/protocols/cloud/README.md and schema.json).
 MAX_MESSAGE = 1 << 20  # bytes in a message
 MAX_ERROR = 1024  # characters in an error's message
+# The fields of the hello that device.changed changes (device.changed).
+CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update")
 
 # How this implementation works, which nobody needs to tune.
 DROP_REPORT = 10.0  # seconds between two reports of dropped messages
@@ -87,6 +89,10 @@ class Session:
         self.sent = 0  # the number of the last message the robot sent
         self.received = 0  # the number of the last message received from the cloud
         self.kept: deque[tuple[int, str]] = deque()  # sent, and not yet received
+        # What the cloud holds of each changeable field, once it has every message the
+        # robot sent: the field's value, and the number of the last message that set it (0
+        # for the hello).
+        self.told: dict[str, tuple[int, Any]] = {}
         self.connection: Carrier | None = None
         self.mcp = McpServer(
             number=number,
@@ -158,8 +164,25 @@ class Session:
             self.send({"type": "event", "name": name, "time": instant(when), "data": data})
 
     def changed(self, fields: Mapping[str, Any]) -> None:
-        """Tell the cloud what the owner changed: ``device.changed``."""
-        self.send({"type": "device.changed", **fields})
+        """Tell the cloud what changed: ``device.changed``."""
+        number = self.send({"type": "device.changed", **fields})
+        if number is not None:
+            for name, value in fields.items():
+                self.told[name] = number, value
+
+    def greeted(self, hello: Mapping[str, Any], received: int) -> None:
+        """The cloud applies the robot's ``hello``, then each message sent after
+        ``received``, which the robot sends again: a field that one of those sets holds
+        the last such value, and the others the hello's (Resuming a session, What changed
+        while the connection was lost)."""
+        for name in CHANGEABLE:
+            if name in hello and self.told.get(name, (0, None))[0] <= received:
+                self.told[name] = 0, hello[name]
+
+    def holds(self) -> dict[str, Any]:
+        """What the cloud holds of the changeable fields, once it has every message the
+        robot sent."""
+        return {name: value for name, (_, value) in self.told.items()}
 
     def acknowledge(self, received: int) -> None:
         """The cloud has received every message up to ``received``: forget them."""

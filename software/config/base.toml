@@ -30,13 +30,16 @@ shutdown_step_timeout = 5.0  # seconds each step of the shutdown may take before
 [modules]
 # Started in this order and stopped in reverse. settings comes before the modules that
 # have settings, so that they apply the owner's choices before they start working.
+# updates comes before cloud, so that the robot's first hello says how its updates go.
 # reset comes after cloud, so that its action ends the settings' About section. motion
 # comes last, so it is the first to stop: the body is made safe before anything else
 # shuts down.
 enabled = [
-  "system", "settings", "voice", "vision", "screen", "setup", "cloud", "reset", "behavior",
-  "motion",
+  "system", "settings", "voice", "vision", "screen", "setup", "updates", "cloud", "reset",
+  "behavior", "motion",
 ]
+# Modules of `enabled` that a profile, or local.toml, leaves out without repeating the list.
+disabled = []
 
 [modules.system]
 battery_interval = 5.0  # seconds between battery reports
@@ -247,6 +250,27 @@ bound = true
 [ports.binding.file]
 # In the robot's state directory (XDG's, in the home of the user who runs it).
 path = "~/.local/state/ai-robot/binding.json"
+
+# The robot's updater (docs/decisions/0014-updates.md): the channel it follows, what that
+# channel offers, and the install under way. "sim" follows a channel that offers `offers`,
+# and installs nothing.
+[ports.updater]
+adapter = "sim"
+
+[ports.updater.sim]
+channel = "stable"  # the channel it follows: stable or beta (docs/decisions/0014)
+automatic = true  # whether the owner allows it to install updates by itself; on as shipped
+offers = ""  # the newest version its channel offers, in SemVer; "" for none
+
+# Where the robot keeps its last failed install across its restarts, until another
+# install starts (platform/protocols/cloud/README.md, Updates). "sim" keeps it in memory;
+# "file" keeps it in a file, on the robot's data partition, which a factory reset erases.
+[ports.update_record]
+adapter = "sim"
+
+[ports.update_record.file]
+# In the robot's state directory (XDG's, in the home of the user who runs it).
+path = "~/.local/state/ai-robot/update.json"
 
 # How the robot erases itself in a factory reset (docs/decisions/0023-factory-reset.md).
 # "sim" erases nothing and starts the robot again; "files" erases the files and folders

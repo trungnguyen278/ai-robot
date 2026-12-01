@@ -44,6 +44,7 @@ from ai_robot.messages import (
     RobotEvent,
     SettingChanged,
     SettingOffered,
+    UpdatesChanged,
 )
 from ai_robot.modules.cloud import REGISTRATION_TYPE, CloudModule
 from ai_robot.modules.screen import ScreenModule, capabilities, load_vocabulary
@@ -63,6 +64,7 @@ from ai_robot.ports import (
     SafetyClass,
     Speech,
     Trigger,
+    UpdateState,
     Voice,
 )
 
@@ -791,6 +793,47 @@ def test_the_cloud_learns_what_the_robot_is_and_its_locale() -> None:
             bus.publish(LocaleChanged(("en", "vi"), "Asia/Ho_Chi_Minh"))
             await until(lambda: cloud.device is not None and cloud.device.languages[0] == "en")
             assert cloud.device.time_zone == "Asia/Ho_Chi_Minh"
+
+    asyncio.run(main())
+
+
+def test_the_cloud_learns_how_the_robots_updates_go() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        described: list[DeviceInfo] = []
+        describe = cloud.describe
+
+        async def recording(device: DeviceInfo) -> None:
+            described.append(device)
+            await describe(device)
+
+        cloud.describe = recording  # type: ignore[method-assign]
+        stable = UpdateState("stable", True, "99.0.0")
+        bus.publish(UpdatesChanged(stable))  # the updates module, which starts before
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            # The first session already says it: the link was never told less.
+            assert [device.update for device in described] == [stable]
+            beta = UpdateState("beta", True)
+            bus.publish(UpdatesChanged(beta))
+            await until(lambda: cloud.device is not None and cloud.device.update == beta)
+
+    asyncio.run(main())
+
+
+def test_the_modules_hear_when_the_cloud_requires_an_update() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        statuses = bus.subscribe(CloudStatus)
+        cloud.require_update()  # before the robot connects: it stays offline
+        async with running(lamp, module):
+            required = CloudStatus(False, update_required=True)
+            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == required
+            cloud.require_update(False)
+            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == CloudStatus(True)
+            cloud.require_update(False)  # nothing changed
+            cloud.require_update()
+            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == required
 
     asyncio.run(main())
 

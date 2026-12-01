@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 """ai-platform's test vectors (``platform/vectors/``, whose README says how to run them):
-texts that every side's JSON reader takes or refuses alike, and messages that every side's
-schema check finds valid or invalid alike, each within its file's ``seconds``."""
+texts that every side's JSON reader takes or refuses alike, messages that every side's
+schema check finds valid or invalid alike, and versions that every side orders alike, each
+within its file's ``seconds``."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import time
@@ -16,6 +18,7 @@ import pytest
 
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, read_json
+from ai_robot.core.versions import newer, precedence
 
 
 def _file(name: str) -> dict[str, Any]:
@@ -27,6 +30,7 @@ def _file(name: str) -> dict[str, Any]:
 
 READING = _file("reading")
 VALIDATING = _file("validating")
+VERSIONS = _file("versions")
 
 
 def _bytes(vector: dict[str, Any]) -> bytes:
@@ -112,6 +116,39 @@ def test_each_message_is_checked_as_every_side_checks_it(vector: dict[str, Any])
 def test_some_messages_name_the_keyword_they_break() -> None:
     """Else a check of the keywords above would pass without a vector to run it."""
     assert any("keyword" in vector for vector in VALIDATING["vectors"])
+
+
+@pytest.mark.parametrize("vector", _ids(VERSIONS))
+def test_each_version_is_ordered_as_every_side_orders_it(vector: dict[str, Any]) -> None:
+    versions = vector["versions"]
+    started = time.perf_counter()
+    keys = [precedence(version) for version in versions]
+    if vector["result"] == "unreadable":
+        assert keys == [None] * len(versions)
+        assert all(newer("0.0.0-0", than=version) for version in versions)  # below the lowest
+    else:
+        assert None not in keys
+        pairs = list(itertools.pairwise(versions))
+        if vector["result"] == "ascending":
+            assert all(newer(after, than=before) for before, after in pairs)
+            assert not any(newer(before, than=after) for before, after in pairs)
+        else:
+            assert vector["result"] == "equal"
+            assert len(set(keys)) == 1
+            assert not any(newer(a, than=b) or newer(b, than=a) for a, b in pairs)
+    assert time.perf_counter() - started <= VERSIONS["seconds"]
+
+
+@pytest.mark.parametrize("vector", _ids(VERSIONS))
+def test_the_link_takes_exactly_the_versions_that_semver_reads(vector: dict[str, Any]) -> None:
+    """The cloud link's ``$defs/semver`` (the robot validates no other protocol of
+    ``protocols``)."""
+    assert "cloud" in VERSIONS["protocols"]
+    schema = _schema("cloud", "semver")
+    for version in vector["versions"]:
+        started = time.perf_counter()
+        assert (schema.problem(version) is None) == (precedence(version) is not None), version
+        assert time.perf_counter() - started <= VERSIONS["seconds"]
 
 
 def _keyword(problem: str) -> str | None:

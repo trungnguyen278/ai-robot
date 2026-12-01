@@ -81,17 +81,14 @@ class App:
                 f"app.shutdown_step_timeout must be a positive number of seconds, got {timeout!r}"
             )
 
-        enabled = modules_table.get("enabled", [])
-        if not isinstance(enabled, list) or not all(isinstance(name, str) for name in enabled):
-            raise ConfigError("modules.enabled must be a list of module names")
+        enabled = _module_names(modules_table, "enabled")
+        # What a profile, or one machine, leaves out, without repeating the whole list.
+        disabled = _module_names(modules_table, "disabled")
         classes: dict[str, type[Module]] = {}
         owners: dict[str, str] = {}
         for name in enabled:
-            if name not in MODULES:
-                known = ", ".join(sorted(MODULES))
-                raise ConfigError(f"modules.enabled: unknown module {name!r} (known: {known})")
-            if name in classes:
-                raise ConfigError(f"modules.enabled: {name!r} is listed twice")
+            if name in disabled:
+                continue
             classes[name] = cls = import_object(MODULES[name])
             for port in cls.owns:
                 if port in owners:
@@ -264,6 +261,20 @@ async def _cleanup(step: Coroutine[Any, Any, None], what: str, timeout: float) -
         log.error("%s took more than %s s; moving on", what, timeout)
     elif not task.cancelled() and task.exception() is not None:
         log.error("error while %s", what, exc_info=task.exception())
+
+
+def _module_names(modules_table: Mapping[str, Any], key: str) -> list[str]:
+    """The list of modules at ``modules.<key>``, each known and listed once."""
+    names = modules_table.get(key, [])
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ConfigError(f"modules.{key} must be a list of module names")
+    for index, name in enumerate(names):
+        if name not in MODULES:
+            known = ", ".join(sorted(MODULES))
+            raise ConfigError(f"modules.{key}: unknown module {name!r} (known: {known})")
+        if name in names[:index]:
+            raise ConfigError(f"modules.{key}: {name!r} is listed twice")
+    return names
 
 
 def _consume(task: asyncio.Task[Any]) -> None:

@@ -41,7 +41,8 @@ class SimCloud(Cloud):
     ``open_conversation``, ``say``), as tests do. Its server knows the robot,
     whichever it is asked to ``serve``, until a test says otherwise (``forget``,
     ``recognise``). It leaves the robot's home at once, as the server forgets it,
-    unless a test makes it unreachable for that (``answers_leave``).
+    unless a test makes it unreachable for that (``answers_leave``). It requires an
+    update when a test says so (``require_update``).
     """
 
     def __init__(self) -> None:
@@ -53,6 +54,7 @@ class SimCloud(Cloud):
         self.conversing = False
         self.device: DeviceInfo | None = None
         self.may_listen = True  # whether the robot's microphones are on
+        self.update_required = False
         self._offered = False
         self.identity: Identity | None = None
         self.server: str | None = None  # the server the robot was registered with, if any
@@ -96,7 +98,9 @@ class SimCloud(Cloud):
     def _connect(self) -> None:
         """Open a session, once the robot has said what it is."""
         if self.device is not None:
-            self.online = self.knows_robot  # a server that does not know the robot opens no session
+            # A server that does not know the robot, or no longer serves its software, opens
+            # no session.
+            self.online = self.knows_robot and not self.update_required
             self._statuses.put_nowait(self._status())
 
     async def request(self) -> ToolCall | CallCancelled:
@@ -121,10 +125,13 @@ class SimCloud(Cloud):
         return await self._statuses.get()
 
     def _status(self) -> LinkStatus:
+        required = self.update_required
         if not self.online:
-            return LinkStatus(False, bound=self.knows_robot)
+            return LinkStatus(False, bound=self.knows_robot, update_required=required)
         events = frozenset(self.event_kinds)
-        return LinkStatus(True, "sim", events, self.conversing, bound=self.knows_robot)
+        return LinkStatus(
+            True, "sim", events, self.conversing, bound=self.knows_robot, update_required=required
+        )
 
     def forget(self) -> None:
         """The server no longer knows the robot, as if its owner revoked it: the session
@@ -137,6 +144,13 @@ class SimCloud(Cloud):
         """The server knows the robot again, as after set-up: a session opens."""
         self.knows_robot = True
         self.online = True
+        self._statuses.put_nowait(self._status())
+
+    def require_update(self, required: bool = True) -> None:
+        """The cloud no longer serves the robot's software, or serves it again: the
+        session ends with ``update_required``, or opens."""
+        self.update_required = required
+        self.online = self.knows_robot and not required
         self._statuses.put_nowait(self._status())
 
     async def converse(self, part: RobotPart) -> None:

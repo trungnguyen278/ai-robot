@@ -15,6 +15,7 @@ from ai_robot.core.data import Schema, frozen
 from ai_robot.ports.audio import AudioFormat
 from ai_robot.ports.base import Port
 from ai_robot.ports.identity import Identity
+from ai_robot.ports.updates import UpdateState
 
 # Names of capabilities and events, as MCP allows for tool names.
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -293,13 +294,15 @@ CloudPart = (
 class DeviceInfo:
     """What the robot tells the cloud of itself (platform/protocols/cloud/README.md,
     ``hello``): its kind and model, its languages in its owner's order, its time zone (an
-    IANA name), and the safety classes its owner allows (SEC-9)."""
+    IANA name), the safety classes its owner allows (SEC-9), and its updates, once its
+    updater has said them (``update``, Updates)."""
 
     kind: str
     model: str
     languages: tuple[str, ...]
     time_zone: str
     allowed_classes: frozenset[SafetyClass]
+    update: UpdateState | None = None
 
     def __post_init__(self) -> None:
         if not self.languages:

@@ -17,6 +17,7 @@ MODULES: dict[str, str] = {
     "settings": "ai_robot.modules.settings:SettingsModule",
     "setup": "ai_robot.modules.setup:SetupModule",
     "system": "ai_robot.modules.system:SystemModule",
+    "updates": "ai_robot.modules.updates:UpdatesModule",
     "vision": "ai_robot.modules.vision:VisionModule",
     "voice": "ai_robot.modules.voice:VoiceModule",
 }
