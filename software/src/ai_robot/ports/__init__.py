@@ -83,6 +83,14 @@ from ai_robot.ports.screen import (
 from ai_robot.ports.settings import SettingsStore
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
 from ai_robot.ports.time_zone import TimeZone
+from ai_robot.ports.updates import (
+    Install,
+    InstallError,
+    InstallState,
+    Updater,
+    UpdateRecord,
+    UpdateState,
+)
 
 # The port names used in the configuration ([ports.<name>]) and in Module.owns.
 PORT_TYPES: dict[str, type[Port]] = {
@@ -97,6 +105,8 @@ PORT_TYPES: dict[str, type[Port]] = {
     "identity": Identity,
     "binding": BindingStore,
     "settings": SettingsStore,
+    "updater": Updater,
+    "update_record": UpdateRecord,
     "factory_reset": FactoryReset,
     "setup_link": SetupLink,
     "network": Network,
@@ -142,6 +152,9 @@ __all__ = [
     "Hold",
     "Identity",
     "Image",
+    "Install",
+    "InstallError",
+    "InstallState",
     "Interrupted",
     "JoinError",
     "JoinFailure",
@@ -185,6 +198,9 @@ __all__ = [
     "Trigger",
     "TurnCancel",
     "TurnStart",
+    "UpdateRecord",
+    "UpdateState",
+    "Updater",
     "Voice",
     "VoiceActivity",
     "WakeWord",

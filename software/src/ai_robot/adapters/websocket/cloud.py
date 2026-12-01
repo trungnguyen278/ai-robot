@@ -33,6 +33,7 @@ from ai_robot.adapters.websocket.connection import (
     NOT_IN_TIME,
     PROTOCOL,
     REPLACED,
+    UPDATE_SINCE,
     Connection,
     Ending,
     version,
@@ -59,6 +60,7 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
+from ai_robot.ports.updates import UpdateState
 
 log = logging.getLogger(__name__)
 
@@ -197,13 +199,10 @@ class WebSocketCloud(Cloud):
         self.server = check_url("server", server, ("https", "http"))
 
     async def describe(self, device: DeviceInfo) -> None:
-        before, self.device = self.device, device
+        self.device = device
         self._described.set()
-        session = self.session
-        if before is not None and session is not None and self.connection is not None:
-            changes = _changes(before, device)
-            if changes:
-                session.changed(changes)
+        if self.session is not None and self.connection is not None:
+            self._correct(self.session)
         # Otherwise the next hello says it.
 
     async def listening(self, allowed: bool) -> None:
@@ -445,10 +444,10 @@ class WebSocketCloud(Cloud):
     async def _hold(self, connection: Connection) -> Ending:
         """Say hello on ``connection``, then carry the session on it until it ends."""
         assert self.device is not None and self.schema is not None
-        resuming, said = self.session, self.device
+        resuming = self.session
         declared = {kind.name for kind in self.event_kinds}
         offered = self.audio is not None
-        hello = self._hello(said, resuming)
+        hello = self._hello(self.device, resuming)
         await connection.say(hello)
         try:
             async with asyncio.timeout(self.hello_timeout):
@@ -483,9 +482,8 @@ class WebSocketCloud(Cloud):
         session.events = frozenset(answer["events"]) & declared
         session.conversations = offered and answer["conversations"]
         session.connection = self.connection = connection
-        changes = _changes(said, self.device)  # what the owner changed since the hello
-        if changes:
-            session.changed(changes)
+        session.greeted(hello, answer["received"] if answer["resumed"] else 0)
+        self._correct(session)  # what changed since the hello, after what was sent again
         while self._waiting:
             session.emit(*self._waiting.popleft())
         if self.update_required:
@@ -501,16 +499,22 @@ class WebSocketCloud(Cloud):
                 self._hurry.set()  # the leave's answer may be lost with the connection
             self._report()
 
+    def _correct(self, session: Session) -> None:
+        """Tell the cloud each field of the robot that differs from what it holds."""
+        assert self.device is not None
+        changes = _changes(session.holds(), _changeable(self.device), session.protocol)
+        if changes:
+            session.changed(changes)
+
     def _hello(self, device: DeviceInfo, resuming: Session | None) -> dict[str, Any]:
-        """The robot's ``hello``: what it is, what its owner chose, what it can say."""
+        """The robot's ``hello``: what it is, what its owner chose, what it can say, and
+        how its updates go."""
         hello: dict[str, Any] = {
             "type": "hello",
             "protocol": PROTOCOL,
             "device": {"kind": device.kind, "model": device.model, "software": software_version()},
             "time": instant(time.time()),
-            "time_zone": device.time_zone,
-            "languages": list(device.languages),
-            "allowed_classes": sorted(str(safety) for safety in device.allowed_classes),
+            **_changeable(device),
             "conversations": self.audio is not None,
             "media": [MEDIA] if self.audio is not None else [],
             "events": [
@@ -596,13 +600,39 @@ def _link_url(server: str) -> str:
     return f"{'wss' if scheme == 'https' else 'ws'}://{rest}{LINK_PATH}"
 
 
-def _changes(before: DeviceInfo, after: DeviceInfo) -> dict[str, Any]:
-    """What ``device.changed`` says: the owner's choices that differ from ``before``."""
-    changes: dict[str, Any] = {}
-    if after.languages != before.languages:
-        changes["languages"] = list(after.languages)
-    if after.time_zone != before.time_zone:
-        changes["time_zone"] = after.time_zone
-    if after.allowed_classes != before.allowed_classes:
-        changes["allowed_classes"] = sorted(str(safety) for safety in after.allowed_classes)
+def _changeable(device: DeviceInfo) -> dict[str, Any]:
+    """The fields of the robot that ``device.changed`` changes, as the hello has them."""
+    fields: dict[str, Any] = {
+        "time_zone": device.time_zone,
+        "languages": list(device.languages),
+        "allowed_classes": sorted(str(safety) for safety in device.allowed_classes),
+    }
+    if device.update is not None:
+        fields["update"] = _update(device.update)
+    return fields
+
+
+def _update(state: UpdateState) -> dict[str, Any]:
+    """The robot's ``update`` (Updates)."""
+    update: dict[str, Any] = {"channel": state.channel, "automatic": state.automatic}
+    if state.available is not None:
+        update["available"] = state.available
+    install = state.install
+    if install is not None:
+        update["install"] = {"version": install.version, "state": str(install.state)}
+        if install.progress is not None:
+            update["install"]["progress"] = install.progress
+        if install.error is not None:
+            update["install"]["error"] = str(install.error)
+    return update
+
+
+def _changes(
+    held: Mapping[str, Any], now: Mapping[str, Any], protocol: tuple[int, int]
+) -> dict[str, Any]:
+    """What ``device.changed`` says: the fields of ``now`` that differ from what the cloud
+    ``held``. It carries ``update`` only in a session of 3.8 or later."""
+    changes = {name: value for name, value in now.items() if held.get(name) != value}
+    if protocol < UPDATE_SINCE:
+        changes.pop("update", None)
     return changes

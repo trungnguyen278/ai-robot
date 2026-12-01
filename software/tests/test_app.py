@@ -191,6 +191,43 @@ def test_unknown_module(events: list[str]) -> None:
         App(config(events, ["third"])).build()
 
 
+@pytest.mark.parametrize(
+    ("key", "names", "problem"),
+    [
+        ("disabled", ["third"], r"modules\.disabled: unknown module 'third'"),
+        ("disabled", ["first", "first"], r"modules\.disabled: 'first' is listed twice"),
+        ("disabled", "first", r"modules\.disabled must be a list"),
+        ("enabled", ["first", "second", "first"], r"modules\.enabled: 'first' is listed twice"),
+    ],
+)
+def test_the_module_lists_name_each_known_module_once(
+    events: list[str], key: str, names: Any, problem: str
+) -> None:
+    table = config(events, ["first", "second"])
+    table["modules"][key] = names
+    with pytest.raises(ConfigError, match=problem):
+        App(table).build()
+
+
+def test_a_profile_leaves_out_a_module_without_repeating_the_list(shipped_config: Path) -> None:
+    table = load_config("desktop", shipped_config)
+    assert table["modules"]["disabled"] == []
+    table["modules"]["disabled"] = ["updates"]
+    app = App(table)
+    app.build()
+    enabled = table["modules"]["enabled"]
+    assert [module.name for module in app.modules] == [n for n in enabled if n != "updates"]
+    assert not {"updater", "update_record"} & set(app.adapters)
+
+
+def test_the_pi_says_nothing_of_updates_it_does_not_make(shipped_config: Path) -> None:
+    """Only a device that updates itself reports its updates (platform/protocols/cloud/
+    README.md, hello), and the Pi has no updater until its image brings RAUC's
+    (docs/decisions/0014-updates.md): the simulated one would report a channel and
+    automatic updates that are not true."""
+    assert load_config("pi", shipped_config)["modules"]["disabled"] == ["updates"]
+
+
 def test_a_module_starts_only_with_the_modules_it_needs(
     events: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

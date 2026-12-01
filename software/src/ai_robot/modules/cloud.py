@@ -40,6 +40,7 @@ from ai_robot.messages import (
     Setting,
     SettingKind,
     SettingSection,
+    UpdatesChanged,
 )
 from ai_robot.ports.binding import Binding, BindingStore
 from ai_robot.ports.body import BatteryStatus
@@ -55,6 +56,7 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
+from ai_robot.ports.updates import UpdateState
 
 M = TypeVar("M", bound=Message)
 
@@ -125,10 +127,11 @@ class CloudModule(Module):
       the microphones are on (``MicrophonesChanged``): while they are off, the cloud
       cannot open a conversation to listen.
     - What the robot is: its kind and model, its languages and time zone, which the
-      system module tells (``LocaleChanged``), and the classes its owner allows. The link
-      says them to the cloud, and what changes.
-    - ``CloudStatus`` tells the other modules when a session opens and closes, and
-      whether it has conversations.
+      system module tells (``LocaleChanged``), the classes its owner allows, and its
+      updates, which the updates module tells (``UpdatesChanged``). The link says them to
+      the cloud, and what changes.
+    - ``CloudStatus`` tells the other modules when a session opens and closes, whether
+      it has conversations, and whether the cloud requires an update.
     - The robot's ``identity`` proves who it is when the link asks the server for its
       tokens (docs/decisions/0010-device-identity.md).
     - Set-up: this module signs the robot's registration (``RegistrationRequested``,
@@ -183,7 +186,9 @@ class CloudModule(Module):
         self.conversing: ConversationOffered | None = None  # the module that holds them
         self.battery: BatteryStatus | None = None
         self.locale: LocaleChanged | None = None  # the robot's languages and time zone
+        self.update: UpdateState | None = None  # the robot's updates, once told
         self.online = False
+        self.update_required = False
         self._calls: dict[str, asyncio.Task[None]] = {}  # call id -> the task answering it
         self._results: dict[str, asyncio.Future[CapabilityResult]] = {}
         self._warned: set[str] = set()
@@ -198,6 +203,7 @@ class CloudModule(Module):
         self.batteries = self._subscribe(BatteryReport)
         self.registrations = self._subscribe(RegistrationRequested)
         self.locales = self._subscribe(LocaleChanged)
+        self.updates = self._subscribe(UpdatesChanged)
         self.microphones = self._subscribe(MicrophonesChanged)
         self.resets = self._subscribe(Resetting)
         self.resetting = False  # a factory reset began: the binding is no longer kept
@@ -225,11 +231,13 @@ class CloudModule(Module):
     async def run(self) -> None:
         # The owner's choices first: the cloud sees only the classes they allow (SEC-9).
         await self.settings.apply_pending()
-        # Take what the modules offered while they started, and the robot's locale if the
-        # system module has said it, so that the first session already lists it all; the
-        # link connects once it knows.
+        # Take what the modules offered while they started, and the robot's locale and
+        # updates if the system and updates modules have said them, so that the first
+        # session already lists it all; the link connects once it knows.
         while self.locales.pending:
             self.locale = await self.locales.get()
+        while self.updates.pending:
+            self.update = (await self.updates.get()).update
         await self._describe()
         while self.offers.pending:
             self._on_offer(await self.offers.get())
@@ -252,6 +260,7 @@ class CloudModule(Module):
             tasks.create_task(self._follow(self.said, self._say))
             tasks.create_task(self._follow(self.registrations, self._register))
             tasks.create_task(self._follow(self.locales, self._on_locale))
+            tasks.create_task(self._follow(self.updates, self._on_update))
             tasks.create_task(self._follow(self.microphones, self._on_microphones))
             tasks.create_task(self._follow(self.resets, self._on_reset))
             tasks.create_task(self.settings.serve())
@@ -352,6 +361,10 @@ class CloudModule(Module):
         self.locale = message
         await self._describe()
 
+    async def _on_update(self, message: UpdatesChanged) -> None:
+        self.update = message.update
+        await self._describe()
+
     async def _describe(self) -> None:
         """Tell the link what the robot is, once the system module has said its locale."""
         if self.locale is None:
@@ -363,6 +376,7 @@ class CloudModule(Module):
                 self.locale.languages,
                 self.locale.time_zone,
                 self.allowed,
+                self.update,
             )
         )
 
@@ -460,15 +474,16 @@ class CloudModule(Module):
             status = await self.link.status()
             if status.bound is not None and status.bound != self.binding.bound:
                 await self._bind(status.bound)
-            if status.online == self.online:
+            if (status.online, status.update_required) == (self.online, self.update_required):
                 continue
-            self.online = status.online
-            if status.online:
-                events = ", ".join(sorted(status.events)) or "none"
-                self.log.info("cloud session %s open; events: %s", status.session, events)
-            else:
-                self.log.info("cloud session closed")
-            self.bus.publish(CloudStatus(status.online, status.conversations))
+            if status.online != self.online:
+                if status.online:
+                    events = ", ".join(sorted(status.events)) or "none"
+                    self.log.info("cloud session %s open; events: %s", status.session, events)
+                else:
+                    self.log.info("cloud session closed")
+            self.online, self.update_required = status.online, status.update_required
+            self.bus.publish(CloudStatus(status.online, status.conversations, self.update_required))
 
     # ---- set-up ----
 
