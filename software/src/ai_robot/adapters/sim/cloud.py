@@ -45,6 +45,8 @@ class SimCloud(Cloud):
     update when a test says so (``require_update``).
     """
 
+    reaches_server = False
+
     def __init__(self) -> None:
         self.capabilities: dict[str, Capability] = {}
         self.event_kinds: dict[str, EventKind] = {}

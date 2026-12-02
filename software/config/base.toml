@@ -27,6 +27,16 @@ level = "INFO"
 [app]
 shutdown_step_timeout = 5.0  # seconds each step of the shutdown may take before it is skipped
 
+# `ai-robot provision`: sets the robot up on a developer's own ai-cloud, without Bluetooth,
+# playing the owner's app against the cloud's development sign-in (docs/decisions/0024).
+[provision]
+# The app's identifier, client_id in the app API, which the development sign-in takes:
+# ai-cloud's [accounts.development] client_id.
+client_id = "ai-app"
+session_label = "ai-robot provision"  # its session, in the account's list, until it signs out
+timeout = 10.0  # seconds for each request to the cloud
+home_pages = 20  # pages of the account's homes it reads, at most, to find the home named
+
 [modules]
 # Started in this order and stopped in reverse. settings comes before the modules that
 # have settings, so that they apply the owner's choices before they start working.

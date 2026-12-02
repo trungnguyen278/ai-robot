@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Mapping
+from typing import ClassVar
 
 from ai_robot.ports.base import Port
 
@@ -17,6 +18,11 @@ class Identity(Port):
     The identifier and the public key are what the owner registers with
     ``ai-cloud`` at set-up.
     """
+
+    # Whether it is the same at the robot's next start: one made afresh at each start,
+    # as the simulated identity is, says not, since no server can know it
+    # (docs/decisions/0024).
+    lasting: ClassVar[bool] = True
 
     @abstractmethod
     async def robot_id(self) -> str:

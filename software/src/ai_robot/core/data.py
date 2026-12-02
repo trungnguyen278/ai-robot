@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -228,6 +228,25 @@ class Schema:
         except SchemaError as error:
             raise ValueError(f"{name} is not a valid JSON Schema: {error.message}") from None
         self._validator = _Validator(self.schema)
+
+    @classmethod
+    def definitions(
+        cls, name: str, root: Mapping[str, Any], names: Iterable[str]
+    ) -> dict[str, Schema]:
+        """The schema of each of ``names``, definitions in ``$defs`` of ``root``, which is
+        checked once for all of them: checking a protocol's schema takes about 70 ms
+        (ai-robot's dev log, 2026-12-03). ``ValueError`` names ``name`` if it is not a
+        valid schema, or lacks one of ``names``."""
+        whole = cls(name, root)
+        made: dict[str, Schema] = {}
+        for each in names:
+            if each not in whole.schema.get("$defs", {}):
+                raise ValueError(f"{name} has no definition {each!r}")
+            schema = cls.__new__(cls)
+            schema.schema = {**whole.schema, "$ref": f"#/$defs/{each}"}
+            schema._validator = _Validator(schema.schema)
+            made[each] = schema
+        return made
 
     def problem(self, instance: Any) -> str | None:
         """What is wrong with ``instance``, or ``None`` if it matches: where, and the rule

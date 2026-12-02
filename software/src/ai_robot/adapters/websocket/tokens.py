@@ -34,6 +34,8 @@ REFUSALS = frozenset(
 ASSERTION_SECONDS = 60  # how long an assertion is valid; the protocol allows up to 300
 # The most of an answer the robot reads, as golang.org/x/oauth2 does (internal/token.go,
 # 2026-11-06): a token takes a few kilobytes, and a larger answer is unreadable.
+# `ai-robot provision` reads the app API's answers within it too: a page holds 50 homes
+# of at most a few kilobytes each.
 MAX_ANSWER = 1 << 20  # bytes
 
 
@@ -95,7 +97,7 @@ async def access_token(
                 f"the token endpoint redirects ({response.status}); the robot does not follow"
             )
         try:
-            answer = read_json(await _body(response))  # JSON that every side can hold
+            answer = read_json(await read_body(response))  # JSON that every side can hold
         except ValueError:
             answer = None
         if response.status != 200:
@@ -116,7 +118,7 @@ async def access_token(
     return token
 
 
-async def _body(response: aiohttp.ClientResponse) -> bytes:
+async def read_body(response: aiohttp.ClientResponse) -> bytes:
     """The body of ``response``, unless it is longer than ``MAX_ANSWER``: ``ValueError``
     then, without reading the rest."""
     body = bytearray()

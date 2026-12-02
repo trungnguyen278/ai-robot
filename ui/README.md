@@ -13,11 +13,13 @@ When the robot's page opens, it plays its start-up (a line of light opening into
 The pages load JavaScript modules, which browsers refuse from `file://`, so serve the repository over HTTP:
 
 ```sh
-python3 -m http.server 8000
+python3 -m http.server 8771
 ```
 
-- <http://localhost:8000/ui/> — the **studio**: every expression and scene on any screen, driven by hand (expression, scene and its data, colour, gaze, voice, life layers, slow motion, the status row), and the settings panel at the screen's own size. `#happy`, `#weather` or `#round-360` at the end of the address opens it on that expression, scene or screen.
-- <http://localhost:8000/ui/tests/runtime.html> — the tests, and every expression and scene side by side.
+Port 8771 sits beside the robot's screen (8770), and leaves 8000 to ai-cloud's `api`, which a developer runs on the same computer to try the robot with its cloud ([software/](../software/README.md#the-cloud)).
+
+- <http://localhost:8771/ui/> — the **studio**: every expression and scene on any screen, driven by hand (expression, scene and its data, colour, gaze, voice, life layers, slow motion, the status row), and the settings panel at the screen's own size. `#happy`, `#weather` or `#round-360` at the end of the address opens it on that expression, scene or screen.
+- <http://localhost:8771/ui/tests/runtime.html> — the tests, and every expression and scene side by side.
 
 To take the studio elsewhere, build it as one file that opens without a server, from disk or attached to a message (`--fragment` leaves out the document skeleton, for hosts that add their own, such as claude.ai Artifacts). Modules must then keep to the import and export forms the tool's header lists; CI runs the tests on a one-file build of their page to check it:
 
@@ -78,11 +80,11 @@ A rectangular screen keeps a status row along its top, a twelfth of its height: 
 
 ## Test
 
-Open <http://localhost:8000/ui/tests/runtime.html> with the server above running, or run it headless:
+Open <http://localhost:8771/ui/tests/runtime.html> with the server above running, or run it headless:
 
 ```sh
 google-chrome --headless=new --virtual-time-budget=20000 \
-  --dump-dom http://localhost:8000/ui/tests/runtime.html > result.html
+  --dump-dom http://localhost:8771/ui/tests/runtime.html > result.html
 python3 ui/tests/result.py result.html
 ```
 

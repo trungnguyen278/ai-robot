@@ -31,7 +31,9 @@
 # longitude = 0.0
 
 # Connect to ai-cloud instead of the simulated cloud. The robot asks it for its tokens,
-# proving who it is with the key of its identity: keep one in a file on this computer.
+# proving who it is with the key of its identity: keep one in a file on this computer,
+# and the binding that set-up leaves too, as the robot does. Set it up from the app (below)
+# or, on a developer's own cloud, with `ai-robot provision` (software/README.md).
 # https:// in general; http:// only to this computer, for development.
 # [ports.cloud]
 # adapter = "websocket"
@@ -41,6 +43,8 @@
 # adapter = "file"
 # [ports.identity.file]
 # path = "~/.config/ai-robot/identity.json"  # made on first use; only you may read it
+# [ports.binding]
+# adapter = "file"
 
 # Talk to the robot with this computer's microphone and speaker. Use headphones:
 # without the robot's voice processor, nothing cancels its own voice.
@@ -54,16 +58,14 @@
 # adapter = "silero"
 
 # Set the robot up from the app over this computer's Bluetooth, joining Wi-Fi networks
-# through its NetworkManager (Linux; software/README.md says what they need). Keep the
-# binding in a file, as the robot does.
+# through its NetworkManager (Linux; software/README.md says what they need), with the
+# file binding above.
 # [ports.setup_link]
 # adapter = "bluez"
 # [ports.network]
 # adapter = "networkmanager"
 # [ports.network.networkmanager]
 # interface = "wlp2s0"  # this computer's Wi-Fi interface, as `nmcli device` lists it
-# [ports.binding]
-# adapter = "file"
 
 # Reset the robot to its factory settings without the robot's image, as on a computer or
 # a Pi that runs it from this repository: erase its state directory and the key file of

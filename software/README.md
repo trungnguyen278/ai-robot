@@ -63,6 +63,7 @@ software/
 ├── src/ai_robot/
 │   ├── __main__.py         Command line (ai-robot)
 │   ├── app.py              Builds the robot from the configuration and runs it
+│   ├── provision.py        ai-robot provision: sets the robot up on a developer's own cloud
 │   ├── messages.py         Messages between modules
 │   ├── native.py           C++ functions, with pure-Python fallbacks
 │   ├── core/               Configuration, bus, module base class, factory
@@ -116,7 +117,7 @@ On the Raspberry Pi, use `--profile pi` or set `AI_ROBOT_PROFILE=pi`. It keeps t
 
 On a Pi without its TPM, select the `file` identity in `config/local.toml` (see `local.example.toml`).
 
-`ai-robot --help` lists the options; `--duration SECONDS` stops the robot after a while, which is handy for quick checks. The environment variables are listed in [`.env.example`](.env.example).
+`ai-robot --help` lists the options; `--duration SECONDS` stops the robot after a while, which is handy for quick checks. `ai-robot provision` sets the robot up on a cloud of your own instead of running it ([On your own cloud](#on-your-own-cloud)). The environment variables are listed in [`.env.example`](.env.example).
 
 Install with `-e` from this checkout, cloned with its submodule (`git clone --recurse-submodules`, or `git submodule update --init` after a plain clone): the configuration is then read from `software/config`, the robot's own protocols from `protocol/`, and those it shares with the cloud and the app from ai-platform, pinned at `platform/`. With any other kind of install, point:
 - `--config-dir` or `AI_ROBOT_CONFIG_DIR` at a configuration directory;
@@ -158,11 +159,29 @@ The real link is the `websocket` adapter: the control channel of the [cloud link
 - **Conversations** are asked for and ended on the session, and held in a LiveKit room of their own, which the cloud names ([ADR-0009](../docs/decisions/0009-cloud-link-webrtc.md), [ADR-0018](../docs/decisions/0018-conversations.md)). Only agents may hear the robot's microphone, and they hear first what it heard from its wake word on, as LiveKit's pre-connect audio. The robot plays only agents' voices, and takes the turns and answers only from agents. It refuses a conversation the cloud opens to listen while its owner does not allow the cloud to listen, or its microphones are off.
 - **Leaving its home,** before a factory reset: in a session of 3.2 or later, the robot sends `leave`, and asks again after the backoff while the cloud answers `internal`. `bye` `left` or `revoked`, or `invalid_client` from the token endpoint, mean it is out. After `leave_timeout` seconds without one, or without a session of 3.2 or later, it gives up, and the reset goes on. It holds no conversation from the moment it asks.
 - **Removed in the app,** the robot only unbinds: it keeps its Wi-Fi networks, its name, its settings, its key and its server, and offers set-up again ([ADR-0022](../docs/decisions/0022-a-removed-robot-keeps-its-data.md), PROV-4).
-- **A server.** `ai-cloud` has no code yet: the link runs against the fake cloud of the tests (`tests/fake_cloud.py`).
+- **Its server** is [ai-cloud](https://github.com/trungnguyen278/ai-cloud). The tests run the link against a fake of it (`tests/fake_cloud.py`); a developer runs it against a cloud of their own, below.
 
 The server is the one in `server` until the robot is set up with another: set-up registers the robot with the server the owner's app names, and the robot then uses that one.
 
 The cloud sees only the capabilities whose safety class is listed in `[modules.cloud] allowed_classes`, a setting the cloud cannot change. The tests of conversations' rooms run against a real LiveKit server when one is found: the path to `livekit-server` in `LIVEKIT_SERVER`, or the program on the `PATH`. The tests of the `tpm` adapter run against a software TPM, with the `tpm` extra installed: the path to `swtpm` in `SWTPM`, or the program on the `PATH` (`sudo apt install swtpm`).
+
+#### On your own cloud
+
+To run the robot against an `ai-cloud` of your own, on this computer and without Bluetooth ([ADR-0024](../docs/decisions/0024-provisioning-for-development.md)):
+
+1. **Start the cloud** as [ai-cloud's README](https://github.com/trungnguyen278/ai-cloud#readme) says: its PostgreSQL and Redis in Docker, its tables, then its `api` and its `worker`. In its development environment, the `api` listens on `http://127.0.0.1:8000`, and test people sign in without Google or Apple.
+2. **Select the real link** in `config/local.toml`: the cloud block of [`local.example.toml`](config/local.example.toml), with `server = "http://127.0.0.1:8000"`. It selects the `websocket` cloud, and the `file` identity and binding, which last from one start to the next.
+3. **Set the robot up** with `ai-robot provision`, which plays the owner's app:
+
+   ```sh
+   ai-robot provision --cloud http://127.0.0.1:8000 --email test@example.com \
+     --home Home --time-zone Asia/Ho_Chi_Minh --language vi --language en
+   ```
+
+   It signs the test person in with the cloud's development sign-in, finds their home of that name, or creates it with that time zone and those languages, has the robot sign its registration as at set-up, keeps the robot's binding as set-up does, relays the registration, and signs out. The robot keeps its own languages and time zone, which set-up's `configure` would have taken from the home: set them in `config/local.toml` (`[modules.system] languages`, `[ports.time_zone.sim] zone`) or on its screen. Options for the robot, such as `--profile` and `--config-dir`, come before `provision`; `ai-robot provision --help` lists its own.
+4. **Start the robot** (`ai-robot`): it asks that cloud for its token, opens its session, and is bound. ai-app, signed in with the development sign-in and the same email, shows the robot in that home.
+
+So that it is never a way around set-up, the command refuses: a cloud without the development sign-in, as one in production is, since it takes no token or password of any kind; a robot already bound, which passes to another owner only through its factory reset; a robot whose identity, binding or cloud is simulated, which could never use its registration; a robot name that the cloud would refuse; and an address other than `https://`, or `http://` to this computer. It keeps no token, and signs out as it ends. Its settings are `[provision]` in `config/base.toml`. The renderer's studio takes port 8771 ([ui/](../ui/README.md)), which leaves 8000 to the cloud.
 
 ### Updates
 
