@@ -117,6 +117,17 @@ def test_invalid_schemas_are_refused() -> None:
         Schema("test", {"type": "thing"})
 
 
+def test_definitions_are_schemas_of_their_own() -> None:
+    root = {"$defs": {"word": {"type": "string"}, "count": {"type": "integer"}}}
+    schemas = Schema.definitions("test", root, ["word", "count"])
+    assert schemas["word"].problem("cat") is None and schemas["word"].problem(1) is not None
+    assert schemas["count"].problem(1) is None and schemas["count"].problem("cat") is not None
+    with pytest.raises(ValueError, match="test has no definition 'name'"):
+        Schema.definitions("test", root, ["word", "name"])
+    with pytest.raises(ValueError, match="test is not a valid JSON Schema"):
+        Schema.definitions("test", {"$defs": {"word": {"type": "thing"}}}, ["word"])
+
+
 @pytest.mark.parametrize(
     ("pattern", "python"),
     [

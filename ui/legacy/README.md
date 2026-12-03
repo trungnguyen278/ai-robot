@@ -9,10 +9,10 @@ The previous generation's screen design ([docs/legacy.md](../../docs/legacy.md))
 The sheet loads its `.jsx` files with Babel in the browser, which needs a local web server: pages opened as `file://` cannot load them.
 
 ```sh
-python3 -m http.server 8000 --directory ui/legacy
+python3 -m http.server 8771 --directory ui/legacy
 ```
 
-Then open <http://localhost:8000> and pick a display in **Screen**. Adding `#round-360` (or another profile id) to the address opens the sheet on that display. React and Babel load from unpkg.com, so the page needs internet access.
+Then open <http://localhost:8771> and pick a display in **Screen**. Adding `#round-360` (or another profile id) to the address opens the sheet on that display. React and Babel load from unpkg.com, so the page needs internet access.
 
 ## Layout
 
@@ -34,7 +34,7 @@ Text that differs from one robot to the next (the boot credits, the Wi-Fi networ
 
 ## Test
 
-The smoke test checks the library's structure, renders every variant at nine moments of its loop and on every screen profile, and checks that it loads the same files as the sheet. With the server above running, open <http://localhost:8000/tests/smoke.html>; CI runs it with the renderer's tests ([workflow](../../.github/workflows/ui.yml)).
+The smoke test checks the library's structure, renders every variant at nine moments of its loop and on every screen profile, and checks that it loads the same files as the sheet. With the server above running, open <http://localhost:8771/tests/smoke.html>; CI runs it with the renderer's tests ([workflow](../../.github/workflows/ui.yml)).
 
 ## Editing
 

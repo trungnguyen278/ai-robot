@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
+from typing import ClassVar
 
 from ai_robot.ports.base import Port
 
@@ -23,6 +24,10 @@ class Binding:
 class BindingStore(Port):
     """Keeps the binding across restarts, so that the robot knows that it is bound while
     it is offline. A factory reset erases it (PRIV-6)."""
+
+    # Whether a binding saved is there at the robot's next start: one kept in memory only,
+    # as the simulated store keeps it, says not (docs/decisions/0024).
+    lasting: ClassVar[bool] = True
 
     @abstractmethod
     async def load(self) -> Binding:

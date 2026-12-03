@@ -21,8 +21,8 @@ Read whole files only where a hunk cannot be judged alone (an enclosing function
 
 - Python (`software/`): `ruff check . && ruff format --check . && pytest -q`.
 - Shell scripts (`tools/`): `shellcheck` on each, and a run on the Pi, as an ordinary user, of what the change touches.
-- Renderer (`ui/`), with the repository root served (`python3 -m http.server 8000` from the root):
-  - the tests: `google-chrome --headless=new --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8000/ui/tests/runtime.html > result.html`, then `python3 ui/tests/result.py result.html`;
+- Renderer (`ui/`), with the repository root served (`python3 -m http.server 8771` from the root):
+  - the tests: `google-chrome --headless=new --virtual-time-budget=30000 --dump-dom http://127.0.0.1:8771/ui/tests/runtime.html > result.html`, then `python3 ui/tests/result.py result.html`;
   - the same tests on a one-file build: `python3 ui/tools/single_file.py --page tests/runtime.html --out ui/tests/runtime-single.html`, then the same two steps on `/ui/tests/runtime-single.html` (git ignores the build);
   - if `ui/legacy/` changed: `/ui/legacy/tests/smoke.html`.
 - End to end, if the screen or its protocol changed: `ai-robot --profile desktop --duration 8` and load `http://127.0.0.1:8770/` in headless Chrome; the log must show `screen page ready`. Headless Chrome runs few animation frames, so judge motion from the tests, not from screenshots.
@@ -54,6 +54,9 @@ A failing check is a finding; fix it before reading further.
   - aiohttp 3.14.5 refuses a message of `max_msg_size` bytes and more, so the limit is set one past the protocol's.
   - A limit is tested as each peer may send: whole, and in fragments, which a library counts in its own way. websockets 17.3 refused some messages of exactly 1 MiB in fragments under compression (ai-cloud's dev log, 2026-11-21).
   - A body read from another side is bounded before it is read, the token endpoint's answer included.
+- A request whose body or headers hold a credential follows no redirect (`allow_redirects=False`): aiohttp 3.14.5 drops `Authorization` on a redirect to another origin, but sends the body again on a `307` or `308`, an ID token or a registration with it.
+- A command of several requests checks what a later one sends before the first that changes anything: `ai-robot provision` checked the robot's name only at the relay, after a challenge and a saved binding.
+- A check that refuses a simulated part asks the port what the part does (`Identity.lasting`, `Cloud.reaches_server`), never the adapter's name, which another adapter, or a renamed one, escapes.
 - A close that ends the session ends it whichever side closes. In the cloud link, 1002, 1007, 1008 and 1009 end it, as a `bye` `invalid_message` would: the robot's own close comes from aiohttp as an `ERROR` message, the cloud's as a `CLOSE` message whose data is its code. A rule written for one is checked for the other, and tested from both sides, the cloud's close and aiohttp's own: the robot resumed its session after the cloud's 1007 and 1008 until it spoke 3.5.
 - A resume repeats the terms that opened the session, not those of now: the robot's resuming `hello` built its `conversations` and `media` from what it offered at the time, which `offer` changes at run time, until it spoke 3.7. A close that hands the session to another connection, the cloud link's 4000, is no loss: resuming after it would take the session back, and the two copies would take it from each other in turn.
 - What the cloud holds after a resume is the `hello`, then each message sent again, in that order: a change made while the connection was lost goes in the resuming `hello`, and an older message sent after it undoes it. Compare what the robot is now with what the cloud holds after both, not with the `hello`, as the robot did until it spoke 3.8. A field that a version added goes in a message only in a session of that version or later.
@@ -122,6 +125,7 @@ A failing check is a finding; fix it before reading further.
 ### Tests
 
 - Each behaviour change has a test that would fail on the old code; check it is not vacuous (an exact float compare that never matches, a loop that never runs).
+- A test that a broad `except` catches what a narrow one would not raises an error outside the narrow one: `TimeoutError`, `ConnectionError` and `PermissionError` are `OSError`s (PEP 3151).
 - No fixed sleeps to wait for readiness: wait for the condition, with a timeout.
 - A test that a delay did not end early allows a wide margin, half the delay: on Windows a 0.108 s wait measured 0.093 s.
 

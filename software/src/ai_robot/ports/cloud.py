@@ -9,7 +9,7 @@ from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 
 from ai_robot.core.data import Schema, frozen
 from ai_robot.ports.audio import AudioFormat
@@ -351,6 +351,11 @@ class Cloud(Port):
     reconnects on its own after a loss; ``status`` tells when the session opens and
     closes, and what the server says of the robot.
     """
+
+    # Whether it connects to the server that ``serve`` names: a stand-in that connects
+    # to none, such as the simulated cloud, says not, so that ``ai-robot provision``
+    # registers no robot that could never connect (docs/decisions/0024).
+    reaches_server: ClassVar[bool] = True
 
     @abstractmethod
     async def identify(self, identity: Identity) -> None:
