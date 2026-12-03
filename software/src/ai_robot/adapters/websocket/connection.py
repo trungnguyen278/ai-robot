@@ -23,9 +23,12 @@ from ai_robot.core.data import Schema, encode, read_json, write_json
 log = logging.getLogger(__name__)
 
 # Fixed by the protocol (platform/protocols/cloud/README.md, Messages and schema.json).
-PROTOCOL = "3.8"  # the version of the link that the robot speaks
+PROTOCOL = "3.9"  # the version of the link that the robot speaks
 LEAVE_SINCE = (3, 2)  # the first version whose cloud takes a leave (leave)
 UPDATE_SINCE = (3, 8)  # the first whose device.changed carries update (device.changed)
+# The first whose cloud relays the owner's update requests and notices of releases, and
+# whose update carries channels and waiting_for (Update requests, Update notices).
+REQUESTS_SINCE = (3, 9)
 UNNUMBERED = frozenset({"hello", "ping", "pong", "reconnect", "bye"})
 LARGEST_SEQ = 2**53 - 1  # $defs/seq: what JSON numbers hold exactly
 MAX_BYE = 256  # characters in a bye's message ($defs/short_text)

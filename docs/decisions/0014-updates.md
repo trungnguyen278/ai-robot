@@ -4,7 +4,8 @@
 - **Date:** 2026-10-24
 - **Revised:**
   - 2026-10-27, for Ubuntu ([ADR-0017](0017-ros-2.md)): the image, its builder and the data partition's contents;
-  - 2026-10-28: where updates come from, as Home Assistant OS does it (decision 7).
+  - 2026-10-28: where updates come from, as Home Assistant OS does it (decision 7);
+  - 2026-12-04, for the cloud link 3.9 and the update channels 1.0 ([ai-platform ADR-0017](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0017-update-channels.md)): what the robot installs, its owner's requests from the app, and how the robot fits RAUC (decision 8).
 - **Amended by:** [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md): the channel file's format is defined in ai-platform, with a version of its own ([ai-platform ADR-0003](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0003-compatibility.md))
 
 ## Context
@@ -70,6 +71,15 @@
      - follows GitHub's redirect to the bundle's current address, hands that address to RAUC over D-Bus, and reports the progress on the screen and to the cloud;
      - installs when the owner says so in the settings, or by itself when the robot is idle on its charger, if the owner allows automatic updates. That setting is on as shipped, so that a robot left alone stays patched.
    - **The server, once it exists**, announces through the same channel (IO-13). It can hold a release back, or roll it out to a few robots first. The robot still checks the signature and the version of what it is told to install.
+8. **What the robot installs, and who chooses it,** as the cloud link 3.9 and the update channels 1.0 have it:
+   - **Three ports.** `update_channels` reads a channel's file: the robot reads it itself, since RAUC installs a bundle that it is given and has no channels of its own. `updater` installs a release as RAUC does. `update_record` keeps, across restarts, the owner's choices (the channel, the switch, and a version whose install they cancelled), an install that waits, and the last one that failed (OPS-1). A factory reset erases the record, and the owner's choices go with the robot's registration once it is no longer bound to them.
+   - **The updater fits RAUC's D-Bus interface** (`de.pengutronix.rauc.Installer`): `InstallBundle` starts an install and returns at once, `Progress` says how far it is, `Completed` and `LastError` how it ended. RAUC has no way to stop an install: Pengutronix left aborting out, as it "would add significant complexity". So the robot cancels only an install that waits, and answers `update_in_progress` to one under way. A streamed bundle in the verity format installs as it downloads, so the robot goes from `waiting` to `installing`.
+   - **It reads its channel's file** once a `check_period` (a day), at once on a notice of a version that it does not know, when its owner moves it to another channel, and when the cloud requires an update, and again before an install starts, but one that the cloud requires (the update channels' Reading the file). After a notice, if the copy that it got lacks the version announced, it reads once more when that copy goes stale: a cache may have held an older one. The port's file says when (`stale_in`), from its host's `Cache-Control` and `Age` (RFC 9111, section 4.2); without them, the next check reads it. What the file offers, whatever its phase, is `available`.
+   - **By itself**, if its owner allows it, the robot installs the highest release that passes and whose phase takes it in, above a version whose install its owner cancelled, when it is idle on its charger (decision 7). **Its owner** installs what is `available`, once the robot is idle: they chose the moment. **When the cloud requires an update**, the robot installs what the file offers, whatever its switch, the phase or a cancel, idle on its charger; once the cloud takes its software again, an install that still waits is the robot's own choice, which its switch governs.
+   - **Its owner's requests** are answered at once, with the robot's `update` as the request leaves it, or an error: `update_unavailable` for a version that is not `available`, `update_in_progress` once an install has started, `unknown_channel` for a channel that it cannot follow. A robot without the updates module answers `not_supported`.
+   - **A failed install** is tried again by itself only when it may pass then: after a failure that the same release would meet again (`invalid_update`, `rolled_back`), only a newer version; after another (`download_failed`, `install_failed`), at the next check. Its owner may ask for it again at any time. Without this, a release that rolls back would install, fail and install again in a loop of restarts.
+   - **"Idle"** is, for now, being in no conversation; `waiting_for` tells the app which of being idle and being on its charger the install lacks.
+   - **After `update_required` or a 410**, the robot waits between half of `reconnect_max` and all of it before each attempt, drawn anew, as the link requires (Update required).
 
 ## Alternatives considered
 
@@ -106,7 +116,11 @@
   - the image's layout: boot and system partitions for A and B, and the data partition;
   - the image's build in CI, and the signing key's rotation;
   - the channel file's format, in `protocol/`;
-  - the update messages of the cloud protocol (IO-13), and the update state in health reports;
+  - the update messages of the cloud protocol (IO-13), and the update state in health reports: done in the cloud link 3.8 and 3.9 (decision 8);
+  - RAUC's adapter of the `updater` port, with the image: it marks the new slot good once the robot has proved healthy (decision 2), and its record tells an install that RAUC finished while the robot's process stopped from one that failed;
+  - the HTTPS adapter of the `update_channels` port: the file's size limit, its ETag, and `stale_in` from the response's `Cache-Control` and `Age`, by which the module reads a stale copy again (decision 8);
+  - a motion state on the bus, so that "idle" also means not moving (decision 6);
+  - the channel and the switch in the robot's own settings, besides the app.
   - signed boot, with the TPM's other secrets.
 
 ## References
@@ -121,6 +135,9 @@ Retrieved 2026-10-24:
 - [Mender 1.7: Raspbian support with mender-convert](https://mender.io/blog/mender-1-7-released-raspbian-and-broader-linux-support); [mender](https://github.com/mendersoftware/mender).
 - [A/B boot on Ubuntu for Raspberry Pi](https://ubuntu.com/hardware/docs/boards/explanations/piboot-ab/) (boot assets only; retrieved 2026-10-27).
 - [`ubuntu-image` classic examples](https://canonical-subiquity.readthedocs-hosted.com/en/latest/_sources/howto/ubuntu-image-classic-examples.rst.txt), including a Raspberry Pi image (retrieved 2026-10-27).
+- Retrieved 2026-12-04:
+  - RAUC: [its D-Bus API](https://rauc.readthedocs.io/en/latest/reference.html#d-bus-api) and [`de.pengutronix.rauc.Installer.xml`](https://github.com/rauc/rauc/blob/master/src/de.pengutronix.rauc.Installer.xml) (`InstallBundle`, `Progress`, `Completed`, `LastError`; no abort); [RAUC v1.12 released](https://www.pengutronix.de/en/blog/2024-08-14-rauc-v1-12-released.html) (Pengutronix, 2024-08-14: aborting an installation is not implemented);
+  - the [cloud link](https://github.com/trungnguyen278/ai-platform/blob/main/protocols/cloud/README.md) 3.9 (Updates, Update notices, Update requests, Update required) and the [update channels](https://github.com/trungnguyen278/ai-platform/blob/main/protocols/updates/README.md) 1.0, pinned at `platform/`.
 - Retrieved 2026-10-28:
   - RAUC: [HTTP streaming and adaptive updates](https://rauc.readthedocs.io/en/latest/advanced.html) (range requests, the verity format), and [its D-Bus API](https://rauc.readthedocs.io/en/latest/reference.html#d-bus-api);
   - GitHub: [about large files](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) (2 GiB per release file), [the REST API's rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api), [environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) (required reviewers, secrets after approval);

@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 CONFIG_DIR_ENV = "AI_ROBOT_CONFIG_DIR"
 PROTOCOL_DIR_ENV = "AI_ROBOT_PROTOCOL_DIR"
 PLATFORM_DIR_ENV = "AI_ROBOT_PLATFORM_DIR"
+
+# Lists that each file adds to, rather than replaces: the modules that a profile, or one
+# machine, leaves out (``join``).
+JOINED = (("modules", "disabled"),)
 
 
 class ConfigError(Exception):
@@ -57,7 +61,8 @@ def available_profiles(config_dir: Path) -> list[str]:
 
 
 def load_config(profile: str, config_dir: Path | None = None) -> dict[str, Any]:
-    """Load ``base.toml`` and merge ``profiles/<profile>.toml`` and ``local.toml`` on top."""
+    """Load ``base.toml`` and merge ``profiles/<profile>.toml`` and ``local.toml`` on top
+    (``merge``)."""
     config_dir = default_config_dir() if config_dir is None else config_dir
     base = config_dir / "base.toml"
     if not base.is_file():
@@ -66,11 +71,61 @@ def load_config(profile: str, config_dir: Path | None = None) -> dict[str, Any]:
     if not profile_file.is_file():
         available = ", ".join(available_profiles(config_dir)) or "none"
         raise ConfigError(f"unknown profile {profile!r} (available: {available})")
-    config = deep_merge(_read(base), _read(profile_file))
+    layers = [_read(base), _read(profile_file)]
     local = config_dir / "local.toml"
     if local.is_file():
-        config = deep_merge(config, _read(local))
+        layers.append(_read(local))
+    return merge(layers)
+
+
+def merge(layers: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """``layers``, each merged over the ones before it (``deep_merge``), but for the
+    lists of ``JOINED``, which each layer adds to (``join``)."""
+    config: dict[str, Any] = {}
+    for layer in layers:
+        merged = deep_merge(config, layer)
+        for path in JOINED:
+            added = _at(layer, path)
+            if isinstance(added, list):
+                before = _at(config, path)
+                merged = _with(
+                    merged, path, join(before if isinstance(before, list) else [], added)
+                )
+        config = merged
     return config
+
+
+def join(before: Sequence[Any], added: Sequence[Any]) -> list[Any]:
+    """The items of ``before``, then those of ``added`` that it lacks, in order; an
+    empty string in ``added`` drops every item before it. Cargo joins the arrays of its
+    configuration files so (The Cargo Book, Configuration, Hierarchical structure), and
+    systemd and git reset a list when the empty string is assigned to it
+    (systemd.unit(5); gitcredentials(7), credential.helper), all read 2026-12-04."""
+    joined = list(before)
+    for item in added:
+        if item == "":
+            joined = []
+        elif item not in joined:
+            joined.append(item)
+    return joined
+
+
+def _at(table: Mapping[str, Any], path: Sequence[str]) -> Any:
+    """The value at ``path`` in ``table``, or ``None`` if there is none."""
+    value: Any = table
+    for key in path:
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _with(table: Mapping[str, Any], path: Sequence[str], value: Any) -> dict[str, Any]:
+    """A copy of ``table`` whose value at ``path``, whose tables exist, is ``value``."""
+    head, *rest = path
+    copy = dict(table)
+    copy[head] = _with(table[head], rest, value) if rest else value
+    return copy
 
 
 def get_table(parent: Mapping[str, Any], key: str, where: str | None = None) -> Mapping[str, Any]:

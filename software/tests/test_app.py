@@ -217,7 +217,7 @@ def test_a_profile_leaves_out_a_module_without_repeating_the_list(shipped_config
     app.build()
     enabled = table["modules"]["enabled"]
     assert [module.name for module in app.modules] == [n for n in enabled if n != "updates"]
-    assert not {"updater", "update_record"} & set(app.adapters)
+    assert not {"update_channels", "updater", "update_record"} & set(app.adapters)
 
 
 def test_the_pi_says_nothing_of_updates_it_does_not_make(shipped_config: Path) -> None:
@@ -226,6 +226,16 @@ def test_the_pi_says_nothing_of_updates_it_does_not_make(shipped_config: Path) -
     (docs/decisions/0014-updates.md): the simulated one would report a channel and
     automatic updates that are not true."""
     assert load_config("pi", shipped_config)["modules"]["disabled"] == ["updates"]
+
+
+def test_one_machine_leaves_out_modules_besides_its_profiles(shipped_config: Path) -> None:
+    """local.toml adds to the modules that the profile leaves out: it does not run the
+    updates module again by leaving out another."""
+    local = shipped_config / "local.toml"
+    local.write_text('[modules]\ndisabled = ["behavior"]\n', encoding="utf-8")
+    assert load_config("pi", shipped_config)["modules"]["disabled"] == ["updates", "behavior"]
+    local.write_text('[modules]\ndisabled = ["", "behavior"]\n', encoding="utf-8")
+    assert load_config("pi", shipped_config)["modules"]["disabled"] == ["behavior"]
 
 
 def test_a_module_starts_only_with_the_modules_it_needs(

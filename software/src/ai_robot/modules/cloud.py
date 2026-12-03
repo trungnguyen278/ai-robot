@@ -40,6 +40,8 @@ from ai_robot.messages import (
     Setting,
     SettingKind,
     SettingSection,
+    UpdateNoticed,
+    UpdateRequested,
     UpdatesChanged,
 )
 from ai_robot.ports.binding import Binding, BindingStore
@@ -56,7 +58,7 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
-from ai_robot.ports.updates import UpdateState
+from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
 M = TypeVar("M", bound=Message)
 
@@ -130,6 +132,11 @@ class CloudModule(Module):
       system module tells (``LocaleChanged``), the classes its owner allows, and its
       updates, which the updates module tells (``UpdatesChanged``). The link says them to
       the cloud, and what changes.
+    - Updates: the owner's requests, which the cloud relays, go to the updates module
+      (``UpdateRequested``), whose answer the link sends in the order of the changes it
+      tells with it; a robot that reports no updates refuses them (``not_supported``),
+      and one whose updates module does not answer within ``call_timeout`` answers
+      ``internal``. The cloud's notices of a release go to it too (``UpdateNoticed``).
     - ``CloudStatus`` tells the other modules when a session opens and closes, whether
       it has conversations, and whether the cloud requires an update.
     - The robot's ``identity`` proves who it is when the link asks the server for its
@@ -191,6 +198,9 @@ class CloudModule(Module):
         self.update_required = False
         self._calls: dict[str, asyncio.Task[None]] = {}  # call id -> the task answering it
         self._results: dict[str, asyncio.Future[CapabilityResult]] = {}
+        # Update requests that the updates module has not answered yet, by id.
+        self._asked: dict[str, tuple[UpdateRequest, asyncio.Future[None]]] = {}
+        self._asking: set[asyncio.Task[None]] = set()  # the tasks that hand them over
         self._warned: set[str] = set()
         self.subscriptions: list[Subscription[Any]] = []
         self.offers = self._subscribe(CapabilityOffered)
@@ -269,7 +279,7 @@ class CloudModule(Module):
             tasks.create_task(self._follow_status())
 
     async def stop(self) -> None:
-        for task in list(self._calls.values()):
+        for task in [*self._calls.values(), *self._asking]:
             task.cancel()
         for subscription in self.subscriptions:
             subscription.close()
@@ -363,7 +373,31 @@ class CloudModule(Module):
 
     async def _on_update(self, message: UpdatesChanged) -> None:
         self.update = message.update
+        asked = None if message.answers is None else self._asked.pop(message.answers, None)
+        if asked is not None:
+            request, answered = asked
+            await self.link.answer(request, message.refused or message.update)
+            if not answered.done():  # its wait may have ended meanwhile
+                answered.set_result(None)
         await self._describe()
+
+    async def _ask(self, request: UpdateRequest) -> None:
+        """Hand the owner's ``request`` to the updates module, whose answer comes with the
+        changes it tells (``_on_update``)."""
+        if self.update is None:
+            await self.link.answer(request, Refusal.NOT_SUPPORTED)
+            return
+        answered = asyncio.get_running_loop().create_future()
+        self._asked[request.id] = request, answered
+        try:
+            self.bus.publish(UpdateRequested(request))
+            await asyncio.wait_for(answered, self.call_timeout)
+        except TimeoutError:
+            self.log.error("the updates module did not answer within %g s", self.call_timeout)
+            if self._asked.pop(request.id, None) is not None:
+                await self.link.answer(request, Refusal.INTERNAL)
+        finally:
+            self._asked.pop(request.id, None)
 
     async def _describe(self) -> None:
         """Tell the link what the robot is, once the system module has said its locale."""
@@ -396,6 +430,15 @@ class CloudModule(Module):
     async def _serve_calls(self) -> None:
         while True:
             request = await self.link.request()
+            if isinstance(request, UpdateNotice):
+                if self.update is not None:  # only a robot that updates itself reads it
+                    self.bus.publish(UpdateNoticed(request))
+                continue
+            if isinstance(request, UpdateRequest):
+                task = asyncio.create_task(self._ask(request), name="update request")
+                self._asking.add(task)
+                task.add_done_callback(self._asked_done)
+                continue
             if isinstance(request, CallCancelled):
                 task = self._calls.pop(request.id, None)
                 if task is not None:
@@ -405,6 +448,11 @@ class CloudModule(Module):
             task = asyncio.create_task(self._answer(request), name=f"call {request.name}")
             self._calls[request.id] = task
             task.add_done_callback(lambda done, call=request.id: self._forget(call, done))
+
+    def _asked_done(self, task: asyncio.Task[None]) -> None:
+        self._asking.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            self.log.error("an update request failed", exc_info=task.exception())
 
     def _forget(self, call: str, task: asyncio.Task[None]) -> None:
         if self._calls.get(call) is task:

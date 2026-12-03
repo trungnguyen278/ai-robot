@@ -44,6 +44,8 @@ from ai_robot.messages import (
     RobotEvent,
     SettingChanged,
     SettingOffered,
+    UpdateNoticed,
+    UpdateRequested,
     UpdatesChanged,
 )
 from ai_robot.modules.cloud import REGISTRATION_TYPE, CloudModule
@@ -59,11 +61,16 @@ from ai_robot.ports import (
     ConversationStart,
     DeviceInfo,
     EventKind,
+    Install,
+    InstallState,
+    Refusal,
     ResponseEnd,
     ResponseStart,
     SafetyClass,
     Speech,
     Trigger,
+    UpdateAction,
+    UpdateNotice,
     UpdateState,
     Voice,
 )
@@ -836,6 +843,79 @@ def test_the_modules_hear_when_the_cloud_requires_an_update() -> None:
             assert await asyncio.wait_for(statuses.get(), TIMEOUT) == required
 
     asyncio.run(main())
+
+
+STABLE = UpdateState("stable", True, "99.0.0")
+OWNERS = UpdateState("stable", True, "99.0.0", Install("99.0.0", InstallState.WAITING))
+
+
+def test_the_owners_update_requests_go_to_the_updates_module_and_back() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        requests = bus.subscribe(UpdateRequested)
+        bus.publish(UpdatesChanged(STABLE))
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            asked = cloud.ask(UpdateAction.INSTALL, version="99.0.0")
+            assert (await asyncio.wait_for(requests.get(), TIMEOUT)).request == asked
+            bus.publish(UpdatesChanged(STABLE, answers="another"))  # not this one's answer
+            bus.publish(UpdatesChanged(OWNERS, answers=asked.id))
+            assert await cloud.answered(asked) == OWNERS
+            await until(lambda: cloud.device is not None and cloud.device.update == OWNERS)
+            refused = cloud.ask(UpdateAction.CANCEL, version="99.0.0")
+            await asyncio.wait_for(requests.get(), TIMEOUT)
+            bus.publish(UpdatesChanged(OWNERS, refused.id, Refusal.UPDATE_IN_PROGRESS))
+            assert await cloud.answered(refused) == Refusal.UPDATE_IN_PROGRESS
+
+    asyncio.run(main())
+
+
+def test_a_robot_that_does_not_update_itself_refuses_its_owners_requests() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        requests = bus.subscribe(UpdateRequested)
+        notices = bus.subscribe(UpdateNoticed)
+        async with running(lamp, module):  # and no updates module
+            await until(lambda: cloud.online)
+            cloud.notify("stable", "99.0.0")
+            asked = cloud.ask(UpdateAction.CONFIGURE, automatic=False)
+            assert await cloud.answered(asked) == Refusal.NOT_SUPPORTED
+            assert (requests.pending, notices.pending) == (0, 0)
+
+    asyncio.run(main())
+
+
+def test_the_cloud_s_notices_go_to_the_updates_module() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        notices = bus.subscribe(UpdateNoticed)
+        bus.publish(UpdatesChanged(STABLE))
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            cloud.notify("stable", "99.0.0")
+            noticed = await asyncio.wait_for(notices.get(), TIMEOUT)
+            assert noticed.notice == UpdateNotice("stable", "99.0.0")
+
+    asyncio.run(main())
+
+
+def test_a_request_that_the_updates_module_leaves_unanswered_is_internal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot(timeout=0.05)
+        bus.publish(UpdatesChanged(STABLE))
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            asked = cloud.ask(UpdateAction.INSTALL, version="99.0.0")
+            assert await cloud.answered(asked) == Refusal.INTERNAL
+            bus.publish(UpdatesChanged(OWNERS, answers=asked.id))  # too late: a change only
+            await until(lambda: cloud.device is not None and cloud.device.update == OWNERS)
+            assert await cloud.answered(asked) == Refusal.INTERNAL
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(main())
+    assert "the updates module did not answer within" in caplog.text
 
 
 def test_no_session_opens_before_the_robot_knows_its_locale() -> None:

@@ -49,6 +49,8 @@ enabled = [
   "behavior", "motion",
 ]
 # Modules of `enabled` that a profile, or local.toml, leaves out without repeating the list.
+# Each file adds to the list of the files before it; an empty string in it drops what
+# came before (README.md, Configuration).
 disabled = []
 
 [modules.system]
@@ -71,6 +73,12 @@ love_seconds = 3.0  # how long it looks delighted after several quick taps
 taps_for_love = 3  # how many taps within tap_window delight it
 tap_window = 2.0  # seconds within which taps count together
 night_check = 30.0  # seconds between two looks at the time of day
+
+[modules.updates]
+# The robot's updates (docs/decisions/0014-updates.md), until its owner chooses otherwise.
+channel = "stable"  # the channel it follows, one of [ports.update_channels]' channels
+automatic = true  # whether it installs updates by itself; on as shipped (ADR-0014)
+check_period = 86400.0  # seconds between two reads of its channel's file: a day (ADR-0014)
 
 [modules.cloud]
 # The safety classes of the capabilities the cloud may use: informational (the screen,
@@ -261,20 +269,33 @@ bound = true
 # In the robot's state directory (XDG's, in the home of the user who runs it).
 path = "~/.local/state/ai-robot/binding.json"
 
-# The robot's updater (docs/decisions/0014-updates.md): the channel it follows, what that
-# channel offers, and the install under way. "sim" follows a channel that offers `offers`,
-# and installs nothing.
+# The update channels that the robot can follow, and their files
+# (platform/protocols/updates/README.md; docs/decisions/0014-updates.md). "sim" serves
+# files that list the releases below, by channel, as a channel file has them.
+[ports.update_channels]
+adapter = "sim"
+
+[ports.update_channels.sim]
+channels = ["stable", "beta"]  # in the order the app shows them
+# A channel's releases, each a table of a release's fields, such as:
+# stable = [{kind = "robot", model = "concept-v0", version = "0.8.0", url = "https://...",
+#            size = 700000000, sha256 = "<64 hexadecimal digits>"}]
+[ports.update_channels.sim.releases]
+
+# The robot's updater: it installs a release (docs/decisions/0014-updates.md). "sim"
+# installs nothing: it takes `seconds`, then fails with `fails` if it names an install's
+# error (download_failed, invalid_update, install_failed), and restarts nothing.
 [ports.updater]
 adapter = "sim"
 
 [ports.updater.sim]
-channel = "stable"  # the channel it follows: stable or beta (docs/decisions/0014)
-automatic = true  # whether the owner allows it to install updates by itself; on as shipped
-offers = ""  # the newest version its channel offers, in SemVer; "" for none
+seconds = 5.0
+fails = ""
 
-# Where the robot keeps its last failed install across its restarts, until another
-# install starts (platform/protocols/cloud/README.md, Updates). "sim" keeps it in memory;
-# "file" keeps it in a file, on the robot's data partition, which a factory reset erases.
+# Where the robot keeps its owner's choices, an install that waits and its last failed
+# install across its restarts (platform/protocols/cloud/README.md, Update requests).
+# "sim" keeps them in memory; "file" keeps them in a file, on the robot's data partition,
+# which a factory reset erases.
 [ports.update_record]
 adapter = "sim"
 

@@ -76,6 +76,11 @@
 # erase = ["~/.local/state/ai-robot", "~/.config/ai-robot/identity.json"]
 # wifi = true  # with the networkmanager network
 
+# Leave modules out on this machine. The list adds to those that its profile leaves out;
+# an empty string first runs those again (README.md, Configuration):
+# [modules]
+# disabled = ["", "vision"]
+
 # Tune how the robot behaves, for example a longer smile after a tap:
 # [modules.behavior]
 # happy_seconds = 3.0

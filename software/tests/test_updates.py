@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: MIT
-"""The robot's updates: the updater's port, the record of its last failed install, and
-the updates module (platform/protocols/cloud/README.md, Updates and Update required)."""
+"""The robot's updates: the ports' types, the simulated channels and updater, the record
+of what the robot keeps, and the updates module (docs/decisions/0014-updates.md;
+platform/protocols/cloud/README.md, Updates, Update notices, Update requests and Update
+required; platform/protocols/updates/README.md)."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import itertools
 import json
 import logging
-from collections.abc import AsyncIterator
+import math
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 import waiting
@@ -18,21 +23,77 @@ import waiting
 from ai_robot import software_version
 from ai_robot.adapters import create_adapter
 from ai_robot.adapters.files.update_record import FileUpdateRecord
-from ai_robot.adapters.sim.updates import SimUpdater, SimUpdateRecord
-from ai_robot.core.bus import Bus, Subscription
+from ai_robot.adapters.sim.updates import SimUpdateChannels, SimUpdater, SimUpdateRecord
+from ai_robot.core.bus import Bus, Message, Subscription
 from ai_robot.core.config import ConfigError, platform_dir
+from ai_robot.core.data import read_json
 from ai_robot.core.module import ModuleContext, RobotInfo
-from ai_robot.core.versions import newer
-from ai_robot.messages import CloudStatus, SettingOffered, UpdatesChanged
+from ai_robot.core.releases import ChannelFile, Reader, bucket, checked, choose
+from ai_robot.messages import (
+    BatteryReport,
+    BindingChanged,
+    CloudStatus,
+    InteractionChanged,
+    InteractionState,
+    SettingOffered,
+    UpdateNoticed,
+    UpdateRequested,
+    UpdatesChanged,
+)
 from ai_robot.modules.updates import STATUS_SETTING, UpdatesModule
-from ai_robot.ports import Install, InstallError, InstallState, UpdateState
-from ai_robot.ports.updates import MAX_VERSION
+from ai_robot.ports import (
+    BatteryStatus,
+    Install,
+    InstallError,
+    InstallState,
+    Kept,
+    Origin,
+    Refusal,
+    UpdateAction,
+    UpdateNotice,
+    UpdateRequest,
+    UpdateState,
+    WaitingFor,
+)
+from ai_robot.ports.updates import MAX_CHANNELS, MAX_VERSION
 
 TIMEOUT = 5.0
 NEWER = "99.0.0"  # newer than the robot's software
-FAILED = Install(NEWER, InstallState.FAILED, 40, InstallError.ROLLED_BACK)
+NEWEST = "99.1.0"
+CHANNELS = ("stable", "beta")
+ROBOT = RobotInfo(display_name="Robot", kind="robot", model="concept-v0")
+WAITING, INSTALLING = InstallState.WAITING, InstallState.INSTALLING
+RESTARTING, FAILED = InstallState.RESTARTING, InstallState.FAILED
+ROLLED_BACK = Install(NEWER, FAILED, 40, InstallError.ROLLED_BACK)
+CHARGING = BatteryReport(BatteryStatus(12.0, charging=True))
+BUSY = InteractionChanged(InteractionState.LISTENING)
+IDLE = InteractionChanged(InteractionState.IDLE)
 
-# ---- the port's types ----
+M = TypeVar("M", bound=Message)
+
+
+def release(version: str, **fields: Any) -> dict[str, Any]:
+    """A release for the test robot, as a channel file lists it."""
+    return {
+        "kind": ROBOT.kind,
+        "model": ROBOT.model,
+        "version": version,
+        "url": "https://updates.example/robot.raucb",
+        "size": 1,
+        "sha256": "0" * 64,
+        **fields,
+    }
+
+
+def channels(*stable: dict[str, Any], beta: tuple[dict[str, Any], ...] = ()) -> SimUpdateChannels:
+    return SimUpdateChannels(channels=CHANNELS, releases={"stable": stable, "beta": beta})
+
+
+def updater(fails: str = "") -> SimUpdater:
+    return SimUpdater(seconds=0, fails=fails)
+
+
+# ---- the ports' types ----
 
 
 @pytest.mark.parametrize(
@@ -40,25 +101,38 @@ FAILED = Install(NEWER, InstallState.FAILED, 40, InstallError.ROLLED_BACK)
     [
         {"version": "v1.0.0"},  # not SemVer's
         {"state": "lost"},  # not a state
-        {"state": InstallState.FAILED},  # a failure without its error
+        {"state": FAILED},  # a failure without its error
         {"error": InstallError.INSTALL_FAILED},  # an error without a failure
-        {"error": "lost", "state": InstallState.FAILED},  # not an error
+        {"error": "lost", "state": FAILED},  # not an error
         {"progress": 101},
         {"progress": -1},
         {"progress": 42.0},
         {"progress": True},
         {"version": "1.0.0-" + "a" * (MAX_VERSION - 5)},  # SemVer's, but past the link's
+        {"waiting_for": WaitingFor.IDLE},  # but it does not wait
+        {"waiting_for": "lost", "state": WAITING},
     ],
 )
 def test_an_install_holds_only_what_the_link_can_say(fields: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        Install(**{"version": "1.0.0", "state": InstallState.INSTALLING, **fields})
+        Install(**{"version": "1.0.0", "state": INSTALLING, **fields})
+
+
+@pytest.mark.parametrize("stale_in", [-1.0, math.inf, math.nan])
+def test_a_copy_goes_stale_in_seconds_from_now(stale_in: float) -> None:
+    with pytest.raises(ValueError):
+        ChannelFile("stable", (), stale_in)
 
 
 def test_an_install_takes_the_protocols_codes() -> None:
     install = Install("1.0.0", "failed", 0, "rolled_back")  # type: ignore[arg-type]
-    assert install.state is InstallState.FAILED and install.error is InstallError.ROLLED_BACK
+    assert install.state is FAILED and install.error is InstallError.ROLLED_BACK
     assert Install("1.0.0", InstallState.DOWNLOADING, 100).progress == 100
+    install = Install("1.0.0", "waiting", waiting_for="charger")  # type: ignore[arg-type]
+    assert install.waiting_for is WaitingFor.CHARGER
+
+
+MANY = ("stable", *(f"c{n}" for n in range(MAX_CHANNELS - 1)))  # as many as the link carries
 
 
 @pytest.mark.parametrize(
@@ -70,6 +144,10 @@ def test_an_install_takes_the_protocols_codes() -> None:
         {"automatic": 1},
         {"available": "1.0"},
         {"available": "1.0.0-" + "a" * (MAX_VERSION - 5)},  # SemVer's, but past the link's
+        {"channels": ("stable", "stable")},
+        {"channels": ("stable", "Beta")},
+        {"channels": ("beta",)},  # not the one it follows
+        {"channels": (*MANY, "more")},
     ],
 )
 def test_an_update_holds_only_what_the_link_can_say(fields: dict[str, Any]) -> None:
@@ -81,43 +159,169 @@ def test_a_channel_is_a_code_of_up_to_64_characters() -> None:
     assert UpdateState("b" + "_" * 63, False).channel == "b" + "_" * 63
 
 
-def test_a_version_is_as_long_as_the_link_carries_at_most() -> None:
+def test_the_channels_are_as_many_as_the_link_carries_at_most() -> None:
     root = json.loads((platform_dir() / "cloud" / "schema.json").read_text(encoding="utf-8"))
-    assert root["$defs"]["semver"]["maxLength"] == MAX_VERSION
+    assert root["$defs"]["update"]["properties"]["channels"]["maxItems"] == MAX_CHANNELS
+    assert UpdateState("stable", True, channels=list(MANY)).channels == MANY  # type: ignore[arg-type]
+
+
+def test_a_version_is_as_long_as_the_link_carries_at_most() -> None:
+    for protocol in ("cloud", "updates"):
+        path = platform_dir() / protocol / "schema.json"
+        assert json.loads(path.read_text(encoding="utf-8"))["$defs"]["semver"]["maxLength"] == (
+            MAX_VERSION
+        )
     longest = "1.0.0-" + "a" * (MAX_VERSION - 6)
-    state = UpdateState("stable", True, longest, Install(longest, InstallState.WAITING))
+    state = UpdateState("stable", True, longest, Install(longest, WAITING))
     assert state.available == longest and state.install is not None
-    # The simulated updater's offer is a setting: the robot's build refuses a longer one.
-    table = {"adapter": "sim", "sim": {"channel": "stable", "automatic": True}}
-    with pytest.raises(ConfigError, match=r"ports\.updater.*available version"):
-        create_adapter("updater", {**table, "sim": {**table["sim"], "offers": longest + "a"}})
+    # The simulated channels' releases are settings: the robot's build refuses a longer one.
+    table: dict[str, Any] = {"adapter": "sim", "sim": {"channels": ["stable"], "releases": {}}}
+    table["sim"]["releases"]["stable"] = [release(longest)]
+    assert create_adapter("update_channels", table).channels == ("stable",)
+    table["sim"]["releases"]["stable"] = [release(longest + "a")]
+    with pytest.raises(ConfigError, match=r"ports\.update_channels.*releases of stable"):
+        create_adapter("update_channels", table)
 
 
-# ---- the record of the last failed install ----
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"channel": "Stable"},
+        {"automatic": 1},
+        {"skipped": "1.0"},
+        {"origin": Origin.OWN},  # of no install
+        {"install": Install(NEWER, WAITING)},  # but chosen by no one
+        {"install": ROLLED_BACK, "origin": Origin.OWN},  # a failure is no one's choice
+        {"install": Install(NEWER, WAITING), "origin": "lost"},
+    ],
+)
+def test_what_is_kept_is_only_what_the_robot_can_use(fields: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        Kept(**fields)
 
 
-def test_the_last_failed_install_survives_a_restart(tmp_path: Path) -> None:
+# ---- the update channels' examples ----
+
+# What each example's file offers a concept-v0 robot, by its software, as its notes say
+# (platform/protocols/updates/examples/).
+EXAMPLES = {
+    "stable.json": [("0.4.1", "0.6.3"), ("0.6.3", "0.8.0"), ("0.8.0", None)],
+    "beta.json": [("0.8.0", "0.9.0-beta.2"), ("0.9.0-beta.2", None)],
+}
+
+
+@pytest.mark.parametrize("name", sorted(EXAMPLES))
+def test_the_robot_reads_the_examples_files_as_their_notes_say(name: str) -> None:
+    path = platform_dir() / "updates" / "examples" / name
+    steps = json.loads(path.read_text(encoding="utf-8"))["messages"]
+    messages = [step["message"] for step in steps if step.get("from") == "publisher"]
+    assert messages
+    for message in messages:  # as the robot gets it over HTTPS
+        data = read_json(json.dumps(message).encode())
+        file = checked(data, message["channel"])
+        for software, offered in EXAMPLES[name]:
+            reader = Reader("", file.channel, "robot", "concept-v0", software)
+            release = choose(file, reader, phased=False)
+            assert (None if release is None else release.version) == offered, software
+
+
+# ---- the simulated channels and updater ----
+
+
+@pytest.mark.parametrize(
+    ("settings", "match"),
+    [
+        ({"channels": [], "releases": {}}, "channels"),
+        ({"channels": "stable", "releases": {}}, "channels"),
+        ({"channels": ["Stable"], "releases": {}}, "channels"),
+        ({"channels": ["stable", "stable"], "releases": {}}, "channels"),
+        ({"channels": ["stable"], "releases": {"beta": []}}, "cannot follow"),
+        ({"channels": ["stable"], "releases": {"stable": [release("1.0")]}}, "releases of stable"),
+        ({"channels": ["stable"], "releases": {"stable": [{"version": NEWER}]}}, "stable"),
+    ],
+)
+def test_the_simulated_channels_hold_only_what_a_channel_file_can(
+    settings: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        SimUpdateChannels(**settings)
+
+
+def test_the_simulated_channels_read_what_they_publish() -> None:
     async def main() -> None:
-        path = tmp_path / "state" / "update.json"
-        await FileUpdateRecord(path=str(path)).save(FAILED)
-        assert await FileUpdateRecord(path=str(path)).load() == FAILED
-        unknown = Install("1.0.0", InstallState.FAILED, None, InstallError.INSTALL_FAILED)
-        await FileUpdateRecord(path=str(path)).save(unknown)
-        assert await FileUpdateRecord(path=str(path)).load() == unknown
-        await FileUpdateRecord(path=str(path)).save(None)
-        assert await FileUpdateRecord(path=str(path)).load() is None
-        assert json.loads(path.read_text(encoding="utf-8")) is None
+        files = channels(release(NEWER), beta=(release(NEWEST, rollout_percent=5),))
+        stable = await files.read("stable")
+        assert stable is not None and [r.version for r in stable.releases] == [NEWER]
+        beta = await files.read("beta")
+        assert beta is not None and beta.releases[0].rollout_percent == 5
+        files.publish("stable", [])
+        assert await files.read("stable") == ChannelFile("stable", ())
+        files.unreadable.add("stable")
+        assert await files.read("stable") is None
+        assert files.reads == ["stable", "beta", "stable", "stable"]
 
     asyncio.run(main())
 
 
-def test_no_record_is_no_failed_install(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize(
+    ("settings", "match"),
+    [
+        ({"seconds": -1.0, "fails": ""}, "seconds"),
+        ({"seconds": float("inf"), "fails": ""}, "seconds"),
+        ({"seconds": float("nan"), "fails": ""}, "seconds"),
+        ({"seconds": 0.0, "fails": "rolled_back"}, "rolled_back"),
+        ({"seconds": 0.0, "fails": "lost"}, "lost"),
+    ],
+)
+def test_the_simulated_updater_fails_only_as_an_install_can(
+    settings: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        SimUpdater(**settings)
+
+
+# ---- the record of what the robot keeps ----
+
+KEPT = [
+    Kept(),
+    Kept("beta", False, "1.2.3"),
+    Kept(install=Install(NEWER, WAITING), origin=Origin.OWNER),
+    Kept(install=ROLLED_BACK),
+    Kept(install=Install(NEWER, FAILED, None, InstallError.DOWNLOAD_FAILED)),
+    Kept("stable", True, None, Install(NEWER, INSTALLING), Origin.REQUIRED),
+]
+
+
+def test_what_the_robot_keeps_survives_a_restart(tmp_path: Path) -> None:
+    async def main() -> None:
+        path = tmp_path / "state" / "update.json"
+        for kept in KEPT:
+            await FileUpdateRecord(path=str(path)).save(kept)
+            assert await FileUpdateRecord(path=str(path)).load() == kept
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "channel": "stable",
+            "automatic": True,
+            "skipped": None,
+            "install": {"version": NEWER, "state": "installing"},
+            "origin": "required",
+        }
+
+    asyncio.run(main())
+
+
+def test_no_record_is_nothing_kept(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger="ai_robot"):
-        assert asyncio.run(FileUpdateRecord(path=str(tmp_path / "none.json")).load()) is None
+        assert asyncio.run(FileUpdateRecord(path=str(tmp_path / "none.json")).load()) == Kept()
     assert not [r for r in caplog.records if r.name.startswith("ai_robot")]  # nothing to say
 
 
 DEEP = 100_000  # levels of nesting, far past what json.loads takes before RecursionError
+NOTHING = {"channel": None, "automatic": None, "skipped": None, "install": None, "origin": None}
+WAITS = {"version": NEWER, "state": "waiting"}
+
+
+def nothing_but(**fields: Any) -> str:
+    return json.dumps({**NOTHING, **fields})
 
 
 @pytest.mark.parametrize(
@@ -126,34 +330,45 @@ DEEP = 100_000  # levels of nesting, far past what json.loads takes before Recur
         "",
         "{",
         "[]",
-        '{"error": "rolled_back"}',
-        '{"version": 1, "error": "rolled_back"}',
-        '{"version": "1.0.0", "error": "lost"}',
-        '{"version": "1.0.0"}',
-        '{"version": "1.0.0", "error": "rolled_back", "progress": 101}',
-        '{"version": "1.0.0", "error": "rolled_back", "error": "install_failed"}',
+        "null",
+        json.dumps({"channel": None}),
+        nothing_but(more=1),
+        nothing_but(channel="Stable"),
+        nothing_but(automatic=1),
+        nothing_but(skipped="1.0"),
+        nothing_but(skipped=["1.0.0"]),  # as a later software might keep several
+        nothing_but(skipped={}),
+        nothing_but(install={**WAITS, "version": ["1.0.0"]}, origin="own"),
+        nothing_but(origin="own"),  # of no install
+        nothing_but(install=WAITS),  # chosen by no one
+        nothing_but(install=[NEWER, "waiting"], origin="own"),
+        nothing_but(install={**WAITS, "version": 1}, origin="own"),
+        nothing_but(install={**WAITS, "state": "lost"}, origin="own"),
+        nothing_but(install={**WAITS, "waiting_for": "idle"}, origin="own"),
+        nothing_but(install={**WAITS, "progress": 101}, origin="own"),
+        nothing_but(install=WAITS, origin="lost"),
         pytest.param("[" * DEEP + "]" * DEEP, id="deep"),
-        pytest.param('{"version": "1.0.0", "error": "rolled_back", "x": ' * DEEP, id="deep-open"),
+        pytest.param('{"channel": null, "x": ' * DEEP, id="deep-open"),
     ],
 )
-def test_a_record_that_cannot_be_read_is_no_failed_install(
+def test_a_record_that_cannot_be_read_is_nothing_kept(
     tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     path = tmp_path / "update.json"
     path.write_bytes(text.encode())
     with caplog.at_level(logging.ERROR):
-        assert asyncio.run(FileUpdateRecord(path=str(path)).load()) is None
-    assert "last failed install" in caplog.text
+        assert asyncio.run(FileUpdateRecord(path=str(path)).load()) == Kept()
+    assert "what the robot keeps of its updates" in caplog.text
 
 
-def test_a_folder_in_the_records_place_is_no_failed_install(
+def test_a_folder_in_the_records_place_is_nothing_kept(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     path = tmp_path / "update.json"
     path.mkdir()
     with caplog.at_level(logging.ERROR):
-        assert asyncio.run(FileUpdateRecord(path=str(path)).load()) is None
-    assert "last failed install" in caplog.text
+        assert asyncio.run(FileUpdateRecord(path=str(path)).load()) == Kept()
+    assert "what the robot keeps of its updates" in caplog.text
 
 
 def test_a_record_needs_a_path() -> None:
@@ -165,27 +380,48 @@ def test_a_record_needs_a_path() -> None:
 
 
 class FailingRecord(SimUpdateRecord):
-    async def save(self, failed: Install | None) -> None:
+    async def save(self, kept: Kept) -> None:
         raise OSError("the disk is full")
 
 
-def updater(offers: str = "") -> SimUpdater:
-    return SimUpdater(channel="stable", automatic=True, offers=offers)
+class BrokenChannels(SimUpdateChannels):
+    async def read(self, channel: str) -> ChannelFile | None:
+        self.reads.append(channel)
+        raise RuntimeError("the network is down")
 
 
-@contextlib.asynccontextmanager
-async def running(
-    bus: Bus, sim: SimUpdater, record: SimUpdateRecord | None = None
-) -> AsyncIterator[UpdatesModule]:
-    ports = {"updater": sim, "update_record": record or SimUpdateRecord()}
+def module_for(
+    bus: Bus,
+    files: SimUpdateChannels,
+    sim: SimUpdater | None = None,
+    record: SimUpdateRecord | None = None,
+    **settings: Any,
+) -> UpdatesModule:
+    ports = {
+        "update_channels": files,
+        "updater": sim or updater(),
+        "update_record": record or SimUpdateRecord(),
+    }
     ctx = ModuleContext(
         name="updates",
         bus=bus,
         ports=ports,  # type: ignore[arg-type]
-        robot=RobotInfo(display_name="Robot", kind="robot", model="concept-v0"),
+        robot=ROBOT,
         log=logging.getLogger("test"),
     )
-    module = UpdatesModule(ctx)
+    settings = {"channel": "stable", "automatic": True, "check_period": 3600.0, **settings}
+    return UpdatesModule(ctx, **settings)
+
+
+@contextlib.asynccontextmanager
+async def running(
+    bus: Bus,
+    files: SimUpdateChannels,
+    sim: SimUpdater | None = None,
+    record: SimUpdateRecord | None = None,
+    **settings: Any,
+) -> AsyncIterator[UpdatesModule]:
+    module = module_for(bus, files, sim, record, **settings)
     await module.start()
     task = asyncio.create_task(module.run())
     try:
@@ -197,15 +433,51 @@ async def running(
         await module.stop()
 
 
-async def next_update(updates: Subscription[UpdatesChanged]) -> UpdateState:
-    return (await asyncio.wait_for(updates.get(), TIMEOUT)).update
+async def until(module: UpdatesModule, check: Callable[[UpdateState], bool]) -> UpdateState:
+    """The robot's update, once ``check`` holds of it."""
+    await waiting.until(lambda: module.update is not None and check(module.update), TIMEOUT)
+    assert module.update is not None
+    return module.update
 
 
-async def next_text(lines: Subscription[SettingOffered]) -> str:
+async def read(module: UpdatesModule) -> UpdateState:
+    """The robot's update, once it has read its channel's file."""
+    await waiting.until(lambda: module.file is not None, TIMEOUT)
+    assert module.update is not None
+    return module.update
+
+
+async def drained(subscription: Subscription[M]) -> list[M]:
+    messages = []
+    while subscription.pending:
+        messages.append(await subscription.get())
+    return messages
+
+
+async def texts(lines: Subscription[SettingOffered]) -> list[str]:
+    """The lines that the robot showed about its updates since the last look."""
+    offered = await drained(lines)
+    return [str(o.setting.value) for o in offered if o.setting.name == STATUS_SETTING]
+
+
+IDS = itertools.count()
+
+
+async def ask(
+    bus: Bus, answers: Subscription[UpdatesChanged], action: str, **fields: Any
+) -> UpdatesChanged:
+    """Ask what its owner would, and return the robot's answer."""
+    request = UpdateRequest(str(next(IDS)), UpdateAction(action), **fields)
+    bus.publish(UpdateRequested(request))
     while True:
-        offered = await asyncio.wait_for(lines.get(), TIMEOUT)
-        if offered.setting.name == STATUS_SETTING:
-            return str(offered.setting.value)
+        message = await asyncio.wait_for(answers.get(), TIMEOUT)
+        if message.answers == request.id:
+            return message
+
+
+async def busy(bus: Bus, module: UpdatesModule) -> None:
+    bus.publish(BUSY)
+    await waiting.until(lambda: not module.idle, TIMEOUT)
 
 
 def test_the_cloud_hears_the_updates_once_the_module_has_started() -> None:
@@ -213,165 +485,889 @@ def test_the_cloud_hears_the_updates_once_the_module_has_started() -> None:
         bus = Bus()
         updates = bus.subscribe(UpdatesChanged)
         lines = bus.subscribe(SettingOffered)
-        async with running(bus, updater(NEWER)):
+        async with running(bus, channels(release(NEWER)), automatic=False) as module:
             assert updates.pending  # before any module runs: in the first hello
-            assert await next_update(updates) == UpdateState("stable", True, NEWER)
-            assert await next_text(lines) == f"Version {NEWER} available"
+            first = (await updates.get()).update
+            assert first == UpdateState("stable", False, None, None, CHANNELS)
+            assert await read(module) == UpdateState("stable", False, NEWER, None, CHANNELS)
+            assert await texts(lines) == ["No update available", f"Version {NEWER} available"]
 
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("offers", ["", "0.0.1", software_version()])
-def test_only_a_newer_version_is_available(offers: str) -> None:
+@pytest.mark.parametrize(
+    "offers",
+    [
+        [],
+        [release("0.0.1")],
+        [release(software_version())],
+        [release(NEWER, kind="other")],
+        [release(NEWER, model="other")],
+        [release(NEWER, **{"from": NEWER})],  # not over the robot's software
+    ],
+)
+def test_only_a_release_for_the_robot_is_available(offers: list[dict[str, Any]]) -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater()
+        lines = bus.subscribe(SettingOffered)
+        async with running(bus, channels(*offers), sim) as module:
+            assert await read(module) == UpdateState("stable", True, None, None, CHANNELS)
+            assert await texts(lines) == ["No update available"]
+        assert sim.installed == []
+
+    asyncio.run(main())
+
+
+def test_the_highest_release_is_available_whatever_its_place_and_phase() -> None:
+    async def main() -> None:
+        offers = [release(NEWER), release(NEWEST, rollout_percent=0), release("99.0.5")]
+        async with running(Bus(), channels(*offers), automatic=False) as module:
+            assert (await read(module)).available == NEWEST
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("settings", "match"),
+    [
+        ({"channel": "nightly"}, "channel"),
+        ({"automatic": 1}, "automatic"),
+        ({"check_period": 0.0}, "check_period"),
+    ],
+)
+def test_the_module_takes_only_settings_it_can_follow(settings: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        module_for(Bus(), channels(), **settings)
+
+
+def test_the_robot_installs_by_itself_once_idle_on_its_charger() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        updates = bus.subscribe(UpdatesChanged)
+        lines = bus.subscribe(SettingOffered)
+        async with running(bus, channels(release(NEWER)), sim, record) as module:
+            update = await until(module, lambda u: u.install is not None)
+            assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.CHARGER)
+            assert record.kept == Kept(install=Install(NEWER, WAITING), origin=Origin.OWN)
+            await busy(bus, module)
+            assert module.update.install.waiting_for is WaitingFor.IDLE  # the first it lacks
+            bus.publish(CHARGING)
+            await waiting.until(lambda: module.charging, TIMEOUT)
+            assert module.update.install.waiting_for is WaitingFor.IDLE
+            assert sim.installed == []
+            bus.publish(IDLE)
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER]
+        assert sim.restarts == 1
+        installs = [m.update.install for m in await drained(updates)]
+        progress = [i.progress for i in installs if i is not None and i.state is INSTALLING]
+        assert progress == list(range(0, 101, 10))
+        # Kept as it starts, not at each step: queued, installing, restarting.
+        assert record.saves == 3
+        assert record.kept == Kept(install=Install(NEWER, RESTARTING), origin=Origin.OWN)
+        shown = await texts(lines)
+        for line in [
+            f"Version {NEWER} will install once the robot is on its charger",
+            f"Version {NEWER} will install once the robot is idle",
+            f"Installing version {NEWER}: 0%",
+            f"Installing version {NEWER}: 100%",
+            f"Restarting into version {NEWER}",
+        ]:
+            assert line in shown
+
+    asyncio.run(main())
+
+
+def test_an_install_reads_the_file_again_before_it_starts() -> None:
+    async def main() -> None:
+        bus, sim, files = Bus(), updater(), channels(release(NEWER))
+        async with running(bus, files, sim) as module:
+            await read(module)
+            await busy(bus, module)
+            bus.publish(CHARGING)
+            await waiting.until(lambda: module.charging, TIMEOUT)
+            files.publish("stable", [])  # the publisher withdrew it
+            bus.publish(IDLE)
+            await until(module, lambda u: u.available is None)
+            assert module.update.install is None
+            assert files.reads == ["stable", "stable"]
+        assert sim.installed == []
+
+    asyncio.run(main())
+
+
+def test_the_owners_install_keeps_its_version_when_a_newer_one_comes() -> None:
+    async def main() -> None:
+        bus, sim, files = Bus(), updater(), channels(release(NEWER))
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, files, sim, automatic=False) as module:
+            await read(module)
+            await busy(bus, module)
+            await ask(bus, answers, "install", version=NEWER)
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(IDLE)  # it reads the file again before it starts
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+            assert module.update is not None and module.update.available == NEWEST
+        assert [r.version for r in sim.installed] == [NEWER]
+
+    asyncio.run(main())
+
+
+def test_automatic_off_installs_nothing_by_itself() -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater()
+        async with running(bus, channels(release(NEWER)), sim, automatic=False) as module:
+            bus.publish(CHARGING)
+            await waiting.until(lambda: module.charging, TIMEOUT)
+            assert (await read(module)).install is None
+        assert sim.installed == []
+
+    asyncio.run(main())
+
+
+def test_a_phase_takes_in_only_the_robots_in_it() -> None:
+    inside = next(f"robot-{n}" for n in itertools.count() if bucket(f"robot-{n}", NEWER) < 50)
+    outside = next(f"robot-{n}" for n in itertools.count() if bucket(f"robot-{n}", NEWER) >= 50)
+
     async def main() -> None:
         bus = Bus()
-        updates = bus.subscribe(UpdatesChanged)
-        lines = bus.subscribe(SettingOffered)
-        assert not offers or not newer(offers, than=software_version())
-        async with running(bus, updater(offers)):
-            assert await next_update(updates) == UpdateState("stable", True)
-            assert await next_text(lines) == "No update available"
+        files = channels(release(NEWER, rollout_percent=50))
+        async with running(bus, files) as module:
+            update = await read(module)  # it does not know its identifier yet
+            assert (update.available, update.install) == (NEWER, None)
+            bus.publish(BindingChanged(outside, True))
+            await waiting.until(lambda: module.robot_id == outside, TIMEOUT)
+            assert module.update.install is None
+            bus.publish(BindingChanged(inside, True))
+            update = await until(module, lambda u: u.install is not None)
+            assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.CHARGER)
 
     asyncio.run(main())
 
 
-def test_an_install_shows_how_it_goes() -> None:
+def test_the_owner_installs_what_is_available_once_the_robot_is_idle() -> None:
     async def main() -> None:
-        bus, sim = Bus(), updater(NEWER)
-        updates = bus.subscribe(UpdatesChanged)
-        lines = bus.subscribe(SettingOffered)
-        async with running(bus, sim):
-            await next_update(updates)
-            await next_text(lines)
-            steps = [
-                (Install(NEWER, InstallState.WAITING), f"Version {NEWER} waits for a safe moment"),
-                (Install(NEWER, InstallState.DOWNLOADING), f"Downloading version {NEWER}"),
-                (Install(NEWER, InstallState.INSTALLING, 0), f"Installing version {NEWER}: 0%"),
-                (Install(NEWER, InstallState.INSTALLING, 42), f"Installing version {NEWER}: 42%"),
-                (Install(NEWER, InstallState.RESTARTING), f"Restarting into version {NEWER}"),
-            ]
-            for install, text in steps:
-                sim.become(UpdateState("stable", True, NEWER, install))
-                assert (await next_update(updates)).install == install
-                assert (await next_text(lines)).startswith(text)
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(release(NEWER, rollout_percent=0))  # in no robot's phase
+        async with running(bus, files, sim, record) as module:
+            assert (await read(module)).install is None
+            await busy(bus, module)
+            answer = await ask(bus, answers, "install", version=NEWER)
+            assert answer.refused is None
+            assert answer.update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            assert record.kept == Kept(install=Install(NEWER, WAITING), origin=Origin.OWNER)
+            bus.publish(IDLE)  # not on its charger: its owner asked
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER]
 
     asyncio.run(main())
 
 
-def test_the_same_state_again_tells_nothing() -> None:
+@pytest.mark.parametrize(
+    ("offers", "version"),
+    [
+        ([release(NEWER)], NEWEST),  # not in the file
+        ([release(NEWER), release(NEWEST)], NEWER),  # not the one it offers
+        ([release(NEWER, model="other")], NEWER),  # not for this robot
+        (None, NEWER),  # the robot cannot read its channel's file
+    ],
+)
+def test_the_owner_installs_only_what_is_available(
+    offers: list[dict[str, Any]] | None, version: str
+) -> None:
     async def main() -> None:
-        bus, sim = Bus(), updater(NEWER)
-        updates = bus.subscribe(UpdatesChanged)
-        async with running(bus, sim):
-            first = await next_update(updates)
-            sim.become(first)
-            sim.become(UpdateState("beta", True, NEWER))
-            assert (await next_update(updates)).channel == "beta"
+        bus = Bus()
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(*(offers or []))
+        if offers is None:
+            files.unreadable.add("stable")
+        async with running(bus, files, automatic=False) as module:
+            await waiting.until(lambda: files.reads, TIMEOUT)
+            before = module.update
+            answer = await ask(bus, answers, "install", version=version)
+            assert answer.refused is Refusal.UPDATE_UNAVAILABLE
+            assert answer.update == before
 
     asyncio.run(main())
 
 
-def test_a_failed_install_stays_across_restarts_until_another_starts() -> None:
+def test_an_install_under_way_is_neither_replaced_nor_cancelled() -> None:
+    async def main() -> None:
+        bus, sim, files = Bus(), updater(), channels(release(NEWER))
+        answers = bus.subscribe(UpdatesChanged)
+        sim.hold.clear()
+        async with running(bus, files, sim, automatic=False) as module:
+            await read(module)
+            await ask(bus, answers, "install", version=NEWER)
+            await until(module, lambda u: u.install is not None and u.install.progress == 100)
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await until(module, lambda u: u.available == NEWEST)
+            for action, version, refused in [
+                ("install", NEWEST, Refusal.UPDATE_IN_PROGRESS),
+                ("cancel", NEWER, Refusal.UPDATE_IN_PROGRESS),
+                ("install", NEWER, None),  # it installs it already
+                ("cancel", NEWEST, None),  # it does not install it
+            ]:
+                answer = await ask(bus, answers, action, version=version)
+                assert answer.refused is refused
+                assert answer.update.install == Install(NEWER, INSTALLING, 100)
+            sim.hold.set()
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER]
+
+    asyncio.run(main())
+
+
+def test_asking_for_what_the_robot_chose_makes_it_the_owners() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, channels(release(NEWER)), sim, record) as module:
+            await until(module, lambda u: u.install is not None)  # it waits for its charger
+            await busy(bus, module)
+            answer = await ask(bus, answers, "install", version=NEWER)
+            assert answer.update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            assert record.kept.origin is Origin.OWNER
+            bus.publish(IDLE)
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+
+    asyncio.run(main())
+
+
+def test_a_cancel_skips_that_version_until_a_newer_one() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(release(NEWER))
+        async with running(bus, files, sim, record) as module:
+            await busy(bus, module)
+            await until(module, lambda u: u.install is not None)
+            answer = await ask(bus, answers, "cancel", version=NEWER)
+            assert (answer.refused, answer.update.install) == (None, None)
+            assert answer.update.available == NEWER
+            assert record.kept == Kept(skipped=NEWER)
+            # Its owner asks for it after all, then cancels it again.
+            answer = await ask(bus, answers, "install", version=NEWER)
+            assert answer.update.install is not None and record.kept.skipped is None
+            answer = await ask(bus, answers, "cancel", version=NEWER)
+            assert answer.update.install is None and record.kept.skipped == NEWER
+            bus.publish(CHARGING)
+            bus.publish(IDLE)
+            await waiting.until(lambda: module.idle and module.charging, TIMEOUT)
+            assert module.update.install is None
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWEST]
+        assert record.kept.skipped == NEWER
+
+    asyncio.run(main())
+
+
+def test_a_cancel_of_a_failed_install_or_none_changes_nothing() -> None:
     async def main() -> None:
         bus, record = Bus(), SimUpdateRecord()
-        updates = bus.subscribe(UpdatesChanged)
-        lines = bus.subscribe(SettingOffered)
-        sim = updater(NEWER)
-        async with running(bus, sim, record):
-            await next_update(updates)
-            assert await next_text(lines) == f"Version {NEWER} available"
-            sim.become(UpdateState("stable", True, NEWER, FAILED))
-            assert (await next_update(updates)).install == FAILED
-            reason = "it did not start, so the robot went back"
-            assert await next_text(lines) == f"Version {NEWER} did not install: {reason}"
-            assert record.failed == FAILED
-            sim.become(UpdateState("stable", False, NEWER))  # it forgot: the module did not
-            assert await next_update(updates) == UpdateState("stable", False, NEWER, FAILED)
-        assert record.failed == FAILED
-        # The robot restarts: its updater knows of no install.
-        sim = updater(NEWER)
-        async with running(bus, sim, record):
-            assert (await next_update(updates)).install == FAILED
-            downloading = Install(NEWER, InstallState.DOWNLOADING)
-            sim.become(UpdateState("stable", True, NEWER, downloading))
-            assert (await next_update(updates)).install == downloading
-            assert record.failed is None
-            sim.become(UpdateState("stable", True))  # a success leaves no state
-            assert (await next_update(updates)).install is None
+        record.kept = Kept(install=ROLLED_BACK)
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, channels(release(NEWER)), record=record) as module:
+            before = await read(module)
+            for version in [NEWER, NEWEST]:
+                answer = await ask(bus, answers, "cancel", version=version)
+                assert (answer.refused, answer.update) == (None, before)
+            assert record.kept == Kept(install=ROLLED_BACK)
 
     asyncio.run(main())
 
 
-def test_an_install_is_kept_once_it_fails_or_starts_not_at_each_step() -> None:
+def test_configure_moves_the_robot_to_another_channel() -> None:
     async def main() -> None:
         bus, record = Bus(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(release(NEWER), beta=(release(NEWEST),))
+        async with running(bus, files, record=record, automatic=False) as module:
+            await read(module)
+            answer = await ask(bus, answers, "configure", channel="beta")
+            # What the old channel offers is not available on the new one.
+            assert answer.update == UpdateState("beta", False, None, None, CHANNELS)
+            assert (await until(module, lambda u: u.available is not None)).available == NEWEST
+            assert files.reads[-1] == "beta"
+            assert record.kept == Kept(channel="beta")
+            reads = len(files.reads)
+            answer = await ask(bus, answers, "configure", channel="beta", automatic=True)
+            waits = Install(NEWEST, WAITING, waiting_for=WaitingFor.CHARGER)
+            assert answer.update == UpdateState("beta", True, NEWEST, waits, CHANNELS)
+            assert len(files.reads) == reads  # the same channel: nothing to read
+
+    asyncio.run(main())
+
+
+class BrokenBeta(SimUpdateChannels):
+    async def read(self, channel: str) -> ChannelFile | None:
+        if channel == "beta":
+            self.reads.append(channel)
+            raise RuntimeError("the network is down")
+        return await super().read(channel)
+
+
+@pytest.mark.parametrize(
+    ("files", "beta", "installed"),
+    [
+        (BrokenBeta, (release(NEWER),), []),  # until it reads the new channel's file
+        (SimUpdateChannels, (), []),  # which no longer passes it
+        (SimUpdateChannels, (release(NEWER),), [NEWER]),  # which still does
+    ],
+)
+def test_an_install_that_waits_starts_only_once_the_new_channel_passes_it(
+    files: type[SimUpdateChannels], beta: tuple[dict[str, Any], ...], installed: list[str]
+) -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        offers = files(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": beta})
+        async with running(bus, offers, sim, record, automatic=False) as module:
+            await read(module)
+            await busy(bus, module)
+            await ask(bus, answers, "install", version=NEWER)
+            answer = await ask(bus, answers, "configure", channel="beta")
+            waits = Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            assert answer.update == UpdateState("beta", False, None, waits, CHANNELS)
+            await waiting.until(lambda: offers.reads[-1] == "beta", TIMEOUT)
+            if files is SimUpdateChannels:
+                await read(module)
+            bus.publish(IDLE)
+            if installed:
+                await until(
+                    module, lambda u: u.install is not None and u.install.state is RESTARTING
+                )
+            else:
+                await waiting.until(lambda: module.idle, TIMEOUT)
+                await asyncio.sleep(0.05)  # the time an install would take to start
+                assert offers.reads.count("beta") == 1  # nor does it read it again to try
+        assert [r.version for r in sim.installed] == installed
+
+    asyncio.run(main())
+
+
+class Gated(SimUpdateChannels):
+    """A host whose answers wait until the test opens its gate."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+    async def read(self, channel: str) -> ChannelFile | None:
+        file = await super().read(channel)
+        await self.gate.wait()
+        return file
+
+
+def test_an_install_starts_only_if_the_robot_is_still_free_once_it_read_the_file() -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater()
+        files = Gated(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        async with running(bus, files, sim) as module:
+            await until(module, lambda u: u.install is not None)  # it waits for the charger
+            files.gate.clear()
+            reads = len(files.reads)
+            bus.publish(CHARGING)
+            await waiting.until(lambda: len(files.reads) == reads + 1, TIMEOUT)
+            await busy(bus, module)  # while it reads the file again, before it installs
+            files.gate.set()
+            await asyncio.sleep(0.05)  # the time an install would take to start
+            assert module.update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+        assert sim.installed == []
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("reading", ["install", "notice"])
+def test_a_file_read_for_the_channel_that_the_robot_left_is_not_taken(reading: str) -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater()
+        answers = bus.subscribe(UpdatesChanged)
+        files = Gated(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        files.unreadable.add("beta")
+        async with running(bus, files, sim, automatic=False) as module:
+            await read(module)
+            await busy(bus, module)
+            if reading == "install":  # it reads the file again before it installs
+                await ask(bus, answers, "install", version=NEWER)
+                files.gate.clear()
+                reads = len(files.reads)
+                bus.publish(IDLE)
+            else:
+                files.gate.clear()
+                reads = len(files.reads)
+                files.publish("stable", [release(NEWER), release(NEWEST)])
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.reads) == reads + 1, TIMEOUT)
+            await ask(bus, answers, "configure", channel="beta")
+            await waiting.until(lambda: len(files.reads) == reads + 2, TIMEOUT)
+            files.gate.set()
+            await asyncio.sleep(0.05)  # the time the reads take to end, and an install to start
+            assert module.file is None and module.update.available is None
+        assert sim.installed == []
+
+    asyncio.run(main())
+
+
+def test_an_unknown_channel_changes_nothing() -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, channels(release(NEWER)), record=record) as module:
+            before = await read(module)
+            answer = await ask(bus, answers, "configure", channel="nightly", automatic=False)
+            assert (answer.refused, answer.update) == (Refusal.UNKNOWN_CHANNEL, before)
+            assert record.kept.automatic is None
+
+    asyncio.run(main())
+
+
+def test_turning_automatic_off_drops_only_what_the_robot_chose() -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(release(NEWER))
+        async with running(bus, files, record=record) as module:
+            await busy(bus, module)
+            await until(module, lambda u: u.install is not None)
+            answer = await ask(bus, answers, "configure", automatic=False)
+            assert (answer.update.automatic, answer.update.install) == (False, None)
+            assert record.kept == Kept(automatic=False)
+            await ask(bus, answers, "install", version=NEWER)
+            answer = await ask(bus, answers, "configure", automatic=True)
+            answer = await ask(bus, answers, "configure", automatic=False)
+            assert answer.update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            assert record.kept.origin is Origin.OWNER
+
+    asyncio.run(main())
+
+
+def test_a_notice_of_a_version_it_does_not_know_makes_the_robot_read() -> None:
+    async def main() -> None:
+        bus = Bus()
+        files = channels(release(NEWER))
+        async with running(bus, files, automatic=False) as module:
+            await read(module)
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            for channel, version in [
+                ("beta", NEWEST),  # not its channel
+                ("stable", NEWER),  # a version it knows
+                ("stable", software_version()),  # not newer than its software
+                ("stable", NEWEST),
+            ]:
+                bus.publish(UpdateNoticed(UpdateNotice(channel, version)))
+            await until(module, lambda u: u.available == NEWEST)
+            assert files.reads == ["stable", "stable"]
+
+    asyncio.run(main())
+
+
+class Cached(SimUpdateChannels):
+    """A host behind a cache, which serves the copy that it holds until it goes stale."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.held: dict[str, ChannelFile] = {}
+
+    async def read(self, channel: str) -> ChannelFile | None:
+        file = await super().read(channel)
+        if file is not None and channel in self.held:
+            return dataclasses.replace(file, releases=self.held.pop(channel).releases)
+        return file
+
+
+@pytest.mark.parametrize("stale_in", [0.0, 0.05, None])
+def test_a_notice_reads_once_more_once_the_copy_read_goes_stale(
+    stale_in: float | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        bus = Bus()
+        files = Cached(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        files.stale_in = stale_in
+        async with running(bus, files, automatic=False) as module:
+            await read(module)
+            files.held["stable"] = files.files["stable"]  # the cache's copy, from before
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            if stale_in is None:  # nothing said when it goes stale: the next check reads it
+                await waiting.until(lambda: len(files.reads) == 2, TIMEOUT)
+                await asyncio.sleep(0.1)
+                assert module.update.available == NEWER
+            else:
+                await until(module, lambda u: u.available == NEWEST)
+            assert files.reads == ["stable"] * (2 if stale_in is None else 3)
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(main())
+    assert not caplog.records  # nor did the read that came of the notice fail
+
+
+@pytest.mark.parametrize("heard", ["notice", "move"])
+def test_a_stale_copy_is_read_again_only_if_nothing_else_was(heard: str) -> None:
+    async def main() -> None:
+        bus = Bus()
+        answers = bus.subscribe(UpdatesChanged)
+        files = Cached(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        files.stale_in = 0.5  # long past what the robot takes to hear the rest
+        async with running(bus, files, automatic=False) as module:
+            await read(module)
+            files.held["stable"] = files.files["stable"]
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.reads) == 2, TIMEOUT)
+            if heard == "notice":  # another notice reads the file, which lists it now
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+                await until(module, lambda u: u.available == NEWEST)
+                expected = ["stable"] * 3
+            else:  # its owner moves it to another channel, which it reads
+                await ask(bus, answers, "configure", channel="beta")
+                await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)
+                expected = ["stable", "stable", "beta"]
+            await asyncio.sleep(0.6)  # past the time the copy went stale
+            assert files.reads == expected
+
+    asyncio.run(main())
+
+
+def test_an_update_required_installs_whatever_the_switch_phase_or_cancel() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        record.kept = Kept(automatic=False, skipped=NEWER)
+        answers = bus.subscribe(UpdatesChanged)
+        lines = bus.subscribe(SettingOffered)
+        files = channels(release(NEWER, rollout_percent=0))
+        async with running(bus, files, sim, record) as module:
+            assert (await read(module)).install is None
+            bus.publish(CloudStatus(False, update_required=True))
+            update = await until(module, lambda u: u.install is not None)
+            assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.CHARGER)
+            assert files.reads == ["stable", "stable"]  # it looked at once
+            assert record.kept == Kept(None, False, None, Install(NEWER, WAITING), Origin.REQUIRED)
+            answer = await ask(bus, answers, "cancel", version=NEWER)
+            assert (answer.refused, answer.update.install) == (None, update.install)
+            assert record.kept == Kept(None, False, None, Install(NEWER, WAITING), Origin.REQUIRED)
+            bus.publish(CloudStatus(True, update_required=True))  # still required
+            bus.publish(CHARGING)
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+            assert files.reads == ["stable", "stable"]  # not again before it installs
+            shown = await texts(lines)
+            assert (
+                "Update required. Version 99.0.0 will install once the robot is on its charger"
+                in (shown)
+            )
+            assert shown[-1] == f"Update required. Restarting into version {NEWER}"
+        assert [r.version for r in sim.installed] == [NEWER]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_a_lifted_requirement_leaves_what_waits_to_the_switch(automatic: bool) -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        lines = bus.subscribe(SettingOffered)
+        files = channels(release(NEWER))
+        async with running(bus, files, record=record, automatic=automatic) as module:
+            await read(module)
+            bus.publish(CloudStatus(False, update_required=True))
+            await waiting.until(lambda: record.kept.origin is Origin.REQUIRED, TIMEOUT)
+            bus.publish(CloudStatus(False))  # offline: what it last heard still holds
+            bus.publish(CloudStatus(True))  # the cloud takes the robot's software again
+            await waiting.until(lambda: record.kept.origin is not Origin.REQUIRED, TIMEOUT)
+            if automatic:
+                assert record.kept == Kept(install=Install(NEWER, WAITING), origin=Origin.OWN)
+            else:
+                assert record.kept == Kept() and module.update.install is None
+            assert not (await texts(lines))[-1].startswith("Update required")
+
+    asyncio.run(main())
+
+
+def test_a_failure_that_would_happen_again_waits_for_a_newer_version() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater("invalid_update"), SimUpdateRecord()
+        lines = bus.subscribe(SettingOffered)
+        files = channels(release(NEWER))
+        async with running(bus, files, sim, record, check_period=0.01) as module:
+            bus.publish(CHARGING)
+            update = await until(module, lambda u: u.install is not None and u.install.error)
+            failed = Install(NEWER, FAILED, 100, InstallError.INVALID_UPDATE)
+            assert update.install == failed and record.kept == Kept(install=failed)
+            reads = len(files.reads)
+            await waiting.until(lambda: len(files.reads) > reads + 3, TIMEOUT)
+            assert len(sim.installed) == 1  # it checked again, and did not retry
+            assert f"Version {NEWER} did not install: it is not a valid update" in (
+                await texts(lines)
+            )
+            sim.fails = None
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER, NEWEST]
+
+    asyncio.run(main())
+
+
+def test_an_update_required_does_not_install_again_what_would_fail_again() -> None:
+    async def main() -> None:
+        bus, sim, record = Bus(), updater("invalid_update"), SimUpdateRecord()
+        files = channels(release(NEWER))
+        async with running(bus, files, sim, record, automatic=False) as module:
+            await read(module)
+            bus.publish(CHARGING)
+            bus.publish(CloudStatus(False, update_required=True))
+            await until(module, lambda u: u.install is not None and u.install.error)
+            reads = len(files.reads)
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))  # before the file has it
+            await waiting.until(lambda: len(files.reads) == reads + 1, TIMEOUT)
+            await asyncio.sleep(0.05)  # the time an install would take to start
+            assert len(sim.installed) == 1
+            assert module.update.install == Install(NEWER, FAILED, 100, InstallError.INVALID_UPDATE)
+            sim.fails = None
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER, NEWEST]
+
+    asyncio.run(main())
+
+
+def test_a_failure_that_may_pass_waits_for_the_next_check() -> None:
+    async def main() -> None:
+        bus, sim, files = Bus(), updater("download_failed"), channels(release(NEWER))
+        async with running(bus, files, sim) as module:
+            bus.publish(CHARGING)
+            await until(module, lambda u: u.install is not None and u.install.error)
+            files.publish("stable", [release(NEWER), release(NEWEST, model="other")])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)  # not a check
+            assert module.update.install == Install(
+                NEWER, FAILED, 100, InstallError.DOWNLOAD_FAILED
+            )
+        assert len(sim.installed) == 1
+
+    asyncio.run(main())
+
+
+def test_a_failure_that_may_pass_is_tried_again_at_the_next_check() -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater("download_failed")
+        async with running(bus, channels(release(NEWER)), sim, check_period=0.05) as module:
+            bus.publish(CHARGING)
+            await until(module, lambda u: u.install is not None and u.install.error)
+            sim.fails = None
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER, NEWER]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("fails", ["download_failed", "invalid_update"])
+def test_the_owner_may_try_a_failed_install_again(fails: str) -> None:
+    async def main() -> None:
+        bus, sim = Bus(), updater(fails)
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, channels(release(NEWER)), sim, automatic=False) as module:
+            await read(module)
+            await ask(bus, answers, "install", version=NEWER)
+            await until(module, lambda u: u.install is not None and u.install.error)
+            sim.fails = None
+            answer = await ask(bus, answers, "install", version=NEWER)
+            assert answer.refused is None
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER, NEWER]
+
+    asyncio.run(main())
+
+
+def test_an_install_that_cannot_be_written_fails(caplog: pytest.LogCaptureFixture) -> None:
+    class Broken(SimUpdater):
+        async def install(self, *_: Any) -> None:
+            raise OSError("the disk is full")
+
+    async def main() -> None:
+        bus = Bus()
+        answers = bus.subscribe(UpdatesChanged)
+        sim = Broken(seconds=0, fails="")
+        async with running(bus, channels(release(NEWER)), sim, automatic=False) as module:
+            await read(module)
+            await ask(bus, answers, "install", version=NEWER)
+            update = await until(module, lambda u: u.install is not None and u.install.error)
+            assert update.install == Install(NEWER, FAILED, 0, InstallError.INSTALL_FAILED)
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(main())
+    assert "the updater failed to install version" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "again"),
+    [
+        (InstallState.DOWNLOADING, InstallError.INSTALL_FAILED, True),
+        (INSTALLING, InstallError.INSTALL_FAILED, True),
+        (RESTARTING, InstallError.ROLLED_BACK, False),
+    ],
+)
+def test_a_restart_settles_the_install_it_interrupted(
+    state: InstallState, error: InstallError, again: bool
+) -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        record.kept = Kept(install=Install(NEWER, state), origin=Origin.OWN)
         updates = bus.subscribe(UpdatesChanged)
-        sim = updater(NEWER)
-        downloading, installing = InstallState.DOWNLOADING, InstallState.INSTALLING
-        steps = [Install(NEWER, downloading, 10), Install(NEWER, downloading, 90)]
-        steps.append(Install(NEWER, installing, 50))
-        async with running(bus, sim, record):
-            await next_update(updates)
-            for step in steps:
-                sim.become(UpdateState("stable", True, NEWER, step))
-                assert (await next_update(updates)).install == step
-            assert record.saves == 0  # no failure was kept, so none to clear
-            sim.become(UpdateState("stable", True, NEWER, FAILED))
-            await next_update(updates)
-            assert (record.saves, record.failed) == (1, FAILED)
-            for step in steps:  # another install starts
-                sim.become(UpdateState("stable", True, NEWER, step))
-                assert (await next_update(updates)).install == step
-            assert (record.saves, record.failed) == (2, None)
+        async with running(bus, channels(release(NEWER)), record=record) as module:
+            failed = Install(NEWER, FAILED, None, error)
+            assert (await updates.get()).update.install == failed
+            update = await read(module)
+            if again:  # an install cut short may pass: at the next check
+                assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.CHARGER)
+            else:  # the robot went back from it: it waits for a newer one
+                assert update.install == failed and record.kept == Kept(install=failed)
 
     asyncio.run(main())
 
 
 @pytest.mark.parametrize("version", [software_version(), "0.0.1"])
-def test_a_failure_of_a_version_the_robot_runs_is_gone(version: str) -> None:
-    """It installed since: by hand, or by an install whose start the record could not
+@pytest.mark.parametrize("state", [FAILED, WAITING, RESTARTING])
+def test_an_install_of_a_version_the_robot_runs_is_gone(version: str, state: InstallState) -> None:
+    """It installed since: this install, by hand, or one whose start the record could not
     keep."""
 
     async def main() -> None:
         bus, record = Bus(), SimUpdateRecord()
-        record.failed = Install(version, InstallState.FAILED, None, InstallError.INSTALL_FAILED)
+        if state is FAILED:
+            install = Install(version, state, None, InstallError.INSTALL_FAILED)
+            record.kept = Kept(install=install)
+        else:
+            record.kept = Kept(install=Install(version, state), origin=Origin.OWN)
         updates = bus.subscribe(UpdatesChanged)
-        async with running(bus, updater(), record):
-            assert (await next_update(updates)).install is None
-        assert (record.saves, record.failed) == (1, None)
+        async with running(bus, channels(), record=record):
+            assert (await updates.get()).update.install is None
+        assert (record.saves, record.kept) == (1, Kept())
 
     asyncio.run(main())
 
 
-def test_a_failure_that_cannot_be_kept_is_still_told(caplog: pytest.LogCaptureFixture) -> None:
+def test_an_install_that_waits_survives_a_restart() -> None:
     async def main() -> None:
-        bus, sim = Bus(), updater(NEWER)
+        bus, sim, record = Bus(), updater(), SimUpdateRecord()
+        record.kept = Kept(install=Install(NEWER, WAITING), origin=Origin.OWNER)
         updates = bus.subscribe(UpdatesChanged)
-        async with running(bus, sim, FailingRecord()):
-            await next_update(updates)
-            sim.become(UpdateState("stable", True, NEWER, FAILED))
-            assert (await next_update(updates)).install == FAILED
+        async with running(bus, channels(release(NEWER)), sim, record) as module:
+            assert (await updates.get()).update.install == Install(NEWER, WAITING)
+            await until(module, lambda u: u.install is not None and u.install.state is RESTARTING)
+        assert [r.version for r in sim.installed] == [NEWER]
+
+    asyncio.run(main())
+
+
+def test_a_channel_it_can_no_longer_follow_is_its_default(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        record = SimUpdateRecord()
+        record.kept = Kept(channel="nightly", automatic=False)
+        async with running(Bus(), channels(), record=record) as module:
+            assert module.update is not None and module.update.channel == "stable"
+        assert record.kept == Kept(automatic=False)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(main())
+    assert "no longer one it can follow" in caplog.text
+
+
+def test_the_owners_choices_go_once_the_robot_is_no_longer_theirs() -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        record.kept = Kept(channel="beta", automatic=False, skipped="99.0.1")
+        answers = bus.subscribe(UpdatesChanged)
+        files = channels(release(NEWER), beta=(release(NEWEST),))
+        async with running(bus, files, record=record) as module:
+            assert (await read(module)).channel == "beta"
+            await busy(bus, module)
+            await ask(bus, answers, "install", version=NEWEST)
+            bus.publish(BindingChanged("robot-1", True))  # bound to its owner still
+            await waiting.until(lambda: module.robot_id == "robot-1", TIMEOUT)
+            assert record.kept.origin is Origin.OWNER
+            bus.publish(BindingChanged("robot-1", False))
+            update = await until(module, lambda u: u.available == NEWER)
+            assert (update.channel, update.automatic) == ("stable", True)
+            assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            assert record.kept == Kept(install=Install(NEWER, WAITING), origin=Origin.OWN)
+
+    asyncio.run(main())
+
+
+def test_an_install_that_its_owner_asked_for_goes_with_them() -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        answers = bus.subscribe(UpdatesChanged)
+        async with running(bus, channels(release(NEWER)), record=record, automatic=False) as module:
+            await read(module)
+            await busy(bus, module)
+            await ask(bus, answers, "install", version=NEWER)
+            bus.publish(BindingChanged("robot-1", True))
+            await waiting.until(lambda: module.robot_id == "robot-1", TIMEOUT)
+            assert record.kept.origin is Origin.OWNER
+            bus.publish(BindingChanged("robot-1", False))
+            update = await until(module, lambda u: u.install is None)
+            assert update == UpdateState("stable", False, NEWER, None, CHANNELS)
+            assert record.kept == Kept()
+
+    asyncio.run(main())
+
+
+def test_an_install_that_the_cloud_requires_stays_once_the_robot_is_no_longer_theirs() -> None:
+    async def main() -> None:
+        bus, record = Bus(), SimUpdateRecord()
+        record.kept = Kept(channel="beta", automatic=False)
+        files = channels(release(NEWER), beta=(release(NEWEST),))
+        async with running(bus, files, record=record) as module:
+            await read(module)
+            bus.publish(CloudStatus(False, update_required=True))
+            await waiting.until(lambda: record.kept.origin is Origin.REQUIRED, TIMEOUT)
+            required = record.kept
+            files.unreadable.add("stable")  # so that only the unbinding changes it
+            bus.publish(BindingChanged("robot-1", True))
+            await waiting.until(lambda: module.robot_id == "robot-1", TIMEOUT)
+            bus.publish(BindingChanged("robot-1", False))
+            await waiting.until(lambda: record.kept.channel is None, TIMEOUT)
+            await waiting.until(lambda: files.reads[-1] == "stable", TIMEOUT)
+            assert record.kept == dataclasses.replace(required, channel=None, automatic=None)
+            assert required.install == Install(NEWEST, WAITING)
+
+    asyncio.run(main())
+
+
+def test_what_cannot_be_kept_is_still_told(caplog: pytest.LogCaptureFixture) -> None:
+    async def main() -> None:
+        bus = Bus()
+        async with running(bus, channels(release(NEWER)), record=FailingRecord()) as module:
+            await until(module, lambda u: u.install is not None)
 
     with caplog.at_level(logging.ERROR):
         asyncio.run(main())
-    assert "cannot keep the robot's last failed install" in caplog.text
+    assert "cannot keep what the robot keeps of its updates" in caplog.text
 
 
-def test_an_update_required_shows_and_looks_for_one_at_once() -> None:
+@pytest.mark.parametrize("files", [BrokenChannels, SimUpdateChannels])
+def test_a_file_that_cannot_be_read_changes_nothing(
+    files: type[SimUpdateChannels], caplog: pytest.LogCaptureFixture
+) -> None:
     async def main() -> None:
-        bus, sim = Bus(), updater()
-        lines = bus.subscribe(SettingOffered)
-        async with running(bus, sim):
-            assert await next_text(lines) == "No update available"
-            bus.publish(CloudStatus(False, update_required=True))
-            assert await next_text(lines) == "Update required. No update available"
-            await waiting.until(lambda: sim.looks == 1, TIMEOUT)
-            bus.publish(CloudStatus(True, update_required=True))  # still required
-            sim.become(UpdateState("stable", True, NEWER))
-            assert await next_text(lines) == f"Update required. Version {NEWER} available"
-            assert sim.looks == 1
-            bus.publish(CloudStatus(True))  # the cloud takes the robot's software again
-            assert await next_text(lines) == f"Version {NEWER} available"
-            assert sim.looks == 1
+        channels = files(channels=CHANNELS, releases={"stable": [release(NEWER)]})
+        channels.unreadable.add("stable")
+        async with running(Bus(), channels) as module:
+            await waiting.until(lambda: channels.reads, TIMEOUT)
+            assert module.file is None
+            assert module.update == UpdateState("stable", True, None, None, CHANNELS)
 
-    asyncio.run(main())
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(main())
+    assert "channel's file cannot be read" in caplog.text or "cannot read the stable" in (
+        caplog.text
+    )

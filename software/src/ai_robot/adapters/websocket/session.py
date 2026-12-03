@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ai_robot.adapters.websocket.mcp import McpServer
 from ai_robot.core.data import Schema, write_json
+from ai_robot.ports.updates import UpdateAction, UpdateNotice, UpdateRequest
 
 if TYPE_CHECKING:
     from ai_robot.adapters.websocket.cloud import WebSocketCloud
@@ -32,6 +33,12 @@ MAX_MESSAGE = 1 << 20  # bytes in a message
 MAX_ERROR = 1024  # characters in an error's message
 # The fields of the hello that device.changed changes (device.changed).
 CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update")
+# The owner's update requests, by the type of the cloud's message (Update requests).
+UPDATE_ACTIONS = {
+    "update.install": UpdateAction.INSTALL,
+    "update.cancel": UpdateAction.CANCEL,
+    "update.configure": UpdateAction.CONFIGURE,
+}
 
 # How this implementation works, which nobody needs to tune.
 DROP_REPORT = 10.0  # seconds between two reports of dropped messages
@@ -80,6 +87,7 @@ class Session:
     def __init__(self, link: WebSocketCloud, session_id: str, number: int, schema: Schema) -> None:
         self.link = link
         self.id = session_id
+        self.number = number
         self.schema = schema
         self.events: frozenset[str] = frozenset()  # the events the cloud subscribed to
         self.conversations = False  # whether both sides hold conversations
@@ -93,6 +101,9 @@ class Session:
         # robot sent: the field's value, and the number of the last message that set it (0
         # for the hello).
         self.told: dict[str, tuple[int, Any]] = {}
+        # The owner's update requests that the robot has not answered yet: their number,
+        # by the id the link gave them.
+        self.asked: dict[str, int] = {}
         self.connection: Carrier | None = None
         self.mcp = McpServer(
             number=number,
@@ -163,9 +174,13 @@ class Session:
         if name in self.events:
             self.send({"type": "event", "name": name, "time": instant(when), "data": data})
 
-    def changed(self, fields: Mapping[str, Any]) -> None:
-        """Tell the cloud what changed: ``device.changed``."""
-        number = self.send({"type": "device.changed", **fields})
+    def changed(self, fields: Mapping[str, Any], reply_to: int | None = None) -> None:
+        """Tell the cloud what changed: ``device.changed``, which answers the cloud's
+        message ``reply_to``, if any."""
+        message: dict[str, Any] = {"type": "device.changed"}
+        if reply_to is not None:
+            message["reply_to"] = reply_to
+        number = self.send({**message, **fields})
         if number is not None:
             for name, value in fields.items():
                 self.told[name] = number, value
@@ -250,6 +265,18 @@ class Session:
             await conversations.on_start(seq, message)
         elif kind == "conversation.end":
             await conversations.on_end(seq, message)
+        elif kind in UPDATE_ACTIONS:
+            request = UpdateRequest(
+                f"{self.number}:{seq}",
+                UPDATE_ACTIONS[kind],
+                message.get("version"),
+                message.get("automatic"),
+                message.get("channel"),
+            )
+            self.asked[request.id] = seq
+            self.link.asked(request)
+        elif kind == "update.notice":
+            self.link.noticed(UpdateNotice(message["channel"], message["version"]))
         elif kind == "error":
             if self.leave is not None and message["reply_to"] == self.leave:
                 self.link.refused_leave(self, message["code"])
