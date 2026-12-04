@@ -20,7 +20,7 @@ from ai_robot.core.data import frozen
 from ai_robot.ports.body import BatteryStatus
 from ai_robot.ports.cloud import Capability, CloudPart, ConversationAudio, EventKind, RobotPart
 from ai_robot.ports.screen import Panel, scene_data
-from ai_robot.ports.updates import UpdateState
+from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
 
 class InteractionState(StrEnum):
@@ -289,10 +289,32 @@ class CloudStatus(Message):
 class UpdatesChanged(Message):
     """The robot's updates, as the cloud sees them (platform/protocols/cloud/README.md,
     Updates): ``available`` only when newer than the robot's software, and the last
-    failed install until another starts. Published by updates once it has started, and
-    on every change; read by cloud."""
+    failed install until another starts. Published by updates once it has started, on
+    every change, and to answer a request (``UpdateRequested``), whose id ``answers``
+    names: with ``update`` as the request leaves it, or with why the robot refuses it
+    (``refused``). An answer and the changes travel on one topic, so that the cloud
+    sends them in the order they happened. Read by cloud."""
 
     update: UpdateState
+    answers: str | None = None  # the id of the request this answers
+    refused: Refusal | None = None  # with answers: the request is refused, and why
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRequested(Message):
+    """The robot's owner asks, through the cloud, to install an update, cancel one, or
+    change how the robot updates (platform/protocols/cloud/README.md, Update requests).
+    Published by cloud; updates answers with ``UpdatesChanged``."""
+
+    request: UpdateRequest
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateNoticed(Message):
+    """The cloud tells of a release on the robot's channel (platform/protocols/cloud/
+    README.md, Update notices). Published by cloud; updates reads the channel's file."""
+
+    notice: UpdateNotice
 
 
 # ---- Conversations (platform/protocols/cloud/README.md, Conversations) ----

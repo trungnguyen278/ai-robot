@@ -1,20 +1,25 @@
 # SPDX-License-Identifier: MIT
-"""The robot's updater: the channel it follows, what that channel offers, and the install
-under way (docs/decisions/0014-updates.md). The cloud sees them as the robot's
-``update`` (platform/protocols/cloud/README.md, Updates)."""
+"""The robot's updates: the channels it can follow and their files, the updater that
+installs a release, and what the robot keeps of its updates across restarts
+(docs/decisions/0014-updates.md). The cloud sees them as the robot's ``update``
+(platform/protocols/cloud/README.md, Updates), and relays its owner's requests about them
+(the same, Update requests)."""
 
 from __future__ import annotations
 
 import re
 from abc import abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from ai_robot.core.releases import ChannelFile, Release
 from ai_robot.core.versions import readable
 from ai_robot.ports.base import Port
 
 # A channel's name, as the cloud link carries it ($defs/code): stable or beta.
 CHANNEL = re.compile(r"[a-z][a-z0-9_]{0,63}")
+MAX_CHANNELS = 16  # the channels that the cloud link carries in ``channels``
 MAX_VERSION = 64  # characters in the longest version the cloud link carries ($defs/semver)
 
 
@@ -37,16 +42,34 @@ class InstallError(StrEnum):
     ROLLED_BACK = "rolled_back"  # the new version did not start: the robot went back
 
 
+class WaitingFor(StrEnum):
+    """Why an install waits (platform/protocols/cloud/README.md, Updates): the first
+    state that it needs and that does not hold yet."""
+
+    IDLE = "idle"  # the robot finishes what it does, such as a conversation
+    CHARGER = "charger"  # the robot is not on its charger
+
+
+class Origin(StrEnum):
+    """Who chose an install that waits or is under way."""
+
+    OWN = "own"  # the robot, by itself, as its owner allows (automatic)
+    OWNER = "owner"  # its owner, who asked from the app
+    REQUIRED = "required"  # the cloud requires it (platform/protocols/cloud/README.md)
+
+
 @dataclass(frozen=True, slots=True)
 class Install:
     """An install under way, or the last one, if it failed: the ``version`` it installs,
-    in SemVer; its ``state``; how far it is, in whole percent from 0 to 100, when the
-    updater knows (``progress``); and, once failed, why (``error``)."""
+    in SemVer; its ``state``; why it waits, with ``waiting`` only (``waiting_for``); how
+    far it is, in whole percent from 0 to 100, when the updater knows (``progress``);
+    and, once failed, why (``error``)."""
 
     version: str
     state: InstallState
     progress: int | None = None
     error: InstallError | None = None
+    waiting_for: WaitingFor | None = None
 
     def __post_init__(self) -> None:
         if not _version(self.version):
@@ -58,6 +81,10 @@ class Install:
             object.__setattr__(self, "error", InstallError(self.error))
         if (self.state is InstallState.FAILED) != (self.error is not None):
             raise ValueError("a failed install, and only one, says why it failed")
+        if self.waiting_for is not None:
+            object.__setattr__(self, "waiting_for", WaitingFor(self.waiting_for))
+            if self.state is not InstallState.WAITING:
+                raise ValueError("only an install that waits says what it waits for")
         progress = self.progress
         if progress is not None and (
             isinstance(progress, bool) or not isinstance(progress, int) or not 0 <= progress <= 100
@@ -67,15 +94,17 @@ class Install:
 
 @dataclass(frozen=True, slots=True)
 class UpdateState:
-    """The robot's updates: the ``channel`` it follows; whether it installs updates by
-    itself, as its owner allows (``automatic``); the newest version its channel offers,
-    in SemVer, once the updater has looked (``available``); and the ``install`` under way,
-    or the last one, if it failed."""
+    """The robot's updates: the ``channel`` it follows, of those it can follow
+    (``channels``, in its configuration's order); whether it installs updates by itself,
+    as its owner allows (``automatic``); the newest version its channel offers, in
+    SemVer, once the robot has read the channel's file (``available``); and the
+    ``install`` under way, or the last one, if it failed."""
 
     channel: str
     automatic: bool
     available: str | None = None
     install: Install | None = None
+    channels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not CHANNEL.fullmatch(self.channel):
@@ -86,42 +115,173 @@ class UpdateState:
             raise ValueError(
                 f"an available version must be SemVer's, of {MAX_VERSION} characters at most"
             )
+        object.__setattr__(self, "channels", channels(self.channels))
+        if self.channels and self.channel not in self.channels:
+            raise ValueError("the channel followed is one of the channels")
 
 
-def _version(text: str) -> bool:
+def channels(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """``names`` as the channels the robot can follow: codes, each once, and at most
+    ``MAX_CHANNELS`` of them, which the cloud link carries."""
+    names = tuple(names)
+    if not all(isinstance(name, str) and CHANNEL.fullmatch(name) for name in names):
+        raise ValueError("a channel's name is a code: small letters, digits and _")
+    if len(set(names)) != len(names):
+        raise ValueError("each channel is named once")
+    if len(names) > MAX_CHANNELS:
+        raise ValueError(f"at most {MAX_CHANNELS} channels")
+    return names
+
+
+def _version(text: object) -> bool:
     """Whether ``text`` is a version that SemVer reads and the cloud link carries: a
     longer one would make the robot's message invalid, and the cloud would end the
-    session over it."""
-    return len(text) <= MAX_VERSION and readable(text)
+    session over it. Anything but text is none, such as a list read from a record."""
+    return isinstance(text, str) and len(text) <= MAX_VERSION and readable(text)
+
+
+# ---- The owner's requests (platform/protocols/cloud/README.md, Update requests) ----
+
+
+class UpdateAction(StrEnum):
+    """What the robot's owner asks, through the cloud."""
+
+    INSTALL = "install"  # install ``version`` now, in a safe state
+    CANCEL = "cancel"  # drop the install of ``version`` while it waits
+    CONFIGURE = "configure"  # turn automatic updates on or off, follow another channel
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateRequest:
+    """A request of the robot's owner about its updates, which the cloud relays: ``id``
+    is unique among the requests the link has received; ``version``, with ``install``
+    and ``cancel``; ``automatic``, ``channel`` or both, with ``configure``."""
+
+    id: str
+    action: UpdateAction
+    version: str | None = None
+    automatic: bool | None = None
+    channel: str | None = None
+
+
+class Refusal(StrEnum):
+    """Why the robot does not do what a request asks (platform/protocols/cloud/
+    README.md, Update requests; the link's ``error`` codes)."""
+
+    UPDATE_UNAVAILABLE = "update_unavailable"  # not ``available``, and no install of it
+    UPDATE_IN_PROGRESS = "update_in_progress"  # an install has started
+    UNKNOWN_CHANNEL = "unknown_channel"  # not one of ``channels``
+    NOT_SUPPORTED = "not_supported"  # the robot does not update itself
+    INTERNAL = "internal"  # the robot could not answer
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateNotice:
+    """The cloud tells of a ``version`` that ``channel``'s file offers the robot
+    (platform/protocols/cloud/README.md, Update notices). The robot reads the file, and
+    never trusts the notice (SEC-11)."""
+
+    channel: str
+    version: str
+
+
+# ---- Ports ----
+
+
+class UpdateChannels(Port):
+    """The update channels that the robot can follow, and their files
+    (platform/protocols/updates/README.md), from the addresses in its configuration.
+    The robot reads a channel's file itself: RAUC installs a bundle that it is given,
+    and has no channels of its own."""
+
+    @property
+    @abstractmethod
+    def channels(self) -> tuple[str, ...]:
+        """The channels that the robot can follow, in its configuration's order."""
+
+    @abstractmethod
+    async def read(self, channel: str) -> ChannelFile | None:
+        """Read ``channel``'s file now (Reading the file): ``None`` when it cannot be
+        read, or is refused (past its size, not JSON that every side can hold, failing
+        ``$defs/from_publisher``, or of another channel), which the adapter logs, and
+        which changes nothing. ``channel`` is one of ``channels``.
+
+        The file says when the copy read goes stale (``stale_in``), if its host says:
+        after a notice of a version that the copy does not list, the robot reads once
+        more then, since a cache may have held an older copy. A read waits for no
+        cache: it takes the copy that it gets."""
+
+
+class InstallFailed(Exception):
+    """An install failed, and ``error`` says why."""
+
+    def __init__(self, error: InstallError) -> None:
+        super().__init__(error.value)
+        self.error = InstallError(error)
 
 
 class Updater(Port):
-    """The robot's updater (docs/decisions/0014-updates.md): it follows an update
-    channel, looks at what it offers, and installs whole signed images with RAUC: by
-    itself in a safe state, if its owner allows it, or when told. A version its channel
-    offers that ``UpdateState`` or ``Install`` refuses, it logs, and neither offers nor
-    installs."""
+    """Installs a release as RAUC does (docs/decisions/0014-updates.md): it streams the
+    release's bundle into the slot that is not running, after checking its signature,
+    that it is for this robot, and that its version is the release's and above the
+    robot's software (platform/protocols/updates/README.md, Trusting an update); the
+    next start then tries that slot.
+
+    RAUC's D-Bus interface starts an install (``InstallBundle``), says how far it is
+    (``Progress``) and when it is done (``Completed``), and has no way to stop one: an
+    install that has started goes on until it is done or fails
+    (https://rauc.readthedocs.io/en/latest/reference.html, read 2026-12-04). The robot
+    therefore cancels only an install that waits, which has not reached the updater.
+    """
 
     @abstractmethod
-    async def state(self) -> UpdateState:
-        """Wait for the updater's next state: its state at once, the first time, then
-        each change."""
+    async def install(self, release: Release, progress: Callable[[int], None]) -> None:
+        """Install ``release``, telling ``progress`` how far it is, in whole percent, as
+        it changes. Returns once the release is written and will start at the next
+        restart; raises ``InstallFailed`` if it cannot be."""
 
     @abstractmethod
-    async def check(self) -> None:
-        """Look at what the channel offers now, rather than at the next look: the cloud
-        requires an update (platform/protocols/cloud/README.md, Update required). What it
-        finds comes from ``state``; a failure to look is the updater's to log."""
+    async def restart(self) -> None:
+        """Restart the robot into the release just installed, on trial."""
+
+
+@dataclass(frozen=True, slots=True)
+class Kept:
+    """What the robot keeps of its updates across its restarts: its owner's choices,
+    which go with its registration (the ``channel`` it follows, its ``automatic``
+    switch, and the version whose install its owner cancelled, ``skipped``), each
+    ``None`` while the owner has made none; and the ``install`` that waits, is under way
+    or has failed, with who chose it (``origin``), but for a failure."""
+
+    channel: str | None = None
+    automatic: bool | None = None
+    skipped: str | None = None
+    install: Install | None = None
+    origin: Origin | None = None
+
+    def __post_init__(self) -> None:
+        if self.channel is not None and not CHANNEL.fullmatch(self.channel):
+            raise ValueError("a channel's name is a code: small letters, digits and _")
+        if self.automatic is not None and not isinstance(self.automatic, bool):
+            raise ValueError("automatic must be true or false")
+        if self.skipped is not None and not _version(self.skipped):
+            raise ValueError("a skipped version must be SemVer's")
+        if self.origin is not None:
+            object.__setattr__(self, "origin", Origin(self.origin))
+        failed = self.install is not None and self.install.state is InstallState.FAILED
+        if (self.install is None or failed) != (self.origin is None):
+            raise ValueError("an install that waits or is under way, and only one, has an origin")
 
 
 class UpdateRecord(Port):
-    """Keeps the robot's last failed install across its restarts, until another install
-    starts, so that the cloud sees the last error (OPS-1). A factory reset erases it."""
+    """Keeps what the robot keeps of its updates (``Kept``) across its restarts, so that
+    its owner's choices and an install that waits stay, and the cloud sees the last
+    error (OPS-1). A factory reset erases it."""
 
     @abstractmethod
-    async def load(self) -> Install | None:
-        """The failed install last kept; ``None`` if none was, or if it cannot be read."""
+    async def load(self) -> Kept:
+        """What was last kept; ``Kept()`` if nothing was, or if it cannot be read."""
 
     @abstractmethod
-    async def save(self, failed: Install | None) -> None:
-        """Keep ``failed``, or that none is, replacing what was kept, whole or not at all."""
+    async def save(self, kept: Kept) -> None:
+        """Keep ``kept``, replacing what was kept, whole or not at all."""

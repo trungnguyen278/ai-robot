@@ -39,10 +39,12 @@ adapter = "file"
 # (docs/decisions/0014-updates.md). Only a device that updates itself reports its updates
 # (platform/protocols/cloud/README.md, hello: update), so it runs no updates module, and
 # its hello says nothing of updates, rather than what the simulated updater would say.
+# local.toml adds to this list, and runs the module again with an empty string first.
 [modules]
 disabled = ["updates"]
 
-# Its last failed install, kept in a file across its restarts (OPS-1), once it updates.
+# Its owner's choices, an install that waits and its last failed install, kept in a file
+# across its restarts (OPS-1), once it updates.
 [ports.update_record]
 adapter = "file"
 

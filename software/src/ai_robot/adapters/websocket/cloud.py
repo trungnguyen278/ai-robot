@@ -33,6 +33,7 @@ from ai_robot.adapters.websocket.connection import (
     NOT_IN_TIME,
     PROTOCOL,
     REPLACED,
+    REQUESTS_SINCE,
     UPDATE_SINCE,
     Connection,
     Ending,
@@ -60,7 +61,7 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
-from ai_robot.ports.updates import UpdateState
+from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,19 @@ MEDIA = "livekit"  # where conversations' audio goes
 # The terms of a session, which the hello that opens it sets and a resuming hello repeats:
 # one that changed them would get a new session (hello, since 3.7).
 TERMS = ("protocol", "device", "conversations", "media")
+# The fields of update and of its install that the cloud of each version before 3.9 does
+# not know: a device.changed carries them only in a session of 3.9 or later (Updates).
+SINCE_REQUESTS = ("channels",)
+INSTALL_SINCE_REQUESTS = ("waiting_for",)
+# Why the robot refuses an owner's update request, in the error's message: for people
+# who read the cloud's logs (Update requests).
+REFUSALS = {
+    Refusal.UPDATE_UNAVAILABLE: "the robot's channel does not offer that version",
+    Refusal.UPDATE_IN_PROGRESS: "an install has started, and cannot be stopped",
+    Refusal.UNKNOWN_CHANNEL: "the robot cannot follow that channel",
+    Refusal.NOT_SUPPORTED: "the robot does not update itself",
+    Refusal.INTERNAL: "the robot could not answer",
+}
 
 
 class Refused(Exception):
@@ -151,7 +165,9 @@ class WebSocketCloud(Cloud):
         self._waiting: deque[tuple[str, Mapping[str, Any], float]] = deque(
             maxlen=_count("waiting_events", waiting_events)
         )
-        self._requests: asyncio.Queue[ToolCall | CallCancelled] = asyncio.Queue()
+        self._requests: asyncio.Queue[ToolCall | CallCancelled | UpdateRequest | UpdateNotice] = (
+            asyncio.Queue()
+        )
         self._statuses: asyncio.Queue[LinkStatus] = asyncio.Queue()
         self._heard: asyncio.Queue[CloudPart] = asyncio.Queue()
         self._reported: LinkStatus | None = None
@@ -224,8 +240,19 @@ class WebSocketCloud(Cloud):
         if changed and self.session is not None:
             self.session.mcp.catalogue_changed()
 
-    async def request(self) -> ToolCall | CallCancelled:
+    async def request(self) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
         return await self._requests.get()
+
+    async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
+        session = self.session
+        seq = None if session is None else session.asked.pop(request.id, None)
+        if session is None or seq is None:
+            log.info("an update request's answer comes after its session: dropped")
+            return
+        if isinstance(answer, Refusal):
+            session.error(seq, str(answer), REFUSALS[answer])
+            return
+        session.changed({"update": _within(session.protocol, _update(answer))}, reply_to=seq)
 
     async def reply(
         self,
@@ -283,6 +310,12 @@ class WebSocketCloud(Cloud):
 
     def cancelled(self, call: str) -> None:
         self._requests.put_nowait(CallCancelled(call))
+
+    def asked(self, request: UpdateRequest) -> None:
+        self._requests.put_nowait(request)
+
+    def noticed(self, notice: UpdateNotice) -> None:
+        self._requests.put_nowait(notice)
 
     def heard(self, part: CloudPart) -> None:
         self._heard.put_nowait(part)
@@ -391,8 +424,9 @@ class WebSocketCloud(Cloud):
                 failures, reported = 0, False
             else:
                 failures += 1
-            longest = self.reconnect_max if self.update_required else None
-            await self._pause(wait, self._backoff(failures, longest))
+            await self._pause(
+                wait, self._refused() if self.update_required else self._backoff(failures)
+            )
 
     async def _pause(self, least: float, backoff: float) -> None:
         """Wait before the next attempt: ``backoff``, or only ``least``, the Retry-After
@@ -413,6 +447,13 @@ class WebSocketCloud(Cloud):
         if longest is None:
             longest = min(self.reconnect_max, self.reconnect_first * 2**failures)
         return random.uniform(0, longest)
+
+    def _refused(self) -> float:
+        """The wait before each attempt of a robot that the cloud refused, until its
+        software changes: drawn anew each time between half of ``reconnect_max`` and
+        ``reconnect_max``, never near zero, since trying sooner cannot succeed (Update
+        required: AWS's "equal jitter")."""
+        return random.uniform(self.reconnect_max / 2, self.reconnect_max)
 
     async def _connect(self) -> Ending:
         """One connection: get a token, open the WebSocket, and hold the session on it."""
@@ -613,13 +654,17 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
 
 
 def _update(state: UpdateState) -> dict[str, Any]:
-    """The robot's ``update`` (Updates)."""
+    """The robot's ``update`` (Updates), as 3.9 has it."""
     update: dict[str, Any] = {"channel": state.channel, "automatic": state.automatic}
+    if state.channels:
+        update["channels"] = list(state.channels)
     if state.available is not None:
         update["available"] = state.available
     install = state.install
     if install is not None:
         update["install"] = {"version": install.version, "state": str(install.state)}
+        if install.waiting_for is not None:
+            update["install"]["waiting_for"] = str(install.waiting_for)
         if install.progress is not None:
             update["install"]["progress"] = install.progress
         if install.error is not None:
@@ -627,11 +672,32 @@ def _update(state: UpdateState) -> dict[str, Any]:
     return update
 
 
+def _within(protocol: tuple[int, int], update: Mapping[str, Any]) -> dict[str, Any]:
+    """``update`` as a session of ``protocol`` carries it: without the fields of 3.9
+    before it. The hello carries them all, since it comes before the cloud says its
+    version, and a cloud of 3.8 drops the fields it does not know (Updates)."""
+    if protocol >= REQUESTS_SINCE:
+        return dict(update)
+    within = {name: value for name, value in update.items() if name not in SINCE_REQUESTS}
+    if "install" in within:
+        within["install"] = {
+            name: value
+            for name, value in within["install"].items()
+            if name not in INSTALL_SINCE_REQUESTS
+        }
+    return within
+
+
 def _changes(
     held: Mapping[str, Any], now: Mapping[str, Any], protocol: tuple[int, int]
 ) -> dict[str, Any]:
     """What ``device.changed`` says: the fields of ``now`` that differ from what the cloud
-    ``held``. It carries ``update`` only in a session of 3.8 or later."""
+    ``held``. It carries ``update`` only in a session of 3.8 or later, and the fields of
+    3.9 in it only in one of 3.9 or later, which it compares without them."""
+    held, now = dict(held), dict(now)
+    for fields in (held, now):
+        if "update" in fields:
+            fields["update"] = _within(protocol, fields["update"])
     changes = {name: value for name, value in now.items() if held.get(name) != value}
     if protocol < UPDATE_SINCE:
         changes.pop("update", None)

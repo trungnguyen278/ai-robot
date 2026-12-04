@@ -65,6 +65,7 @@ class Robot:
     """A screen module with a simulated screen and display, and what it publishes."""
 
     def __init__(self, display: DisplayPower | None = None, **sleep: Any) -> None:
+        self.started = 0.0  # when its module started: its sleep count starts in start()
         self.bus = Bus()
         self.screen = SimScreen()
         self.display = display or SimDisplayPower()
@@ -95,6 +96,7 @@ class Robot:
 
 @contextlib.asynccontextmanager
 async def running(robot: Robot) -> AsyncIterator[Robot]:
+    robot.started = time.monotonic()
     await robot.module.start()
     task = asyncio.create_task(robot.module.run())
     try:
@@ -118,9 +120,9 @@ async def settle() -> None:
         await asyncio.sleep(0)
 
 
-async def asleep_after(robot: Robot) -> float:
-    """Wait until the robot sleeps; the seconds that took."""
-    start = time.monotonic()
+async def asleep_after(robot: Robot, since: float | None = None) -> float:
+    """Wait until the robot sleeps; the seconds since ``since``, or since now."""
+    start = time.monotonic() if since is None else since
     await until(lambda: robot.asleep)
     return time.monotonic() - start
 
@@ -134,7 +136,7 @@ def test_it_sleeps_after_the_minutes_chosen_with_nothing_going_on() -> None:
     async def main() -> None:
         async with running(Robot()) as robot:
             assert not robot.asleep
-            assert await asleep_after(robot) > HALF
+            assert await asleep_after(robot, since=robot.started) > HALF
             assert robot.wakes == 0  # the kiosk turns the screen off, not the robot
 
     asyncio.run(main())

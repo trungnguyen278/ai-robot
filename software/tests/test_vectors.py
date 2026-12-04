@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from ai_robot.core import releases
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, read_json
 from ai_robot.core.versions import newer, precedence
@@ -169,3 +170,34 @@ _RULE = re.compile(
     r"|breaks (?P<keyword>[a-zA-Z]+) .+|is not allowed)",
     re.DOTALL,
 )
+
+
+CHOOSING = _file("choosing")
+PHASING = _file("phasing")
+
+
+@pytest.mark.parametrize("vector", _ids(CHOOSING))
+def test_each_channel_file_offers_what_every_side_chooses(vector: dict[str, Any]) -> None:
+    """``offers`` is what the robot reports as ``available``; ``installs``, what it
+    installs by itself, of the releases whose phase takes it in."""
+    assert _schema("updates", "from_publisher").problem(vector["file"]) is None
+    device = vector["device"]
+    reader = releases.Reader(
+        device["id"], device["channel"], device["kind"], device["model"], device["software"]
+    )
+    started = time.perf_counter()
+    file = releases.channel_file(vector["file"])
+    offered = releases.choose(file, reader, phased=False)
+    installs = releases.choose(file, reader, phased=True)
+    assert time.perf_counter() - started <= CHOOSING["seconds"]
+    assert (offered and offered.version) == vector["offers"]
+    assert (installs and installs.version) == vector["installs"]
+
+
+@pytest.mark.parametrize("vector", _ids(PHASING))
+def test_each_device_falls_in_the_bucket_every_side_computes(vector: dict[str, Any]) -> None:
+    started = time.perf_counter()
+    bucket = releases.bucket(vector["device_id"], vector["version"])
+    assert time.perf_counter() - started <= PHASING["seconds"]
+    prefix = int(vector["prefix"], 16)
+    assert prefix % 100 == vector["bucket"] == bucket

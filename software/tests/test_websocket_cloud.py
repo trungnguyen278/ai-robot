@@ -23,7 +23,7 @@ from fake_cloud import TIMEOUT, CloudSide, FakeCloud, schema
 from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.websocket import cloud as link_module
 from ai_robot.adapters.websocket import mcp as mcp_module
-from ai_robot.adapters.websocket.cloud import WebSocketCloud
+from ai_robot.adapters.websocket.cloud import REFUSALS, WebSocketCloud
 from ai_robot.adapters.websocket.connection import MAX_BYE, Connection, Ending
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED
@@ -38,10 +38,15 @@ from ai_robot.ports import (
     InstallError,
     InstallState,
     LinkStatus,
+    Refusal,
     SafetyClass,
     ToolCall,
     Trigger,
+    UpdateAction,
+    UpdateNotice,
+    UpdateRequest,
     UpdateState,
+    WaitingFor,
 )
 from ai_robot.ports.updates import MAX_VERSION
 
@@ -137,7 +142,7 @@ async def reconnection(cloud: FakeCloud, side: CloudSide) -> tuple[CloudSide, di
     return side, await side.next("hello")
 
 
-async def request(link: WebSocketCloud) -> ToolCall | CallCancelled:
+async def request(link: WebSocketCloud) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
     return await asyncio.wait_for(link.request(), TIMEOUT)
 
 
@@ -159,7 +164,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.8"
+            assert said["protocol"] == "3.9"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -428,28 +433,55 @@ def test_what_changes_during_the_hello_follows_it() -> None:
     run(main)
 
 
-# ---- updates (Updates, since 3.8) ----
+# ---- updates (Updates, since 3.8; Update notices and Update requests, since 3.9) ----
 
+CHANNELS = ("stable", "beta")
 INSTALLING = UpdateState("stable", True, "0.9.0", Install("0.9.0", InstallState.INSTALLING, 42))
 FAILED = UpdateState(
     "beta", False, None, Install("0.9.0-rc.1", InstallState.FAILED, None, InstallError.ROLLED_BACK)
 )
+CHARGER = Install("0.9.0", InstallState.WAITING, waiting_for=WaitingFor.CHARGER)
+WAITING = UpdateState("stable", True, "0.9.0", CHARGER, CHANNELS)
+# WAITING, as a session of 3.9 carries it, and as one of 3.8 does.
+WAITING_39 = {
+    "channel": "stable",
+    "automatic": True,
+    "channels": ["stable", "beta"],
+    "available": "0.9.0",
+    "install": {"version": "0.9.0", "state": "waiting", "waiting_for": "charger"},
+}
+WAITING_38 = {
+    "channel": "stable",
+    "automatic": True,
+    "available": "0.9.0",
+    "install": {"version": "0.9.0", "state": "waiting"},
+}
 
 
-def test_the_hello_says_how_the_robots_updates_go() -> None:
-    async def main() -> None:
-        async with robot_and_cloud() as (link, cloud):
-            await link.describe(dataclasses.replace(DEVICE, update=INSTALLING))
-            await link.offer([LAMP], [])
-            side = await cloud.connection()
-            hello = await side.next("hello")
-            assert hello["protocol"] == "3.8"
-            assert hello["update"] == {
+@pytest.mark.parametrize(
+    ("update", "said"),
+    [
+        (
+            INSTALLING,
+            {
                 "channel": "stable",
                 "automatic": True,
                 "available": "0.9.0",
                 "install": {"version": "0.9.0", "state": "installing", "progress": 42},
-            }
+            },
+        ),
+        (WAITING, WAITING_39),
+    ],
+)
+def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            await link.describe(dataclasses.replace(DEVICE, update=update))
+            await link.offer([LAMP], [])
+            side = await cloud.connection()
+            hello = await side.next("hello")
+            assert hello["protocol"] == "3.9"
+            assert hello["update"] == said
             await side.hello()
             await side.mcp("server/discover")
             assert (await side.next())["type"] == "mcp"  # no device.changed before it
@@ -482,33 +514,148 @@ def test_the_longest_version_the_port_takes_goes_whole() -> None:
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.7", "3.8"])
-def test_device_changed_carries_the_update_from_3_8(protocol: str) -> None:
-    """A cloud of 3.7 gets no device.changed that carries ``update``."""
+@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9"])
+def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: str) -> None:
+    """A cloud of 3.7 gets no device.changed that carries ``update``, and one of 3.8 none
+    of the fields of 3.9 in it: nor a device.changed for a change only in them."""
 
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud, protocol=protocol)
-            await link.describe(dataclasses.replace(DEVICE, update=FAILED))
-            if protocol == "3.8":
+            await link.describe(dataclasses.replace(DEVICE, update=WAITING))
+            if protocol != "3.7":
                 changed = await side.next("device.changed")
-                assert changed == {
-                    "type": "device.changed",
-                    "seq": 1,
-                    "update": {
-                        "channel": "beta",
-                        "automatic": False,
-                        "install": {
-                            "version": "0.9.0-rc.1",
-                            "state": "failed",
-                            "error": "rolled_back",
-                        },
-                    },
-                }
-            await link.describe(dataclasses.replace(DEVICE, update=INSTALLING, time_zone="UTC"))
+                said = WAITING_39 if protocol == "3.9" else WAITING_38
+                assert changed == {"type": "device.changed", "seq": 1, "update": said}
+            idle = dataclasses.replace(CHARGER, waiting_for=WaitingFor.IDLE)
+            update = dataclasses.replace(WAITING, install=idle)
+            await link.describe(dataclasses.replace(DEVICE, update=update, time_zone="UTC"))
             changed = await side.next("device.changed")
             assert changed["time_zone"] == "UTC"
-            assert ("update" in changed) == (protocol == "3.8")
+            assert ("update" in changed) == (protocol == "3.9")
+            await link.describe(dataclasses.replace(DEVICE, update=FAILED, time_zone="UTC"))
+            if protocol != "3.7":
+                changed = await side.next("device.changed")
+                assert changed["update"]["install"]["error"] == "rolled_back"
+            await link.describe(dataclasses.replace(DEVICE, time_zone="Asia/Ho_Chi_Minh"))
+            assert "update" not in await side.next("device.changed")  # nothing new of it
+
+    run(main)
+
+
+def test_a_session_of_3_8_hears_of_the_update_only_when_what_it_knows_changes() -> None:
+    """The hello carries the fields of 3.9, before the cloud says its version: a session
+    of 3.8 compares without them, and repeats no update that did not change for it."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            await link.describe(dataclasses.replace(DEVICE, update=WAITING))
+            await link.offer([LAMP], [])
+            side = await cloud.connection()
+            assert (await side.next("hello"))["update"] == WAITING_39
+            await side.hello(protocol="3.8")
+            await status_where(link, online=True)
+            await link.describe(dataclasses.replace(DEVICE, update=WAITING, time_zone="UTC"))
+            changed = await side.next("device.changed")
+            assert changed["time_zone"] == "UTC" and "update" not in changed
+
+    run(main)
+
+
+@pytest.mark.parametrize(
+    ("message", "asked"),
+    [
+        ({"type": "update.install", "version": "0.9.0"}, (UpdateAction.INSTALL, "0.9.0")),
+        ({"type": "update.cancel", "version": "0.9.0"}, (UpdateAction.CANCEL, "0.9.0")),
+        ({"type": "update.configure", "automatic": False}, (UpdateAction.CONFIGURE, None, False)),
+        (
+            {"type": "update.configure", "channel": "beta", "automatic": True},
+            (UpdateAction.CONFIGURE, None, True, "beta"),
+        ),
+        (
+            {"type": "update.configure", "channel": "beta"},
+            (UpdateAction.CONFIGURE, None, None, "beta"),
+        ),
+    ],
+)
+def test_the_owners_request_is_answered_with_the_robots_update(
+    message: dict[str, Any], asked: tuple[Any, ...]
+) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            sent = await side.send(message)
+            got = await request(link)
+            assert isinstance(got, UpdateRequest)
+            assert got == UpdateRequest(got.id, *asked)
+            await link.answer(got, WAITING)
+            changed = await side.next("device.changed")
+            assert changed == {
+                "type": "device.changed",
+                "seq": 1,
+                "reply_to": sent["seq"],
+                "update": WAITING_39,
+            }
+            # The link holds the robot as it answered: describing it so tells nothing.
+            await link.describe(dataclasses.replace(DEVICE, update=WAITING, time_zone="UTC"))
+            assert await side.next("device.changed") == {
+                "type": "device.changed",
+                "seq": 2,
+                "time_zone": "UTC",
+            }
+
+    run(main)
+
+
+@pytest.mark.parametrize("refusal", list(Refusal))
+def test_a_request_the_robot_refuses_is_answered_with_an_error(refusal: Refusal) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            sent = await side.send({"type": "update.install", "version": "0.9.0"})
+            got = await request(link)
+            assert isinstance(got, UpdateRequest)
+            await link.answer(got, refusal)
+            error = await side.next("error")  # the fake cloud checks it against the schema
+            assert (error["reply_to"], error["code"]) == (sent["seq"], str(refusal))
+            assert error["message"] == REFUSALS[refusal]
+            await link.answer(got, WAITING)  # answered already: nothing more
+            await link.describe(dataclasses.replace(DEVICE, time_zone="UTC"))
+            assert "reply_to" not in await side.next("device.changed")
+
+    run(main)
+
+
+def test_an_answer_after_its_session_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            await side.send({"type": "update.install", "version": "0.9.0"})
+            old = await request(link)
+            side, _ = await reconnection(cloud, side)
+            await side.hello(OTHER_SESSION)
+            await status_where(link, online=True)
+            sent = await side.send({"type": "update.install", "version": "0.9.0"})
+            new = await request(link)
+            assert isinstance(old, UpdateRequest) and isinstance(new, UpdateRequest)
+            assert old.id != new.id  # the same number, in another session
+            await link.answer(old, Refusal.UPDATE_UNAVAILABLE)
+            await link.answer(new, Refusal.UPDATE_IN_PROGRESS)
+            error = await side.next("error")
+            assert (error["reply_to"], error["code"]) == (sent["seq"], "update_in_progress")
+
+    with caplog.at_level(logging.INFO, logger="ai_robot"):
+        run(main)
+    assert "an update request's answer comes after its session" in caplog.text
+
+
+def test_a_notice_reaches_the_robot() -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            await side.send({"type": "update.notice", "channel": "beta", "version": "0.9.0"})
+            assert await request(link) == UpdateNotice("beta", "0.9.0")
+            assert side.pending() == []  # a notice has no answer
 
     run(main)
 
@@ -651,10 +798,18 @@ def test_a_message_that_skips_a_number_ends_the_session() -> None:
 def test_the_robot_learns_that_it_needs_an_update(
     answer_with: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(link_module.random, "uniform", lambda low, high: high)
+    """It waits between half of reconnect_max and all of it, drawn anew each time
+    (Update required): here the shortest of that band."""
+    bands: list[tuple[float, float]] = []
+
+    def uniform(low: float, high: float) -> float:
+        bands.append((low, high))
+        return low
+
+    monkeypatch.setattr(link_module.random, "uniform", uniform)
 
     async def main() -> None:
-        async with robot_and_cloud(reconnect_first=0.001, reconnect_max=1.0) as (link, cloud):
+        async with robot_and_cloud(reconnect_first=0.001, reconnect_max=2.0) as (link, cloud):
             await link.describe(DEVICE)
             await link.offer([], [])
             if answer_with == "refusal":
@@ -666,7 +821,8 @@ def test_the_robot_learns_that_it_needs_an_update(
             await status_where(link, update_required=True, online=False)
             attempts = len(cloud.assertions)
             await asyncio.sleep(0.5)
-            assert len(cloud.assertions) == attempts  # it tries again only after reconnect_max
+            assert len(cloud.assertions) == attempts  # not before half of reconnect_max
+            assert bands[-1] == (1.0, 2.0)
 
     run(main)
 

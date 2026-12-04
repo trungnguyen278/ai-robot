@@ -26,6 +26,13 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
+from ai_robot.ports.updates import (
+    Refusal,
+    UpdateAction,
+    UpdateNotice,
+    UpdateRequest,
+    UpdateState,
+)
 
 Outcome = tuple[Mapping[str, Any] | None, str | None]  # the result's data, or an error
 
@@ -42,7 +49,8 @@ class SimCloud(Cloud):
     whichever it is asked to ``serve``, until a test says otherwise (``forget``,
     ``recognise``). It leaves the robot's home at once, as the server forgets it,
     unless a test makes it unreachable for that (``answers_leave``). It requires an
-    update when a test says so (``require_update``).
+    update when a test says so (``require_update``), and relays its owner's requests
+    about the robot's updates, and notices of releases, likewise (``ask``, ``notify``).
     """
 
     reaches_server = False
@@ -63,7 +71,10 @@ class SimCloud(Cloud):
         self.knows_robot = True  # set it to False before the robot starts for one not set up
         self.answers_leave = True  # set it to False for a leave that gets no outcome
         self.left = False  # whether the robot left its home
-        self._requests: asyncio.Queue[ToolCall | CallCancelled] = asyncio.Queue()
+        self._requests: asyncio.Queue[ToolCall | CallCancelled | UpdateRequest | UpdateNotice] = (
+            asyncio.Queue()
+        )
+        self.answers: dict[str, asyncio.Future[UpdateState | Refusal]] = {}
         self._statuses: asyncio.Queue[LinkStatus] = asyncio.Queue()
         self._said: asyncio.Queue[CloudPart] = asyncio.Queue()
         self._outcomes: dict[str, asyncio.Future[Outcome]] = {}
@@ -105,8 +116,13 @@ class SimCloud(Cloud):
             self.online = self.knows_robot and not self.update_required
             self._statuses.put_nowait(self._status())
 
-    async def request(self) -> ToolCall | CallCancelled:
+    async def request(self) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
         return await self._requests.get()
+
+    async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
+        answered = self.answers.get(request.id)
+        if answered is not None and not answered.done():
+            answered.set_result(answer)
 
     async def reply(
         self,
@@ -205,6 +221,29 @@ class SimCloud(Cloud):
         if name not in self.capabilities:
             return None, f"unknown tool {name}"  # what the cloud's MCP client would get
         return await self.outcome(self.begin(name, arguments), timeout)
+
+    def ask(
+        self,
+        action: UpdateAction,
+        *,
+        version: str | None = None,
+        automatic: bool | None = None,
+        channel: str | None = None,
+    ) -> UpdateRequest:
+        """Relay a request of the robot's owner about its updates, as the cloud would,
+        without waiting for the answer, which ``answers`` holds."""
+        request = UpdateRequest(f"sim-{next(self._ids)}", action, version, automatic, channel)
+        self.answers[request.id] = asyncio.get_running_loop().create_future()
+        self._requests.put_nowait(request)
+        return request
+
+    async def answered(self, request: UpdateRequest, timeout: float = 5.0) -> UpdateState | Refusal:
+        """Wait for the robot's answer to ``request``."""
+        return await asyncio.wait_for(asyncio.shield(self.answers[request.id]), timeout)
+
+    def notify(self, channel: str, version: str) -> None:
+        """Tell the robot of a release on ``channel``, as the cloud would."""
+        self._requests.put_nowait(UpdateNotice(channel, version))
 
     def cancel(self, call: ToolCall) -> None:
         """Tell the robot that the cloud no longer wants the result of ``call``."""

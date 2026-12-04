@@ -15,7 +15,7 @@ from ai_robot.core.data import Schema, frozen
 from ai_robot.ports.audio import AudioFormat
 from ai_robot.ports.base import Port
 from ai_robot.ports.identity import Identity
-from ai_robot.ports.updates import UpdateState
+from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
 # Names of capabilities and events, as MCP allows for tool names.
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -393,8 +393,18 @@ class Cloud(Port):
         at once; a change of ``events`` or ``conversation``, at the next session."""
 
     @abstractmethod
-    async def request(self) -> ToolCall | CallCancelled:
-        """Wait for the next call from the cloud, or the cancellation of one."""
+    async def request(self) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
+        """Wait for the next call from the cloud, or the cancellation of one; or the
+        next request of the robot's owner about its updates, or notice of a release on
+        its channel (platform/protocols/cloud/README.md, Update requests and Update
+        notices), which only a cloud that speaks them sends."""
+
+    @abstractmethod
+    async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
+        """Answer ``request`` with the robot's updates as the request leaves them, which
+        the cloud then holds as any change of them, or with why the robot refuses it. An
+        answer after the session ended is dropped: the cloud learns of the change as of
+        any other."""
 
     @abstractmethod
     async def reply(

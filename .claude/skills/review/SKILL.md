@@ -63,6 +63,9 @@ A failing check is a finding; fix it before reading further.
 - A version crosses a boundary in SemVer 2.0.0 and is ordered by its precedence (`core/versions.py`), never as text or as a Python version: Python's package metadata spells a pre-release `0.8.0rc1`, which SemVer cannot read, and text puts `rc.10` before `rc.2`.
 - A bound of the link (a version's 64 characters) is enforced where the value enters the robot, in the port's types, so that what breaks it is refused and logged there: dropped where the message is made, it vanishes in silence, and the app sees no update, no progress and no failure. A value the robot itself sends, such as its `software`, is checked against the schema in a test, not at start, where it would stop the robot.
 - What the robot tells the cloud is true of the robot that runs: a profile for real hardware that runs a simulated adapter whose state reaches the cloud (the `sim` updater's `stable` and automatic updates) tells it what is not so. Leave out what the spec makes optional, as the `pi` profile leaves out `updates` (`modules.disabled`).
+- An answer and the change that it makes reach the link on one topic, in order (`UpdatesChanged` carries the update, its answers and its refusals): on two topics, the change can reach the link first, and the answer's `device.changed` then carries nothing new.
+- A field that a version added is compared as the session sends it: a 3.8 session that compared `update` with its 3.9 fields saw a change that it never sent, and would send again at each change.
+- Tasks kept under a key that the peer chose (a tool call's `id`) are kept apart from those of another request: an update request's task, kept among the calls, could replace a call's of the same key, and the call would never be answered.
 - Text from another side reaches a log only once a schema has passed it, or quoted with `%r`: a line break in it would start a forged log line. What the robot remembers per kind or per sender (`MAX_WARNED`) is bounded.
 - An error replies to the message it answers whenever that message's `seq` can be read, in a handshake too; only an unreadable message's error has no `reply_to`.
 - To whom a message goes: a link that serves several peers sends each answer to its own peer only. A characteristic's `Value` reaches every subscriber; check what the transport does, not only what the port says.
@@ -87,10 +90,12 @@ A failing check is a finding; fix it before reading further.
 - A module that waits for another's answer on the bus names it in `needs`, or bounds the wait: a configuration may leave the other out, and the robot then waits for ever.
 - Awaiting tasks it cancelled, a task gathers them with `return_exceptions=True`. Suppressing `CancelledError` around the wait also swallows the task's own cancellation, and it runs on after being stopped.
 - A file descriptor has one owner, and every path closes it. One passed over D-Bus is closed once the message has gone: dbus-fast keeps no copy, and only a bus made with `negotiate_unix_fd=True` passes it at all. A socket the event loop reads or writes (`add_reader`, `sock_sendall`) is non-blocking, which asyncio's debug mode checks. A test counts the open descriptors (`/proc/self/fd`).
-- A file whose being there acts (a record, a flag) acts only on its own content, read strictly; anything else at its path is logged by the path and does nothing. A test writes junk, an empty file and a folder there.
+- A file whose being there acts (a record, a flag) acts only on its own content, read strictly; anything else at its path is logged by the path and does nothing. A test writes junk, an empty file and a folder there. Each field is checked for its type before its value: a list where a version belongs reached `len` and a regular expression, and its `TypeError` stopped the robot from starting.
 - A write that must outlast a power cut syncs the file, then its folder and each folder it made, after the rename (fsync(2)): `json_file.write` does. `os.replace` alone may leave the old entry on the disk.
 - Nothing kept replays an action: kept settings are values, and an action comes only from a press (`SettingPressed`). A test keeps an action's name in the settings file.
 - A list of paths that the robot erases is checked, when the robot starts, against what the robot owns: `~`, `/`, or a folder named as the robot's that holds the home folder, are refused.
+- What a module shows exists before it first publishes: the updates module showed its status in `start()` before adding the setting that holds it (`KeyError`).
+- A list that several configuration files build (`modules.disabled`, `core/config.py`'s `JOINED`) is joined, with an empty string to reset it, as Cargo, systemd and git do; any other list a later file replaces whole. A list that a later file must be able to extend goes in `JOINED`, with a test.
 - Every way a session ends is logged, the peer that leaves among them. A set-up session that the Pi's Bluetooth ended, switched off, ended without a line.
 
 ### Renderer (`ui/src/`)
@@ -127,7 +132,9 @@ A failing check is a finding; fix it before reading further.
 - Each behaviour change has a test that would fail on the old code; check it is not vacuous (an exact float compare that never matches, a loop that never runs).
 - A test that a broad `except` catches what a narrow one would not raises an error outside the narrow one: `TimeoutError`, `ConnectionError` and `PermissionError` are `OSError`s (PEP 3151).
 - No fixed sleeps to wait for readiness: wait for the condition, with a timeout.
-- A test that a delay did not end early allows a wide margin, half the delay: on Windows a 0.108 s wait measured 0.093 s.
+- A test publishes to a module once it has subscribed, inside its run: a message published before is lost, and the test passes or fails by timing.
+- A test that a delay did not end early allows a wide margin, half the delay: on Windows a 0.108 s wait measured 0.093 s. It counts from the moment the delay starts, not from before what starts it: a sleep test that took its time before `start()` failed on a slow runner.
+- A rule that only a race reaches (a read that a channel move overtakes, a state that changes while the robot reads) has a test that holds the race open: an adapter whose answer waits for the test to let it go.
 
 ### Duplication
 
