@@ -223,11 +223,17 @@ def test_a_fragment_that_does_not_fit_drops_the_phone(bus: str) -> None:
 
 
 def test_a_phone_that_does_not_confirm_is_dropped(bus: str) -> None:
+    confirm = 0.5
+
     async def main() -> None:
-        async with started(bus, confirm_timeout=0.3) as (bluez, link):
+        async with started(bus, confirm_timeout=confirm) as (bluez, link):
             await connect(bluez, link, PHONE)
             bluez.silent.add(PHONE)
-            await link.send(PHONE, b"z" * 100)
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            # The deadline ends the send: a lost or longer one fails here, not by a hang.
+            await within(link.send(PHONE, b"z" * 100), 2 * confirm)
+            assert loop.time() - start >= confirm / 2  # it waited for the confirmation
             assert await next_event(link) == Disconnected(PHONE)
             await until(lambda: bluez.disconnected == [PHONE])
 

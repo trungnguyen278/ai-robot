@@ -135,6 +135,7 @@ A failing check is a finding; fix it before reading further.
 - No fixed sleeps to wait for readiness: wait for the condition, with a timeout.
 - A test publishes to a module once it has subscribed, inside its run: a message published before is lost, and the test passes or fails by timing.
 - A test that a delay did not end early allows a wide margin, half the delay: on Windows a 0.108 s wait measured 0.093 s. It counts from the moment the delay starts, not from before what starts it: a sleep test that took its time before `start()` failed on a slow runner.
+- A test of a deadline awaits what the deadline ends with `within(...)`, bounded past the deadline and well under the test's `TIMEOUT`: awaited bare, a lost deadline hangs the run (no pytest or workflow timeout is set) and a longer one passes (`test_a_phone_that_does_not_confirm_is_dropped`, until 2026-12-05).
 - A rule that only a race reaches (a read that a channel move overtakes, a state that changes while the robot reads) has a test that holds the race open: an adapter whose answer waits for the test to let it go.
 - A race within a few turns of the event loop, such as a cancellation that meets what a task waited for, has a test that cancels after each number of turns in a range (`asyncio.sleep(0)` in a loop): the turn that meets it moves with the code.
 

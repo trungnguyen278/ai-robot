@@ -54,4 +54,5 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"asyncio.wait_for".msg = "on Python 3.11 it can swallow a cancellation (python/cpython#86296): use asyncio.timeout"
+"asyncio.wait_for".msg = "on Python 3.11 it can swallow a cancellation (python/cpython#86296): use asyncio.timeout, or waiting.within in tests"
+"asyncio.tasks.wait_for".msg = "on Python 3.11 it can swallow a cancellation (python/cpython#86296): use asyncio.timeout, or waiting.within in tests"
