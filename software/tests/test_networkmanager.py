@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import waiting
 from local_dbus import impersonate, private_bus
+from waiting import within
 
 from ai_robot.ports.network import JoinError, JoinFailure, NetworkState, Security
 
@@ -264,7 +265,7 @@ def test_a_join_ends_at_once_when_networkmanager_stops(bus: str) -> None:
             await waiting.until(lambda: manager.state == CONFIG, timeout=TIMEOUT)
             await manager.stop()
             with pytest.raises(ConnectionError, match="NetworkManager stopped"):
-                await asyncio.wait_for(joining, TIMEOUT)
+                await within(joining, TIMEOUT)
 
     asyncio.run(main())
 

@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import waiting
+from waiting import within
 
 from ai_robot.adapters.sim.settings import SimSettingsStore
 from ai_robot.core.bus import Bus
@@ -133,7 +134,7 @@ class Robot:
 
     async def panel(self) -> Panel | None:
         """The next panel the settings ask the screen for."""
-        return (await asyncio.wait_for(self.panels.get(), TIMEOUT)).panel
+        return (await within(self.panels.get(), TIMEOUT)).panel
 
     async def panel_where(self, check: Any) -> Panel:
         """The next panel for which ``check`` holds."""
@@ -200,7 +201,7 @@ def test_a_held_press_opens_the_panel_with_every_setting() -> None:
             colour = panel.item("lamp.colour")
             assert colour is not None and colour.choices == (("red", "Red"), ("green", "Green"))
             assert value(panel, "settings.name") == "Robot"
-            await asyncio.wait_for(robot.opened.get(), TIMEOUT)  # modules refresh their lines
+            await within(robot.opened.get(), TIMEOUT)  # modules refresh their lines
 
     asyncio.run(main())
 
@@ -269,7 +270,7 @@ def test_a_change_shows_before_its_module_takes_it() -> None:
             robot.bus.publish(ScreenHeld(0.5, 0.5))
             await robot.panel()
             robot.act("lamp.on", False)
-            await asyncio.wait_for(changes.get(), TIMEOUT)
+            await within(changes.get(), TIMEOUT)
             assert robot.panels.pending >= 1  # there before the module hears of the change
             panel = await robot.panel()
             assert panel is not None and value(panel, "lamp.on") is False
@@ -378,7 +379,7 @@ def test_the_cloud_can_open_the_settings() -> None:
         async with running(Robot()) as robot:
             results = robot.bus.subscribe(CapabilityResult)
             robot.bus.publish(CapabilityCall("c1", "settings.open", {}))
-            result = await asyncio.wait_for(results.get(), TIMEOUT)
+            result = await within(results.get(), TIMEOUT)
             assert (result.call, dict(result.data), result.error) == ("c1", {"open": True}, None)
             assert (await robot.panel()) is not None
 

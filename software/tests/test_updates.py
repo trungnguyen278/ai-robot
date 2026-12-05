@@ -19,6 +19,7 @@ from typing import Any, TypeVar
 
 import pytest
 import waiting
+from waiting import within
 
 from ai_robot import software_version
 from ai_robot.adapters import create_adapter
@@ -470,7 +471,7 @@ async def ask(
     request = UpdateRequest(str(next(IDS)), UpdateAction(action), **fields)
     bus.publish(UpdateRequested(request))
     while True:
-        message = await asyncio.wait_for(answers.get(), TIMEOUT)
+        message = await within(answers.get(), TIMEOUT)
         if message.answers == request.id:
             return message
 

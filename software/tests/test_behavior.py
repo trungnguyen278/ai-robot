@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import pytest
+from waiting import within
 
 from ai_robot.core.bus import Bus, Message, Subscription
 from ai_robot.core.config import ConfigError
@@ -117,7 +118,7 @@ async def running(module: BehaviorModule) -> AsyncIterator[None]:
 
 
 async def next_of(subscription: Subscription[M]) -> M:
-    return await asyncio.wait_for(subscription.get(), TIMEOUT)
+    return await within(subscription.get(), TIMEOUT)
 
 
 def tap() -> ScreenTouched:

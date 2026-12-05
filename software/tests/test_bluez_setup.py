@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import waiting
 from local_dbus import impersonate, private_bus
+from waiting import within
 
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received
 
@@ -60,7 +61,7 @@ async def started(
 
 
 async def next_event(link: object, timeout: float = TIMEOUT) -> LinkEvent:
-    return await asyncio.wait_for(link.event(), timeout)  # type: ignore[attr-defined]
+    return await within(link.event(), timeout)  # type: ignore[attr-defined]
 
 
 async def connect(bluez: object, link: object, phone: str, mtu: int = 23) -> None:
@@ -132,7 +133,7 @@ def test_fragments_fit_the_mtu_of_the_phone(bus: str, mtu: int, longest: int) ->
             await link.send(PHONE, b"y" * 1100)
             joiner, fragments, message = Joiner(), [], None
             while message is None:
-                fragments.append(await asyncio.wait_for(bluez.indications[PHONE].get(), TIMEOUT))
+                fragments.append(await within(bluez.indications[PHONE].get(), TIMEOUT))
                 message = joiner.add(fragments[-1])
             assert message == b"y" * 1100
             assert max(len(f) for f in fragments) == longest
@@ -278,7 +279,7 @@ def test_a_phone_that_leaves_while_the_robot_waits_for_its_channel(
             sending = asyncio.create_task(link.send(PHONE, b"answer"))
             await asyncio.sleep(0)  # it runs until it waits for the channel
             bluez.disconnect(PHONE)
-            await asyncio.wait_for(sending, TIMEOUT)  # at once, not after confirm_timeout
+            await within(sending, TIMEOUT)  # at once, not after confirm_timeout
             assert await next_event(link) == Disconnected(PHONE)
             assert bluez.disconnected == []  # it left: nothing to drop
             assert "dropped" not in caplog.text
@@ -292,9 +293,9 @@ def test_a_phone_that_disables_indications_mid_message_is_dropped(bus: str) -> N
             await connect(bluez, link, PHONE)
             bluez.silent.add(PHONE)
             sending = asyncio.create_task(link.send(PHONE, b"answer"))
-            await asyncio.wait_for(bluez.indications[PHONE].get(), TIMEOUT)
+            await within(bluez.indications[PHONE].get(), TIMEOUT)
             bluez.unsubscribe(PHONE)
-            await asyncio.wait_for(sending, TIMEOUT)  # at once, not after confirm_timeout
+            await within(sending, TIMEOUT)  # at once, not after confirm_timeout
             assert await next_event(link) == Disconnected(PHONE)
             assert bluez.disconnected == [PHONE]
 
@@ -319,7 +320,7 @@ def test_a_channel_bluez_shut_down_drops_the_phone_at_once(bus: str) -> None:
         async with started(bus, confirm_timeout=30.0) as (bluez, link):
             await connect(bluez, link, PHONE)
             bluez.unsubscribe(PHONE)  # before the robot has read that it closed
-            await asyncio.wait_for(link.send(PHONE, b"answer"), TIMEOUT)
+            await within(link.send(PHONE, b"answer"), TIMEOUT)
             assert await next_event(link) == Disconnected(PHONE)
 
     asyncio.run(main())
@@ -941,7 +942,7 @@ def test_closing_ends_what_bluez_started(bus: str) -> None:
         bluez.hold = True  # BlueZ does not answer the link's listing
         await bluez.start(offers=())
         await until(lambda: bluez.held)
-        await asyncio.wait_for(link.close(), TIMEOUT)
+        await within(link.close(), TIMEOUT)
         assert asyncio.all_tasks() == {asyncio.current_task()}
         await bluez.stop()
 

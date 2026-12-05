@@ -201,7 +201,8 @@ class _Channel:
         except OSError:  # BlueZ shut its end down
             return False
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._heard.wait(), timeout)
+            async with asyncio.timeout(timeout):
+                await self._heard.wait()
         return self.open and self._heard.is_set()
 
     def close(self) -> None:

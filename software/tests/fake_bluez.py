@@ -33,6 +33,7 @@ from typing import Any
 
 from dbus_fast import Message, MessageType, Variant
 from dbus_fast.aio import MessageBus
+from waiting import within
 
 from ai_robot.adapters.bluez.fragments import Joiner, split
 
@@ -359,7 +360,7 @@ class FakeBluez:
         """The next whole message the robot indicated to ``device``."""
         joiner = Joiner()
         while True:
-            fragment = await asyncio.wait_for(self.indications[device].get(), timeout)
+            fragment = await within(self.indications[device].get(), timeout)
             message = joiner.add(fragment)
             if message is not None:
                 return message

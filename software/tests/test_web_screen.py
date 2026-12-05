@@ -14,6 +14,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from waiting import within
 
 from ai_robot.adapters.web.screen import (
     PROTOCOL,
@@ -214,7 +215,7 @@ async def ask(base: str, request: str) -> bytes:
     reader, writer = await asyncio.open_connection(host, int(port))
     try:
         writer.write(request.format(port=port).encode())
-        return (await asyncio.wait_for(reader.readline(), TIMEOUT)).split()[1]
+        return (await within(reader.readline(), TIMEOUT)).split()[1]
     finally:
         writer.close()
 
@@ -395,11 +396,11 @@ def test_serves_the_renderer_and_drives_its_pages(ui_dir: Path) -> None:
                 assert await receive(page) == {"type": "look", "target": None}
 
                 await page.send_json(ready(expressions=["neutral", "happy"], scenes=["clock"]))
-                assert await asyncio.wait_for(screen.event(), TIMEOUT) == Opened()
+                assert await within(screen.event(), TIMEOUT) == Opened()
                 await page.send_json({"type": "touch", "x": 0.25, "y": 0.75})
-                assert await asyncio.wait_for(screen.event(), TIMEOUT) == Touch(0.25, 0.75)
+                assert await within(screen.event(), TIMEOUT) == Touch(0.25, 0.75)
                 await page.send_json({"type": "wake"})
-                assert await asyncio.wait_for(screen.event(), TIMEOUT) == Woken()
+                assert await within(screen.event(), TIMEOUT) == Woken()
 
                 await screen.look((0.5, -0.25))
                 assert await receive(page) == {"type": "look", "target": {"x": 0.5, "y": -0.25}}
@@ -440,7 +441,7 @@ def test_warns_about_names_no_page_knows(ui_dir: Path, caplog: pytest.LogCapture
                 for _ in range(3):
                     await receive(page)
                 await page.send_json(ready(expressions=["neutral"]))  # an older page: no scenes
-                assert await asyncio.wait_for(screen.event(), TIMEOUT) == Opened()  # handled
+                assert await within(screen.event(), TIMEOUT) == Opened()  # handled
                 for _ in range(2):
                     await screen.show(ScreenState(expression="sad", scene="clock"))
                     await receive(page)
@@ -478,7 +479,7 @@ def test_ignores_what_it_does_not_understand(ui_dir: Path) -> None:
             await page.send_json({"type": "touch", "x": 2, "y": 0})  # off the screen
             await page.send_json({"type": "touch", "x": True, "y": 0})
             await page.send_json({"type": "touch", "x": 1, "y": 0})
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Touch(1.0, 0.0)
+            assert await within(screen.event(), TIMEOUT) == Touch(1.0, 0.0)
             await page.send_json({"type": "hold", "x": -1, "y": 0})
             await page.send_json({"type": "action", "panel": "settings"})  # no item
             await page.send_json(
@@ -487,7 +488,7 @@ def test_ignores_what_it_does_not_understand(ui_dir: Path) -> None:
             await page.send_json({"type": "action", "panel": "x" * 65, "item": "a.b"})
             await page.send_json({"type": "close"})
             await page.send_json({"type": "close", "panel": "settings"})
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Close("settings")
+            assert await within(screen.event(), TIMEOUT) == Close("settings")
 
     asyncio.run(main())
 
@@ -601,18 +602,14 @@ def test_a_panel_is_sent_as_the_protocol_has_it(ui_dir: Path) -> None:
                 ],
             }
             await page.send_json({"type": "hold", "x": 0.5, "y": 0.5})
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Hold(0.5, 0.5)
+            assert await within(screen.event(), TIMEOUT) == Hold(0.5, 0.5)
             action = {"type": "action", "panel": "settings", "item": "voice.volume", "value": 60}
             await page.send_json(action)
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Action(
-                "settings", "voice.volume", 60
-            )
+            assert await within(screen.event(), TIMEOUT) == Action("settings", "voice.volume", 60)
             await page.send_json({"type": "action", "panel": "settings", "item": "setup.start"})
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Action(
-                "settings", "setup.start"
-            )
+            assert await within(screen.event(), TIMEOUT) == Action("settings", "setup.start")
             await page.send_json({"type": "close", "panel": "settings"})
-            assert await asyncio.wait_for(screen.event(), TIMEOUT) == Close("settings")
+            assert await within(screen.event(), TIMEOUT) == Close("settings")
 
     asyncio.run(main())
 

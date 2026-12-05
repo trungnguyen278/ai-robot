@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
+from waiting import within
 
 from ai_robot.adapters.sim.display_power import SimDisplayPower
 from ai_robot.adapters.sim.screen import SimScreen
@@ -90,7 +91,7 @@ class Robot:
         """Show ``scene`` as the cloud asks for one."""
         arguments = {"scene": scene, "data": data}
         self.bus.publish(CapabilityCall("c1", "screen.show_scene", arguments))
-        result = await asyncio.wait_for(self.results.get(), TIMEOUT)
+        result = await within(self.results.get(), TIMEOUT)
         assert result.error is None
 
 
@@ -345,6 +346,31 @@ def test_a_screen_that_cannot_be_lit_is_logged(caplog: pytest.LogCaptureFixture)
     assert [record.getMessage() for record in caplog.records] == [
         "cannot light the screen: the wake helper did not answer in time"
     ]
+
+
+def test_cancelled_as_the_count_starts_again_it_stops() -> None:
+    """Cancelled as something goes on, the module stops: on Python 3.11, ``asyncio.wait_for``
+    returns what it waits for when that comes as its task is cancelled (python/cpython#86296),
+    and the count would go on."""
+
+    async def stops(steps: int) -> None:
+        robot = Robot(sleep_after=1, sleep_choices=[1])  # a minute: longer than TIMEOUT
+        await robot.module.start()
+        task = asyncio.create_task(robot.module.run())
+        await settle()
+        robot.bus.publish(WakeUp("app", WakeReason.APP))  # the count starts again
+        for _ in range(steps):  # whichever step of it the cancellation meets
+            await asyncio.sleep(0)
+        task.cancel()
+        done, _ = await asyncio.wait([task], timeout=TIMEOUT)
+        assert task in done and task.cancelled(), f"cancelled {steps} steps after, it went on"
+        await robot.module.stop()
+
+    async def main() -> None:
+        for steps in range(8):
+            await stops(steps)
+
+    asyncio.run(main())
 
 
 def test_sleep_after_is_a_setting_with_never() -> None:

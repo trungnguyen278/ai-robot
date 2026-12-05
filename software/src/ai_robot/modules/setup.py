@@ -443,7 +443,8 @@ class SetupModule(Module):
                     continue
                 timeout = self._connecting_until - now
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._changed.wait(), timeout)
+                async with asyncio.timeout(timeout):
+                    await self._changed.wait()
 
     async def _watch_link(self) -> None:
         while True:
@@ -470,7 +471,8 @@ class SetupModule(Module):
         session, if none runs; otherwise ``busy``, to this app only, and the robot drops
         it, while the session goes on (the protocol's Errors)."""
         try:
-            first = await asyncio.wait_for(inbox.get(), self.idle)
+            async with asyncio.timeout(self.idle):
+                first = await inbox.get()
         except TimeoutError:
             self.log.info("an app sent nothing to set-up, and was dropped")
             await self._link("drop an app", self.link.drop(peer))
@@ -547,7 +549,8 @@ class SetupModule(Module):
                     self.log.info("a set-up session ended: %s", refusal.message)
                     return False
             try:
-                data = await asyncio.wait_for(inbox.get(), self.idle)
+                async with asyncio.timeout(self.idle):
+                    data = await inbox.get()
             except TimeoutError:
                 self.log.info("a set-up session was idle, and ended")
                 return False
@@ -654,7 +657,8 @@ class SetupModule(Module):
                 )
             )
             try:
-                applied = await asyncio.wait_for(future, CONFIGURE_TIMEOUT)
+                async with asyncio.timeout(CONFIGURE_TIMEOUT):
+                    applied = await future
             except TimeoutError:
                 raise Refusal("time_zone", "the robot did not take its settings in time") from None
         finally:
@@ -672,7 +676,8 @@ class SetupModule(Module):
         try:
             self.bus.publish(RegistrationRequested(number, request["challenge"], request["server"]))
             try:
-                signed = await asyncio.wait_for(future, REGISTRATION_TIMEOUT)
+                async with asyncio.timeout(REGISTRATION_TIMEOUT):
+                    signed = await future
             except TimeoutError:
                 raise Refusal("identity", "the robot did not sign in time") from None
         finally:

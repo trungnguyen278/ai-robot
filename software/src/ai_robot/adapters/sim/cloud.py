@@ -210,7 +210,8 @@ class SimCloud(Cloud):
     async def outcome(self, call: ToolCall, timeout: float = 5.0) -> Outcome:
         """Wait for the robot's answer to ``call``: the result's data, or an error."""
         try:
-            return await asyncio.wait_for(asyncio.shield(self._outcomes[call.id]), timeout)
+            async with asyncio.timeout(timeout):
+                return await asyncio.shield(self._outcomes[call.id])
         finally:
             self._outcomes.pop(call.id, None)
 
@@ -239,7 +240,8 @@ class SimCloud(Cloud):
 
     async def answered(self, request: UpdateRequest, timeout: float = 5.0) -> UpdateState | Refusal:
         """Wait for the robot's answer to ``request``."""
-        return await asyncio.wait_for(asyncio.shield(self.answers[request.id]), timeout)
+        async with asyncio.timeout(timeout):
+            return await asyncio.shield(self.answers[request.id])
 
     def notify(self, channel: str, version: str) -> None:
         """Tell the robot of a release on ``channel``, as the cloud would."""

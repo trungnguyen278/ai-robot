@@ -130,7 +130,8 @@ class BehaviorModule(Module):
             left = self._last_interaction + self.idle_seconds - self._now()
             if left > 0:
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._interacted.wait(), left)
+                    async with asyncio.timeout(left):
+                        await self._interacted.wait()
                 continue
             self.bus.publish(SceneRequest(AMBIENT, "clock", priority=ScreenPriority.AMBIENT))
             self._ambient = True

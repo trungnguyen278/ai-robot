@@ -13,6 +13,7 @@ import pytest
 import waiting
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud
 from test_websocket_cloud import DEVICE, LAMP, SESSION, reconnection, robot_and_cloud
+from waiting import within
 
 from ai_robot.adapters.websocket.cloud import TERMS, WebSocketCloud
 from ai_robot.ports import (
@@ -103,7 +104,7 @@ async def talking(
 
 async def told(link: WebSocketCloud) -> CloudPart:
     """What the link tells the robot next."""
-    return await asyncio.wait_for(link.conversation(), TIMEOUT)
+    return await within(link.conversation(), TIMEOUT)
 
 
 async def asked(link: WebSocketCloud, side: CloudSide) -> dict[str, Any]:
@@ -184,7 +185,7 @@ def test_the_robots_conversation_starts_in_a_room() -> None:
             assert room.left
             room.say(TurnStart(MINE, "t2"))  # crossed the end: it does not reach the robot
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(link.conversation(), 0.2)
+                await within(link.conversation(), 0.2)
             await link.converse(Speech(MINE, b"ef"))
             assert bytes(room.heard) == b"abcd"
 

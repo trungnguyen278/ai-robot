@@ -29,6 +29,7 @@ from livekit.rtc._proto.track_pb2 import AudioTrackFeature  # as LiveKit's agent
 from local_servers import free_port, free_udp_port, running
 from test_websocket_cloud import robot_and_cloud
 from test_websocket_conversations import talking, told
+from waiting import within
 
 from ai_robot.adapters.websocket.room import PRE_CONNECT_TOPIC, TOPIC, ConversationRoom
 from ai_robot.adapters.websocket.session import MAX_WARNED
@@ -209,11 +210,11 @@ async def robot_room(
         yield room, parts, name, holding
     finally:
         await room.leave()
-        await asyncio.wait_for(holding, TIMEOUT)
+        await within(holding, TIMEOUT)
 
 
 async def next_part(parts: asyncio.Queue[CloudPart]) -> CloudPart:
-    return await asyncio.wait_for(parts.get(), TIMEOUT)
+    return await within(parts.get(), TIMEOUT)
 
 
 def test_only_agents_hear_the_robot_and_they_hear_what_came_before(server: str) -> None:
@@ -224,7 +225,7 @@ def test_only_agents_hear_the_robot_and_they_hear_what_came_before(server: str) 
             await phone.join(server, name, "phone", "standard")
             await agent.join(server, name, "agent", "agent")
             try:
-                heard, attributes = await asyncio.wait_for(agent.kept, TIMEOUT)
+                heard, attributes = await within(agent.kept, TIMEOUT)
                 assert heard == kept  # LiveKit's pre-connect audio: 16-bit PCM
                 (microphone,) = room.room.local_participant.track_publications
                 assert attributes == {"trackId": microphone, "sampleRate": "16000", "channels": "1"}
@@ -279,7 +280,7 @@ def test_an_interruption_reaches_the_agents(server: str) -> None:
             try:
                 await waiting.until(lambda: "agent" in room.agents, TIMEOUT)
                 await room.interrupted(RESPONSE)
-                message = await asyncio.wait_for(agent.messages.get(), TIMEOUT)
+                message = await within(agent.messages.get(), TIMEOUT)
                 assert message == {"type": "response.interrupted", "response": RESPONSE}
                 assert schema("from_device_in_room").problem(message) is None
             finally:
@@ -294,7 +295,7 @@ def test_a_room_no_agent_listens_in_is_given_up(server: str) -> None:
             phone = Agent()
             await phone.join(server, name, "phone", "standard")  # not an agent
             try:
-                assert await asyncio.wait_for(holding, TIMEOUT) == "no_agent"
+                assert await within(holding, TIMEOUT) == "no_agent"
             finally:
                 await phone.leave()
 
@@ -320,7 +321,7 @@ def test_a_room_that_refuses_the_robot_is_lost(server: str) -> None:
             backlog=500,
         )
         try:
-            assert await asyncio.wait_for(room.run(), TIMEOUT) == "media_lost"
+            assert await within(room.run(), TIMEOUT) == "media_lost"
         finally:
             await room.leave()
 
@@ -346,7 +347,7 @@ def test_a_conversation_from_the_wake_word_to_the_agent(server: str) -> None:
             agent = Agent()
             await agent.join(server, name, "agent", "agent")
             try:
-                heard, _ = await asyncio.wait_for(agent.kept, TIMEOUT)
+                heard, _ = await within(agent.kept, TIMEOUT)
                 assert heard == before
                 await agent.say({"type": "turn.start", "turn": TURN})
                 assert await told(link) == TurnStart(CONVERSATION, TURN)
@@ -378,7 +379,7 @@ def test_a_room_left_before_it_is_joined_is_never_joined(server: str) -> None:
             backlog=500,
         )
         await room.leave()  # the conversation ended at once
-        assert await asyncio.wait_for(room.run(), TIMEOUT) is None
+        assert await within(room.run(), TIMEOUT) is None
         assert not room.room.isconnected()
 
     asyncio.run(main())
