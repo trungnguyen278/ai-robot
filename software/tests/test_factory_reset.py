@@ -20,6 +20,7 @@ import aiohttp
 import pytest
 import waiting
 from local_dbus import impersonate, private_bus
+from waiting import within
 
 from ai_robot.adapters.files import json_file, reset_record
 from ai_robot.adapters.files.factory_reset import FileFactoryReset
@@ -104,8 +105,8 @@ class Robot:
             stop = asyncio.Event()
             running = asyncio.create_task(self.app.run(stop))
             try:
-                await asyncio.wait_for(owner(stop), TIMEOUT)
-                await asyncio.wait_for(asyncio.shield(running), TIMEOUT)
+                await within(owner(stop), TIMEOUT)
+                await within(asyncio.shield(running), TIMEOUT)
             finally:
                 stop.set()
                 await running
@@ -636,7 +637,7 @@ def test_the_image_resets_through_systemd(bus: str, tmp_path: Path, early: bool)
             systemd.early = early
             reset = systemd_reset(bus, tmp_path)
             await reset.begin()
-            assert await asyncio.wait_for(reset.erase(), TIMEOUT) is Restart.SYSTEM
+            assert await within(reset.erase(), TIMEOUT) is Restart.SYSTEM
             assert systemd.service.calls == ["io.systemd.FactoryReset.GetFactoryResetMode"]
             assert systemd.calls == [
                 ("Subscribe", []),
@@ -662,12 +663,12 @@ def test_the_robot_asks_once_in_a_boot_whatever_comes_of_it(
             reset = systemd_reset(bus, tmp_path)
             await reset.begin()
             erasing = asyncio.create_task(reset.erase())
-            await asyncio.wait_for(systemd.started.wait(), TIMEOUT)
+            await within(systemd.started.wait(), TIMEOUT)
             assert kept(reset.record) == {"resetting": True, "boot": BOOT}
             systemd.finish("done")
-            await asyncio.wait_for(erasing, TIMEOUT)
+            await within(erasing, TIMEOUT)
             systemd.hold = False
-            assert await asyncio.wait_for(reset.erase(), TIMEOUT) is Restart.SYSTEM
+            assert await within(reset.erase(), TIMEOUT) is Restart.SYSTEM
 
     asyncio.run(main())
 
@@ -684,7 +685,7 @@ def test_a_system_that_restarted_without_erasing_is_not_asked_again(
             keep(reset.record, {"resetting": True, "boot": "an earlier boot"})
             assert await reset.pending()
             with pytest.raises(RuntimeError, match="restarted without erasing"):
-                await asyncio.wait_for(reset.erase(), TIMEOUT)
+                await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
 
     asyncio.run(main())
@@ -708,7 +709,7 @@ def test_the_robot_asks_only_a_system_that_can_reset(
             reset = systemd_reset(bus, tmp_path)
             await reset.begin()
             with pytest.raises(RuntimeError, match=error):
-                await asyncio.wait_for(reset.erase(), TIMEOUT)
+                await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
             assert kept(reset.record) == {"resetting": True}
 
@@ -758,7 +759,7 @@ def test_a_factory_reset_service_that_does_not_answer_is_no_yes(
             reset = systemd_reset(bus, tmp_path)
             await reset.begin()
             with pytest.raises(RuntimeError, match=error):
-                await asyncio.wait_for(reset.erase(), TIMEOUT)
+                await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
 
     asyncio.run(main())
@@ -772,7 +773,7 @@ def test_a_reset_the_system_cannot_start_is_an_error(
         async with systemd_on(bus, tmp_path) as systemd:
             systemd.result = result
             with pytest.raises(RuntimeError, match="could not start") as raised:
-                await asyncio.wait_for(systemd_reset(bus, tmp_path).erase(), TIMEOUT)
+                await within(systemd_reset(bus, tmp_path).erase(), TIMEOUT)
             assert result not in str(raised.value)  # the error names no value: the log does
             assert f"ended: {result}" in caplog.text
 
@@ -784,12 +785,12 @@ def test_the_robot_waits_for_its_own_job(bus: str, tmp_path: Path) -> None:
         async with systemd_on(bus, tmp_path) as systemd:
             systemd.hold = True
             erasing = asyncio.create_task(systemd_reset(bus, tmp_path).erase())
-            await asyncio.wait_for(systemd.started.wait(), TIMEOUT)
+            await within(systemd.started.wait(), TIMEOUT)
             systemd.another_job_ends("apt-daily.service", "done")
             await asyncio.sleep(0.2)
             assert not erasing.done()
             systemd.finish("done")
-            assert await asyncio.wait_for(erasing, TIMEOUT) is Restart.SYSTEM
+            assert await within(erasing, TIMEOUT) is Restart.SYSTEM
 
     asyncio.run(main())
 
@@ -803,13 +804,13 @@ def test_only_systemd_says_the_reset_started(bus: str, tmp_path: Path) -> None:
         async with systemd_on(bus, tmp_path) as systemd:
             systemd.hold = True
             erasing = asyncio.create_task(systemd_reset(bus, tmp_path).erase())
-            await asyncio.wait_for(systemd.started.wait(), TIMEOUT)
+            await within(systemd.started.wait(), TIMEOUT)
             done = [1, f"{SYSTEMD_PATH}/job/1", "factory-reset.target", "done"]
             signal = Message.new_signal(SYSTEMD_PATH, MANAGER, "JobRemoved", "uoss", done)
             signal.destination = systemd.caller
             await impersonate(bus, signal)
             systemd.finish("failed")
             with pytest.raises(RuntimeError, match="could not start"):
-                await asyncio.wait_for(erasing, TIMEOUT)
+                await within(erasing, TIMEOUT)
 
     asyncio.run(main())

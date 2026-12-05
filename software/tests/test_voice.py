@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from waiting import within
 
 from ai_robot.adapters.microwakeword.wake_word import MicroWakeWords
 from ai_robot.adapters.silero.voice_activity import SileroVoiceActivity
@@ -115,7 +116,7 @@ class Microphones(AudioIn):
         self.waiting.clear()
         for chunk in chunks:
             self.chunks.put_nowait(chunk)
-        await asyncio.wait_for(self.waiting.wait(), timeout)
+        await within(self.waiting.wait(), timeout)
 
 
 class Speaker(AudioOut):
@@ -307,7 +308,7 @@ def test_without_the_cloud_the_wake_word_gets_the_robots_cue() -> None:
             await robot.online(conversations=False)
             await robot.microphones.heard(WAKE, VOICE)
             assert await robot.sent() == []
-            cue = await asyncio.wait_for(robot.expressions.get(), TIMEOUT)
+            cue = await within(robot.expressions.get(), TIMEOUT)
             assert (cue.expression, cue.duration) == ("confused", 2.0)
 
     asyncio.run(main())
@@ -324,9 +325,7 @@ def test_a_conversation_that_cannot_start_gets_the_robots_cue(reason: str) -> No
             await robot.state_changes()
             await robot.cloud_says(ConversationEnd(request.conversation, reason))
             assert await robot.state_changes() == [InteractionState.IDLE]
-            assert (await asyncio.wait_for(robot.expressions.get(), TIMEOUT)).expression == (
-                "confused"
-            )
+            assert (await within(robot.expressions.get(), TIMEOUT)).expression == ("confused")
             await robot.microphones.heard(VOICE)
             assert await robot.sent() == []  # it streams no more
 
@@ -619,9 +618,7 @@ def test_a_conversation_lost_on_its_way_gets_the_robots_cue() -> None:
             conversation = await in_a_conversation(robot)
             await robot.cloud_says(ConversationEnd(conversation, "media_lost"))
             assert await robot.state_changes() == [InteractionState.IDLE]
-            assert (await asyncio.wait_for(robot.expressions.get(), TIMEOUT)).expression == (
-                "confused"
-            )
+            assert (await within(robot.expressions.get(), TIMEOUT)).expression == ("confused")
 
     asyncio.run(main())
 

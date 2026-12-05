@@ -47,6 +47,8 @@ from ai_robot.ports.screen import PANEL_KINDS
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "protocol" / "screen" / "vocabulary.json"
 
+TIMEOUT = 2.0  # seconds
+
 # The screen module's settings, as shipped in config/base.toml.
 SCREEN = {
     "voice_rate": 25.0,
@@ -170,6 +172,32 @@ def test_requests_outrank_the_conversation_and_expire() -> None:
             bus.publish(ExpressionRequest("behavior", None))
             await settle()
             assert screen.state.expression == DEFAULT_EXPRESSION
+
+    asyncio.run(main())
+
+
+def test_cancelled_as_the_screen_changes_it_stops() -> None:
+    """Cancelled as the screen changes, the module stops: on Python 3.11, ``asyncio.wait_for``
+    returns what it waits for when that comes as its task is cancelled (python/cpython#86296),
+    and the module would wait on for the next expiry."""
+
+    async def stops(steps: int) -> None:
+        bus, _, module = make()
+        await module.start()
+        task = asyncio.create_task(module.run())
+        bus.publish(ExpressionRequest("vision", "surprised", duration=20.0))  # one to expire
+        await settle()
+        bus.publish(ExpressionRequest("vision", "happy", duration=20.0))  # and a change
+        for _ in range(steps):  # whichever step of it the cancellation meets
+            await asyncio.sleep(0)
+        task.cancel()
+        done, _ = await asyncio.wait([task], timeout=TIMEOUT)
+        assert task in done and task.cancelled(), f"cancelled {steps} steps after, it went on"
+        await module.stop()
+
+    async def main() -> None:
+        for steps in range(8):
+            await stops(steps)
 
     asyncio.run(main())
 

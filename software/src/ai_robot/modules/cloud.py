@@ -391,7 +391,8 @@ class CloudModule(Module):
         self._asked[request.id] = request, answered
         try:
             self.bus.publish(UpdateRequested(request))
-            await asyncio.wait_for(answered, self.call_timeout)
+            async with asyncio.timeout(self.call_timeout):
+                await answered
         except TimeoutError:
             self.log.error("the updates module did not answer within %g s", self.call_timeout)
             if self._asked.pop(request.id, None) is not None:
@@ -473,7 +474,8 @@ class CloudModule(Module):
         self._results[call.id] = result
         try:
             self.bus.publish(CapabilityCall(call.id, call.name, call.arguments))
-            outcome = await asyncio.wait_for(result, self.call_timeout)
+            async with asyncio.timeout(self.call_timeout):
+                outcome = await result
         except TimeoutError:
             await self.link.reply(
                 call, error=f"{call.name} did not answer within {self.call_timeout:g} s"

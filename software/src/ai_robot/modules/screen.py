@@ -626,7 +626,8 @@ class ScreenModule(Module):
             deadline = min((d for d in expiries if d is not None), default=None)
             timeout = None if deadline is None else max(0.0, deadline - self._now())
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._changed.wait(), timeout)
+                async with asyncio.timeout(timeout):
+                    await self._changed.wait()
             if deadline is not None and self._now() >= deadline:
                 await self._refresh()
 
@@ -674,7 +675,8 @@ class ScreenModule(Module):
             left = self._last_activity + SECONDS_PER_MINUTE * self.sleep_after - self._now()
             if left > 0:
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._activity.wait(), left)
+                    async with asyncio.timeout(left):
+                        await self._activity.wait()
                 continue
             self.asleep = True
             self.log.info("asleep after %g minutes with nothing going on", self.sleep_after)

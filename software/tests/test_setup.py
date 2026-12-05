@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 
 import jwt
 import pytest
+from waiting import until, within
 
 from ai_robot import software_version
 from ai_robot.adapters.sim.binding import SimBindingStore
@@ -43,6 +44,7 @@ from ai_robot.messages import (
     SettingPressed,
     SettingsOpened,
 )
+from ai_robot.modules import setup
 from ai_robot.modules.cloud import CloudModule
 from ai_robot.modules.settings import SettingsModule
 from ai_robot.modules.setup import LINK_LENGTH, SCENE, SetupModule
@@ -96,6 +98,7 @@ class Robot:
         self.scenes = self.bus.subscribe(SceneRequest)
         self.requests = self.bus.subscribe(RegistrationRequested)
         self.signature: RegistrationSigned | None = None  # what the cloud answers, if anything
+        self.answering = True  # whether the cloud and the system answer at all
         self.locale_requests = self.bus.subscribe(LocaleRequested)
 
     def bind(self, bound: bool) -> None:
@@ -127,6 +130,8 @@ class Robot:
         """Sign each registration, as the cloud module does."""
         while True:
             request = await self.requests.get()
+            if not self.answering:
+                continue
             if self.signature is not None:
                 self.bus.publish(self.signature)
             else:
@@ -138,6 +143,8 @@ class Robot:
         self.bus.publish(LocaleChanged(("vi",), "UTC"))
         while True:
             request = await self.locale_requests.get()
+            if not self.answering:
+                continue
             if request.time_zone is not None and request.time_zone.startswith("Mars/"):
                 answer = LocaleApplied(request.request, ("vi",), "UTC", "time_zone", "no such zone")
             else:
@@ -148,7 +155,7 @@ class Robot:
 
 
 async def next_of(subscription: Subscription[M]) -> M:
-    return await asyncio.wait_for(subscription.get(), TIMEOUT)
+    return await within(subscription.get(), TIMEOUT)
 
 
 @contextlib.asynccontextmanager
@@ -182,7 +189,7 @@ class App:
         self.link.connect(self.peer)
 
     async def receive(self) -> bytes:
-        return await asyncio.wait_for(self.link.receive(self.peer), TIMEOUT)
+        return await within(self.link.receive(self.peer), TIMEOUT)
 
     async def open(self, code: str) -> AppSession:
         """Connect, and run the exchange with ``code``."""
@@ -585,6 +592,44 @@ def test_a_silent_session_ends_and_set_up_stays_open() -> None:
             await app.gone()
             assert robot.link.offered and robot.link.advertised == NAME
             assert robot.module.failures == 0  # it never tried a code
+
+    asyncio.run(main())
+
+
+def test_a_session_that_goes_silent_ends() -> None:
+    async def main() -> None:
+        robot = Robot(idle=1.0)  # longer than the exchange takes on a slow computer
+        app = App(robot)
+        async with running(robot):
+            robot.bind(False)
+            await app.open((await robot.code_shown())["code"])
+            await until(lambda: not robot.link.connected(app.peer), TIMEOUT)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "code"),
+    [
+        ("configure", {"languages": ["en"]}, "time_zone"),
+        ("register", {"challenge": "c" * 22, "server": "https://cloud.example"}, "identity"),
+    ],
+)
+def test_a_request_that_the_robot_does_not_answer_in_time_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kind: str, fields: dict[str, Any], code: str
+) -> None:
+    monkeypatch.setattr(setup, "CONFIGURE_TIMEOUT", 0.1)
+    monkeypatch.setattr(setup, "REGISTRATION_TIMEOUT", 0.1)
+
+    async def main() -> None:
+        robot = Robot()
+        robot.answering = False
+        app = App(robot)
+        async with running(robot):
+            robot.bind(False)
+            session = await app.open((await robot.code_shown())["code"])
+            refusal = await app.ask(session, kind, **fields)
+            assert (refusal["type"], refusal["code"]) == ("error", code)
 
     asyncio.run(main())
 

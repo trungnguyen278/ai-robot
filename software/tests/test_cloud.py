@@ -15,6 +15,7 @@ from typing import Any
 import jwt
 import pytest
 import waiting
+from waiting import within
 
 from ai_robot.adapters.sim.binding import SimBindingStore
 from ai_robot.adapters.sim.cloud import SimCloud
@@ -213,7 +214,7 @@ def test_the_cloud_sees_the_capabilities_its_owner_allows() -> None:
             await until(lambda: cloud.online)
             assert list(cloud.capabilities) == ["lamp.set"]  # lamp.move is physical
             assert list(cloud.event_kinds) == ["lamp.changed"]
-            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == CloudStatus(True)
+            assert await within(statuses.get(), TIMEOUT) == CloudStatus(True)
 
     asyncio.run(main())
 
@@ -293,7 +294,7 @@ def test_a_cancelled_call_gets_no_answer() -> None:
             call = cloud.begin("lamp.set", {"on": True})
             await until(lambda: lamp.calls)
             cloud.cancel(call)
-            cancelled = await asyncio.wait_for(cancellations.get(), TIMEOUT)
+            cancelled = await within(cancellations.get(), TIMEOUT)
             assert cancelled == CapabilityCancelled(call.id)
             assert module._calls == {}
 
@@ -385,7 +386,7 @@ def test_the_link_offers_conversations_once_a_module_holds_them(
         async with running(talker, module):
             await until(lambda: cloud.online)
             assert cloud.conversing
-            status = await asyncio.wait_for(statuses.get(), TIMEOUT)
+            status = await within(statuses.get(), TIMEOUT)
             assert status == CloudStatus(True, conversations=True)
             bus.publish(ConversationOffered("rival", AUDIO))
             await until(lambda: "rival offers to hold conversations" in caplog.text)
@@ -471,9 +472,7 @@ def test_the_cloud_starts_what_the_robot_asks_for_and_learns_its_microphones() -
         async with running(talker, module):
             await until(lambda: cloud.online)
             bus.publish(ConversationToCloud(ConversationRequest("c1", Trigger.WAKE_WORD)))
-            assert (await asyncio.wait_for(heard.get(), TIMEOUT)).part == ConversationStart(
-                "c1", listen=True
-            )
+            assert (await within(heard.get(), TIMEOUT)).part == ConversationStart("c1", listen=True)
             assert cloud.may_listen
             bus.publish(MicrophonesChanged(False))
             await until(lambda: not cloud.may_listen)
@@ -488,9 +487,7 @@ def test_without_conversations_a_request_ends_at_once() -> None:
         async with running(lamp, module):
             await until(lambda: cloud.online)
             bus.publish(ConversationToCloud(ConversationRequest("c1", Trigger.WAKE_WORD)))
-            assert (await asyncio.wait_for(heard.get(), TIMEOUT)).part == ConversationEnd(
-                "c1", "unavailable"
-            )
+            assert (await within(heard.get(), TIMEOUT)).part == ConversationEnd("c1", "unavailable")
 
     asyncio.run(main())
 
@@ -640,7 +637,7 @@ class Unsaved(SimBindingStore):
 async def signed(bus: Bus, server: str, request: str = "setup-1") -> RegistrationSigned:
     answers = bus.subscribe(RegistrationSigned)
     bus.publish(RegistrationRequested(request, "a-challenge-from-the-server", server))
-    return await asyncio.wait_for(answers.get(), TIMEOUT)
+    return await within(answers.get(), TIMEOUT)
 
 
 def test_the_binding_is_announced_at_start() -> None:
@@ -653,7 +650,7 @@ def test_the_binding_is_announced_at_start() -> None:
             module = cloud_module(bus, SimCloud(), store=store, identity=identity)
             await identity.open()
             await module.start()
-            change = await asyncio.wait_for(bindings.get(), TIMEOUT)
+            change = await within(bindings.get(), TIMEOUT)
             assert change == BindingChanged(await identity.robot_id(), bound)
 
     asyncio.run(main())
@@ -723,16 +720,16 @@ def test_the_server_says_whether_the_robot_is_bound() -> None:
         bindings = bus.subscribe(BindingChanged)
         module = cloud_module(bus, cloud, store=store)
         async with running(module):
-            assert not (await asyncio.wait_for(bindings.get(), TIMEOUT)).bound  # at start
+            assert not (await within(bindings.get(), TIMEOUT)).bound  # at start
             cloud.recognise()  # set up
-            assert (await asyncio.wait_for(bindings.get(), TIMEOUT)).bound
+            assert (await within(bindings.get(), TIMEOUT)).bound
             assert module.online
             assert store.binding.bound
             cloud.forget()  # revoked
-            assert not (await asyncio.wait_for(bindings.get(), TIMEOUT)).bound
+            assert not (await within(bindings.get(), TIMEOUT)).bound
             assert not store.binding.bound
             cloud.recognise()
-            assert (await asyncio.wait_for(bindings.get(), TIMEOUT)).bound
+            assert (await within(bindings.get(), TIMEOUT)).bound
 
     asyncio.run(main())
 
@@ -745,8 +742,8 @@ def test_a_binding_that_cannot_be_saved_is_kept_in_memory(
         bindings = bus.subscribe(BindingChanged)
         module = cloud_module(bus, cloud, store=Unsaved(bound=False))
         async with running(module):
-            await asyncio.wait_for(bindings.get(), TIMEOUT)
-            assert (await asyncio.wait_for(bindings.get(), TIMEOUT)).bound
+            await within(bindings.get(), TIMEOUT)
+            assert (await within(bindings.get(), TIMEOUT)).bound
             assert module.binding.bound
 
     with caplog.at_level(logging.ERROR):
@@ -835,12 +832,12 @@ def test_the_modules_hear_when_the_cloud_requires_an_update() -> None:
         cloud.require_update()  # before the robot connects: it stays offline
         async with running(lamp, module):
             required = CloudStatus(False, update_required=True)
-            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == required
+            assert await within(statuses.get(), TIMEOUT) == required
             cloud.require_update(False)
-            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == CloudStatus(True)
+            assert await within(statuses.get(), TIMEOUT) == CloudStatus(True)
             cloud.require_update(False)  # nothing changed
             cloud.require_update()
-            assert await asyncio.wait_for(statuses.get(), TIMEOUT) == required
+            assert await within(statuses.get(), TIMEOUT) == required
 
     asyncio.run(main())
 
@@ -857,13 +854,13 @@ def test_the_owners_update_requests_go_to_the_updates_module_and_back() -> None:
         async with running(lamp, module):
             await until(lambda: cloud.online)
             asked = cloud.ask(UpdateAction.INSTALL, version="99.0.0")
-            assert (await asyncio.wait_for(requests.get(), TIMEOUT)).request == asked
+            assert (await within(requests.get(), TIMEOUT)).request == asked
             bus.publish(UpdatesChanged(STABLE, answers="another"))  # not this one's answer
             bus.publish(UpdatesChanged(OWNERS, answers=asked.id))
             assert await cloud.answered(asked) == OWNERS
             await until(lambda: cloud.device is not None and cloud.device.update == OWNERS)
             refused = cloud.ask(UpdateAction.CANCEL, version="99.0.0")
-            await asyncio.wait_for(requests.get(), TIMEOUT)
+            await within(requests.get(), TIMEOUT)
             bus.publish(UpdatesChanged(OWNERS, refused.id, Refusal.UPDATE_IN_PROGRESS))
             assert await cloud.answered(refused) == Refusal.UPDATE_IN_PROGRESS
 
@@ -893,7 +890,7 @@ def test_the_cloud_s_notices_go_to_the_updates_module() -> None:
         async with running(lamp, module):
             await until(lambda: cloud.online)
             cloud.notify("stable", "99.0.0")
-            noticed = await asyncio.wait_for(notices.get(), TIMEOUT)
+            noticed = await within(notices.get(), TIMEOUT)
             assert noticed.notice == UpdateNotice("stable", "99.0.0")
 
     asyncio.run(main())

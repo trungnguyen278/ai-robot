@@ -9,6 +9,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from waiting import within
 
 from ai_robot.adapters import ADAPTERS
 from ai_robot.app import App, ModuleError
@@ -408,7 +409,7 @@ def test_a_tap_on_the_screen_reaches_the_face(shipped_config: Path) -> None:
             stop.set()
 
         client = asyncio.create_task(page())
-        await asyncio.wait_for(app.run(stop), 15)
+        await within(app.run(stop), 15)
         await client
 
     asyncio.run(main())

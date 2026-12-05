@@ -19,6 +19,7 @@ import pytest
 import waiting
 from aiohttp import WSMsgType
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud, schema
+from waiting import within
 
 from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.websocket import cloud as link_module
@@ -143,7 +144,7 @@ async def reconnection(cloud: FakeCloud, side: CloudSide) -> tuple[CloudSide, di
 
 
 async def request(link: WebSocketCloud) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
-    return await asyncio.wait_for(link.request(), TIMEOUT)
+    return await within(link.request(), TIMEOUT)
 
 
 async def until(condition: Any) -> None:
@@ -685,7 +686,7 @@ def test_a_late_pong_makes_the_robot_connect_again_and_resume() -> None:
             await side.mcp("server/discover")
             await side.next("mcp")
             side.answer_pings = False
-            await asyncio.wait_for(side.closed.wait(), TIMEOUT)
+            await within(side.closed.wait(), TIMEOUT)
             side = await cloud.connection()
             hello = await side.next("hello")
             assert hello["resume"] == {"session": SESSION, "received": 1}
@@ -1133,7 +1134,7 @@ def test_a_bye_from_the_cloud_ends_the_session_whatever_it_holds(first: bool) ->
             if first:
                 side, _ = await reconnection(cloud, side)
             await side.send({"type": "bye", "reason": "Not A Code"})
-            await asyncio.wait_for(side.closed.wait(), TIMEOUT)
+            await within(side.closed.wait(), TIMEOUT)
             assert side.pending() == []  # no bye answers a bye
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")
@@ -1200,7 +1201,7 @@ def test_a_message_too_large_ends_the_session(frames: int) -> None:
             side, _ = await connect(link, cloud)
             side.sent += 1
             await send_text(side, notification(side.sent, MAX_MESSAGE + 1), frames)
-            await asyncio.wait_for(side.closed.wait(), TIMEOUT)
+            await within(side.closed.wait(), TIMEOUT)
             assert side.close_code == 1009  # "message too big": no bye can follow
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")
@@ -1289,7 +1290,7 @@ def test_text_that_is_not_utf_8_ends_the_session() -> None:
             writer = side.ws._writer
             assert writer is not None
             await writer.send_frame(b'{"type": "\xff"}', WSMsgType.TEXT)
-            await asyncio.wait_for(side.closed.wait(), TIMEOUT)
+            await within(side.closed.wait(), TIMEOUT)
             assert side.close_code == 1007  # aiohttp's, before any bye
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")
@@ -1332,7 +1333,7 @@ def test_a_frame_past_websocket_s_own_rules_ends_the_session(
             writer = side.ws._writer
             assert writer is not None
             writer.transport.write(frames)
-            await asyncio.wait_for(side.closed.wait(), TIMEOUT)
+            await within(side.closed.wait(), TIMEOUT)
             assert side.close_code == 1002  # aiohttp's, before any bye
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")
@@ -1421,7 +1422,7 @@ def test_a_robot_that_offers_no_conversations_holds_none() -> None:
             await side.send({**end, "reason": "done"})
             assert (await side.next("error"))["code"] == "unknown_conversation"
             await link.converse(ConversationRequest("c1", Trigger.WAKE_WORD))
-            assert await asyncio.wait_for(link.conversation(), TIMEOUT) == ConversationEnd(
+            assert await within(link.conversation(), TIMEOUT) == ConversationEnd(
                 "c1", "unavailable"
             )
             await link.listening(False)

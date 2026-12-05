@@ -14,6 +14,7 @@ import waiting
 from fake_cloud import TIMEOUT, CloudSide
 from test_websocket_cloud import DEVICE, connect, reconnection, robot_and_cloud, status_where
 from test_websocket_conversations import MEDIA, MINE, THEIRS, asked, rooms_of, talking, told
+from waiting import within
 
 from ai_robot.adapters.websocket.cloud import WebSocketCloud
 from ai_robot.ports import ConversationEnd, ConversationRequest, Trigger
@@ -30,7 +31,7 @@ def leaving(link: WebSocketCloud) -> asyncio.Task[bool]:
 
 
 async def outcome(task: asyncio.Task[bool]) -> bool:
-    return await asyncio.wait_for(task, TIMEOUT)
+    return await within(task, TIMEOUT)
 
 
 async def asked_to_leave(side: CloudSide) -> dict[str, Any]:

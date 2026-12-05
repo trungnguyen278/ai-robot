@@ -89,6 +89,7 @@ A failing check is a finding; fix it before reading further.
 - A gate that a message closes is read from the queue too. Modules start in order, then run, so a message published in a later module's `start()` waits unread when the first `run()` acts: check `flag or subscription.pending`. A reset cut short, said at start, would otherwise let set-up open first (ADR-0023).
 - A module that waits for another's answer on the bus names it in `needs`, or bounds the wait: a configuration may leave the other out, and the robot then waits for ever.
 - Awaiting tasks it cancelled, a task gathers them with `return_exceptions=True`. Suppressing `CancelledError` around the wait also swallows the task's own cancellation, and it runs on after being stopped.
+- A wait with a deadline is `async with asyncio.timeout(...)`, never `asyncio.wait_for`: on Python 3.11, `wait_for` returns what it waited for when that comes as its task is cancelled ([python/cpython#86296](https://github.com/python/cpython/issues/86296)), and the screen module then never stopped. Ruff bans it (`TID251`); tests use `waiting.within`.
 - A file descriptor has one owner, and every path closes it. One passed over D-Bus is closed once the message has gone: dbus-fast keeps no copy, and only a bus made with `negotiate_unix_fd=True` passes it at all. A socket the event loop reads or writes (`add_reader`, `sock_sendall`) is non-blocking, which asyncio's debug mode checks. A test counts the open descriptors (`/proc/self/fd`).
 - A file whose being there acts (a record, a flag) acts only on its own content, read strictly; anything else at its path is logged by the path and does nothing. A test writes junk, an empty file and a folder there. Each field is checked for its type before its value: a list where a version belongs reached `len` and a regular expression, and its `TypeError` stopped the robot from starting.
 - A write that must outlast a power cut syncs the file, then its folder and each folder it made, after the rename (fsync(2)): `json_file.write` does. `os.replace` alone may leave the old entry on the disk.
@@ -135,6 +136,7 @@ A failing check is a finding; fix it before reading further.
 - A test publishes to a module once it has subscribed, inside its run: a message published before is lost, and the test passes or fails by timing.
 - A test that a delay did not end early allows a wide margin, half the delay: on Windows a 0.108 s wait measured 0.093 s. It counts from the moment the delay starts, not from before what starts it: a sleep test that took its time before `start()` failed on a slow runner.
 - A rule that only a race reaches (a read that a channel move overtakes, a state that changes while the robot reads) has a test that holds the race open: an adapter whose answer waits for the test to let it go.
+- A race within a few turns of the event loop, such as a cancellation that meets what a task waited for, has a test that cancels after each number of turns in a range (`asyncio.sleep(0)` in a loop): the turn that meets it moves with the code.
 
 ### Duplication
 

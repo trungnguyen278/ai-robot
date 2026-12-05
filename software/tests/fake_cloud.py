@@ -21,6 +21,7 @@ from typing import Any
 
 import jwt
 from aiohttp import WSMsgType, web
+from waiting import within
 
 from ai_robot.core.data import Schema, read_json
 from ai_robot.core.jose import thumbprint
@@ -92,7 +93,7 @@ class CloudSide:
 
     async def next(self, kind: str | None = None, timeout: float = TIMEOUT) -> dict[str, Any]:
         """The robot's next message (pings aside), which must be of type ``kind``."""
-        message = await asyncio.wait_for(self._messages.get(), timeout)
+        message = await within(self._messages.get(), timeout)
         if kind is not None:
             assert message["type"] == kind, message
         return message
@@ -159,7 +160,7 @@ class CloudSide:
 
     async def close(self) -> None:
         await self.ws.close()
-        await asyncio.wait_for(self.closed.wait(), TIMEOUT)
+        await within(self.closed.wait(), TIMEOUT)
 
 
 class FakeCloud:
@@ -221,7 +222,7 @@ class FakeCloud:
 
     async def connection(self, timeout: float = TIMEOUT) -> CloudSide:
         """The next connection of the robot."""
-        return await asyncio.wait_for(self.connections.get(), timeout)
+        return await within(self.connections.get(), timeout)
 
     async def _elsewhere(self, request: web.Request) -> web.Response:
         self.elsewhere.append(await request.text())

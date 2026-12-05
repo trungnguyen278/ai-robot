@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import pytest
+from waiting import within
 
 from ai_robot.adapters.sim.body import SimLights, SimPower
 from ai_robot.adapters.sim.time_zone import SimTimeZone
@@ -137,7 +138,7 @@ M = TypeVar("M", bound=Message)
 
 
 async def next_of(subscription: Subscription[M]) -> M:
-    return await asyncio.wait_for(subscription.get(), TIMEOUT)
+    return await within(subscription.get(), TIMEOUT)
 
 
 @contextlib.asynccontextmanager

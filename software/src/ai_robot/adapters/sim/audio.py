@@ -73,4 +73,5 @@ class SimAudioOut(AudioOut):
         delay = deadline - asyncio.get_running_loop().time()
         if delay > 0:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._dropped.wait(), delay)
+                async with asyncio.timeout(delay):
+                    await self._dropped.wait()

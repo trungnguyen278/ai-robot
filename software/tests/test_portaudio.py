@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from waiting import within
 
 from ai_robot.adapters.portaudio import audio
 from ai_robot.adapters.portaudio.audio import BACKLOG_SECONDS, PortAudioIn, PortAudioOut
@@ -116,7 +117,7 @@ def test_captured_chunks_arrive_in_order(monkeypatch: pytest.MonkeyPatch) -> Non
         adapter = microphones(monkeypatch, chunks)
         await adapter.open()
         try:
-            heard = [await asyncio.wait_for(adapter.read(), TIMEOUT) for _ in chunks]
+            heard = [await within(adapter.read(), TIMEOUT) for _ in chunks]
             assert heard == chunks
             (stream,) = adapter.streams  # type: ignore[attr-defined]
             assert stream.settings == {
@@ -155,7 +156,7 @@ def test_a_reader_that_falls_behind_loses_the_oldest_audio(
         try:
             adapter.streams[0].thread.join()  # type: ignore[attr-defined]
             await settle()
-            heard = [await asyncio.wait_for(adapter.read(), TIMEOUT) for _ in range(kept)]
+            heard = [await within(adapter.read(), TIMEOUT) for _ in range(kept)]
             assert heard == chunks[3:]
         finally:
             await adapter.close()
@@ -200,7 +201,7 @@ def test_writing_waits_while_too_much_is_queued(monkeypatch: pytest.MonkeyPatch)
             assert not writing.done()
             stream = adapter.streams[0]  # type: ignore[attr-defined]
             await asyncio.to_thread(stream.pull, 2 * CHUNK // 2)  # 2 chunks out: 1 left
-            await asyncio.wait_for(writing, TIMEOUT)
+            await within(writing, TIMEOUT)
         finally:
             await adapter.close()
 
@@ -219,7 +220,7 @@ def test_draining_waits_for_what_was_written_before_it(monkeypatch: pytest.Monke
             assert not draining.done()
             stream = adapter.streams[0]  # type: ignore[attr-defined]
             await asyncio.to_thread(stream.pull, CHUNK // 2)
-            await asyncio.wait_for(draining, TIMEOUT)
+            await within(draining, TIMEOUT)
             assert await asyncio.to_thread(stream.pull, CHUNK // 2) == b"\x07\x00" * (CHUNK // 2)
         finally:
             await adapter.close()
@@ -236,7 +237,7 @@ def test_dropping_discards_the_queue_at_once(monkeypatch: pytest.MonkeyPatch) ->
             draining = asyncio.create_task(adapter.drain())
             await settle()
             await adapter.drop()
-            await asyncio.wait_for(asyncio.gather(writing, draining), TIMEOUT)
+            await within(asyncio.gather(writing, draining), TIMEOUT)
             stream = adapter.streams[0]  # type: ignore[attr-defined]
             assert await asyncio.to_thread(stream.pull, 100) == bytes(200)
         finally:
@@ -252,7 +253,7 @@ def test_closing_releases_whoever_waits(monkeypatch: pytest.MonkeyPatch) -> None
         writing = asyncio.create_task(adapter.write(bytes(3 * CHUNK)))
         await settle()
         await adapter.close()
-        await asyncio.wait_for(writing, TIMEOUT)
+        await within(writing, TIMEOUT)
         assert adapter.streams[0].closed  # type: ignore[attr-defined]
 
     asyncio.run(main())
