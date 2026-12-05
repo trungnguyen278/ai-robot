@@ -27,6 +27,10 @@ jobs:
     name: Python ${{ matrix.python-version }}
     # The robot's own OS (docs/decisions/0017-ros-2.md), not whatever ubuntu-latest becomes.
     runs-on: ubuntu-26.04
+    # A hung test fails here, not at GitHub's 6-hour default. Of the 111 passing jobs of the 40
+    # latest runs (2026-11-14 to 2026-12-05), the slowest took 10.3 min, 6.8 of them in apt-get;
+    # the two test steps took up to 6.3. 30 min is three times the slowest job.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

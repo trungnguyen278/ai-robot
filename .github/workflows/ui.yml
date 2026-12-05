@@ -24,6 +24,10 @@ jobs:
   test:
     name: Tests in headless Chrome
     runs-on: ubuntu-latest
+    # A hung page or browser fails here, not at GitHub's 6-hour default. Of the 33 passing jobs
+    # of the 40 latest runs (2026-10-15 to 2026-12-05), the slowest took 42 s; 10 min is a wide
+    # margin over that, and over the 100 s of virtual time the three pages may take.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - name: Serve the repository
