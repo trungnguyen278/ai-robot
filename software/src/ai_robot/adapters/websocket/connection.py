@@ -23,12 +23,20 @@ from ai_robot.core.data import Schema, encode, read_json, write_json
 log = logging.getLogger(__name__)
 
 # Fixed by the protocol (platform/protocols/cloud/README.md, Messages and schema.json).
-PROTOCOL = "3.9"  # the version of the link that the robot speaks
+PROTOCOL = "3.10"  # the version of the link that the robot speaks
 LEAVE_SINCE = (3, 2)  # the first version whose cloud takes a leave (leave)
 UPDATE_SINCE = (3, 8)  # the first whose device.changed carries update (device.changed)
 # The first whose cloud relays the owner's update requests and notices of releases, and
 # whose update carries channels and waiting_for (Update requests, Update notices).
 REQUESTS_SINCE = (3, 9)
+# The first whose cloud ends the conversation that a hello leaves out: the robot sends no
+# conversation.end while it knows that its connection is down (Resuming a session, While
+# the connection is down).
+ENDS_UNNAMED_SINCE = (3, 10)
+# Seconds that a connection given up waits for anything, the cloud's Close and what the
+# robot still had to send included: none (Staying connected, Giving a connection up, since
+# 3.10; RFC 6455, 7.1.1).
+GIVING_UP = 0.0
 UNNUMBERED = frozenset({"hello", "ping", "pong", "reconnect", "bye"})
 LARGEST_SEQ = 2**53 - 1  # $defs/seq: what JSON numbers hold exactly
 MAX_BYE = 256  # characters in a bye's message ($defs/short_text)
@@ -91,7 +99,8 @@ class Connection:
     Before it carries a session, the robot says its hello on it (``say``) and reads the
     cloud's (``first``). Then it carries the session (``carry``): it writes what the
     session sends, in order (``write``), reads what the cloud sends, and pings. It
-    closes after the robot's ``bye`` (``finish``, or ``end``).
+    closes after the robot's ``bye`` (``finish``, or ``end``), and otherwise at once
+    (``give_up``).
     """
 
     def __init__(self, ws: aiohttp.ClientWebSocketResponse, schema: Schema, close_timeout: float):
@@ -172,6 +181,16 @@ class Connection:
             await self.finish(ending.reason, ending.message)
         return ending
 
+    async def give_up(self) -> None:
+        """Close the connection at once: its Close frame goes if it can go without waiting,
+        and the robot waits for nothing, the cloud's Close least of all, which a connection
+        that carries nothing never sends (Staying connected, Giving a connection up). aiohttp's
+        ``close()`` waits for both unless a timeout bounds it, as its documentation says to,
+        and it then closes the connection itself. Nothing may read the connection then."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(GIVING_UP):
+                await self.ws.close()
+
     async def carry(self, session: Session, interval: float) -> Ending:
         """Carry ``session`` until the connection ends, pinging every ``interval``
         seconds."""
@@ -193,7 +212,7 @@ class Connection:
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-            await self.ws.close()
+            await self.give_up()
 
     # ---- the three tasks of a connection ----
 

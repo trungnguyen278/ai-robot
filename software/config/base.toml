@@ -221,7 +221,7 @@ adapter = "sim"
 # ai-cloud, server, is set where the cloud is chosen: local.toml or a profile. Set-up
 # replaces it with the cloud the robot was registered with.
 [ports.cloud.websocket]
-connect_timeout = 10.0  # seconds for each step of connecting: the token, the handshake, the close
+connect_timeout = 10.0  # seconds for each step: the token, the handshake, the close after a bye
 hello_timeout = 5.0  # seconds the cloud has to answer the robot's hello
 reconnect_first = 1.0  # seconds: the longest wait before the first new attempt
 reconnect_max = 60.0  # seconds: the longest wait between attempts
