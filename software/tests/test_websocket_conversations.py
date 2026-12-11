@@ -12,10 +12,18 @@ from typing import Any
 import pytest
 import waiting
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud
-from test_websocket_cloud import DEVICE, LAMP, SESSION, reconnection, robot_and_cloud
+from test_websocket_cloud import (
+    DEVICE,
+    LAMP,
+    OTHER_SESSION,
+    SESSION,
+    reconnection,
+    robot_and_cloud,
+)
 from waiting import within
 
 from ai_robot.adapters.websocket.cloud import TERMS, WebSocketCloud
+from ai_robot.adapters.websocket.conversations import ENDED_KEPT
 from ai_robot.ports import (
     AudioFormat,
     CloudPart,
@@ -111,6 +119,24 @@ async def asked(link: WebSocketCloud, side: CloudSide) -> dict[str, Any]:
     """The robot asks for a conversation; returns the request the cloud received."""
     await link.converse(ConversationRequest(MINE, Trigger.WAKE_WORD, {"battery": 50.0}))
     return await side.next("conversation.request")
+
+
+async def started(link: WebSocketCloud, side: CloudSide, rooms: list[FakeRoom]) -> FakeRoom:
+    """The robot's conversation, which the cloud starts: number 1 each way."""
+    request = await asked(link, side)
+    start = {"conversation": MINE, "listen": True, "media": MEDIA}
+    await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
+    assert await told(link) == ConversationStart(MINE, listen=True)
+    await waiting.until(lambda: rooms, TIMEOUT)
+    return rooms[0]
+
+
+async def offline(cloud: FakeCloud, side: CloudSide) -> None:
+    """Lose ``side``'s connection, and keep the robot from connecting again until the
+    test sets ``cloud.refuse`` back to None."""
+    cloud.refuse = 503
+    await side.close()
+    await waiting.until(lambda: cloud.refusals > 0, TIMEOUT)
 
 
 def run(main: Callable[[], Any]) -> None:
@@ -367,7 +393,197 @@ def test_a_conversation_outlives_the_control_channel() -> None:
             assert hello["conversation"] == MINE  # the next hello names it
             assert not rooms[0].left
             await side.hello(SESSION, resumed=True, received=1, sent=1, conversations=True)
+            await waiting.until(lambda: link.connection is not None, TIMEOUT)  # exchange over
             await link.converse(ConversationEnd(MINE, "idle"))
             assert (await side.next("conversation.end"))["reason"] == "idle"
+
+    run(main)
+
+
+@pytest.mark.parametrize("protocol", ["3.9", "3.10"])
+@pytest.mark.parametrize("loss", ["carrying", "greeting"])
+def test_a_conversation_that_ends_while_the_connection_is_down_ends_on_the_robot(
+    loss: str, protocol: str
+) -> None:
+    """In a session of 3.10 or later, the robot sends no conversation.end while it knows
+    that its connection is down, lost as it carried the session or before the cloud
+    answered its hello: its next hello names no conversation, which ends the cloud's. A
+    cloud of 3.9 would hold it, so it gets the end then (Resuming a session, While the
+    connection is down)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud, protocol=protocol)
+            room = await started(link, side, rooms)
+            if loss == "greeting":  # the hello that names the conversation gets no answer
+                side, hello = await reconnection(cloud, side)
+                assert hello["conversation"] == MINE
+            await offline(cloud, side)
+            await link.converse(ConversationEnd(MINE, "idle"))
+            await waiting.until(lambda: room.left, TIMEOUT)  # at once (PRIV-1)
+            cloud.refuse = None
+            side = await cloud.connection()
+            hello = await side.next("hello")
+            assert hello["resume"]["session"] == SESSION and "conversation" not in hello
+            await side.hello(
+                SESSION, resumed=True, received=1, sent=1, conversations=True, protocol=protocol
+            )
+            if protocol == "3.9":
+                end = await side.next("conversation.end")
+                assert (end["seq"], end["conversation"], end["reason"]) == (2, MINE, "idle")
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # and nothing before it
+
+    run(main)
+
+
+@pytest.mark.parametrize("resumed", [True, False])
+def test_a_conversation_that_ends_within_the_hello_exchange_gets_its_end_after_it(
+    resumed: bool,
+) -> None:
+    """The hello named the conversation, so the cloud still holds it: its end goes once
+    the exchange is complete, in whichever session the cloud answers with (Resuming a
+    session, While the connection is down)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            side, hello = await reconnection(cloud, side)
+            assert hello["conversation"] == MINE
+            await link.converse(ConversationEnd(MINE, "idle"))
+            await waiting.until(lambda: room.left, TIMEOUT)
+            if resumed:
+                await side.hello(SESSION, resumed=True, received=1, sent=1, conversations=True)
+            else:
+                await side.hello(OTHER_SESSION, conversations=True)
+            end = await side.next("conversation.end")
+            assert (end["conversation"], end["reason"]) == (MINE, "idle")
+            assert end["seq"] == (2 if resumed else 1)
+
+    run(main)
+
+
+@pytest.mark.parametrize("protocol", ["3.9", "3.10"])
+def test_an_end_held_for_a_hello_exchange_that_fails_waits_as_while_down(protocol: str) -> None:
+    """The robot knows its connection down again: in a session of 3.10 or later, the
+    next hello, which names no conversation, ends it; a cloud of 3.9 gets the end once
+    the session resumes (Resuming a session, While the connection is down)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud, protocol=protocol)
+            room = await started(link, side, rooms)
+            side, hello = await reconnection(cloud, side)
+            assert hello["conversation"] == MINE
+            await link.converse(ConversationEnd(MINE, "idle"))
+            await waiting.until(lambda: room.left, TIMEOUT)
+            side, hello = await reconnection(cloud, side)  # no hello from the cloud
+            assert "conversation" not in hello
+            await side.hello(
+                SESSION, resumed=True, received=1, sent=1, conversations=True, protocol=protocol
+            )
+            if protocol == "3.9":
+                end = await side.next("conversation.end")
+                assert (end["seq"], end["conversation"], end["reason"]) == (2, MINE, "idle")
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"
+
+    run(main)
+
+
+def test_a_resuming_hello_names_no_conversation_the_cloud_has_not_started() -> None:
+    """A request that the cloud has not answered is no conversation that the robot holds
+    yet: the resuming hello names only one it holds (hello, The conversation)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await talking(link, cloud)
+            await asked(link, side)
+            side, hello = await reconnection(cloud, side)
+            assert hello["resume"]["session"] == SESSION and "conversation" not in hello
+
+    run(main)
+
+
+def test_a_late_start_for_a_request_given_up_while_down_gets_no_answer() -> None:
+    """The robot gave the request up while its connection was down, and said nothing:
+    the cloud's late conversation.start gets conversation.end no_answer then, so that
+    the cloud does not hold the conversation (Opening one, since 3.10)."""
+
+    async def main() -> None:
+        async with robot_and_cloud(start_timeout=0.5) as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            request = await asked(link, side)
+            await offline(cloud, side)
+            assert await told(link) == ConversationEnd(MINE, "no_answer")  # the robot's cue
+            cloud.refuse = None
+            side = await cloud.connection()
+            hello = await side.next("hello")
+            assert "conversation" not in hello
+            await side.hello(SESSION, resumed=True, received=1, conversations=True)
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # no end yet
+            start = {"conversation": MINE, "listen": True, "media": MEDIA}
+            await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
+            end = await side.next("conversation.end")
+            assert (end["conversation"], end["reason"]) == (MINE, "no_answer")
+            await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # once only
+            assert rooms == []
+
+    run(main)
+
+
+def test_the_clouds_end_sent_again_ends_the_conversation() -> None:
+    """The cloud ended the conversation while the connection was down, and sends its end
+    again on the resumed session, with no lost: the robot ends the conversation there
+    (hello, The conversation)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            side, hello = await reconnection(cloud, side)
+            assert hello["conversation"] == MINE
+            await side.hello(SESSION, resumed=True, received=1, sent=1, conversations=True)
+            await side.send({"type": "conversation.end", "conversation": MINE, "reason": "done"})
+            assert await told(link) == ConversationEnd(MINE, "done")
+            await waiting.until(lambda: room.left, TIMEOUT)
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # no end, nor error, of the robot
+
+    run(main)
+
+
+def test_the_robot_remembers_the_last_conversations_over_only() -> None:
+    """A late conversation.start of one of the last ``ENDED_KEPT`` conversations over
+    crosses its end; an older one is forgotten, so that what the robot holds is bounded,
+    and is taken as a conversation that the cloud opens."""
+
+    async def main() -> None:
+        ended = [f"01a18086-9160-765a-a90f-{number:012x}" for number in range(ENDED_KEPT + 1)]
+        async with robot_and_cloud() as (link, cloud):
+            rooms_of(link)
+            side, _ = await talking(link, cloud)
+            requests = []
+            for conversation in ended:
+                await link.converse(ConversationRequest(conversation, Trigger.WAKE_WORD))
+                requests.append(await side.next("conversation.request"))
+                await link.converse(ConversationEnd(conversation, "user"))
+                await side.next("conversation.end")
+            for conversation, request in reversed(list(zip(ended, requests, strict=True))):
+                start = {"conversation": conversation, "listen": False, "media": MEDIA}
+                await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
+                if conversation == ended[0]:
+                    assert await told(link) == ConversationStart(conversation, listen=False)
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"
 
     run(main)

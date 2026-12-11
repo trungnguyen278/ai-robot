@@ -8,11 +8,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ai_robot.adapters.websocket.connection import ENDS_UNNAMED_SINCE
 from ai_robot.ports.cloud import (
     CloudPart,
     ConversationEnd,
@@ -27,6 +27,7 @@ from ai_robot.ports.cloud import (
 
 if TYPE_CHECKING:
     from ai_robot.adapters.websocket.cloud import WebSocketCloud
+    from ai_robot.adapters.websocket.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -72,12 +73,46 @@ class Conversations:
     def __init__(self, link: WebSocketCloud) -> None:
         self.link = link
         self.current: Conversation | None = None
-        self._ended: deque[str] = deque(maxlen=ENDED_KEPT)
+        # The conversations over, oldest first, and whether the cloud was told of each end.
+        self._ended: dict[str, bool] = {}
+        # Whether the robot knows that its connection is down, and has not said its next
+        # hello: no conversation.end goes then (Resuming a session, While the connection
+        # is down).
+        self._down = False
+        self._naming: str | None = None  # the conversation that the hello said names
+        self._held: str | None = None  # the reason of its end, if it ended since
 
     def named(self) -> str | None:
-        """The conversation in progress, which a new session's hello names."""
+        """The conversation in progress, which a hello names."""
         current = self.current
         return current.id if current is not None and current.started else None
+
+    # ---- the link's connections ----
+
+    def lost(self) -> None:
+        """The robot knows that its connection is down."""
+        self._down = True
+
+    def saying(self, conversation: str | None) -> None:
+        """The robot says a hello that names ``conversation``, if any."""
+        self._down = False
+        self._naming, self._held = conversation, None
+
+    def said(self, session: Session | None) -> None:
+        """The hello exchange is over: complete, on ``session``; or failed, and the robot
+        knows that its connection is down. The conversation that the hello named, if it
+        ended meanwhile, gets its end on ``session``; after a failure, on the session to
+        resume, if it is of 3.9, whose cloud would hold the conversation, while in one of
+        3.10 or later the next hello, which names none, ends it."""
+        conversation, reason = self._naming, self._held
+        self._naming = self._held = None
+        if session is None:
+            self._down = True
+            kept = self.link.session
+            if kept is not None and kept.protocol < ENDS_UNNAMED_SINCE:
+                session = kept
+        if session is not None and conversation is not None and reason is not None:
+            _send_end(session, conversation, reason)
 
     async def close(self) -> None:
         """The link stops: leave the room, if there is one."""
@@ -170,7 +205,14 @@ class Conversations:
             await self._join(current, message["media"])
             return
         if conversation_id in self._ended:
-            return  # it crossed the end of one the robot ended
+            session = self.link.session
+            if not self._ended[conversation_id] and session is not None:
+                # The robot gave the request up while it knew its connection was down, and
+                # did not say so: it says so now, so that the cloud does not hold the
+                # conversation (Opening one, since 3.10).
+                self._ended[conversation_id] = True
+                _send_end(session, conversation_id, "no_answer")
+            return  # otherwise it crossed the end of one the robot ended
         refusal = self._refusal(listen)
         if refusal is not None:
             code, text = refusal
@@ -279,16 +321,34 @@ class Conversations:
         if self.current is not conversation:
             return
         self.current = None
-        self._ended.append(conversation.id)
         if conversation.timer is not None:
             conversation.timer.cancel()
-        session = self.link.session
-        if tell_cloud and session is not None:
-            message = {"type": "conversation.end", "conversation": conversation.id}
-            session.send({**message, "reason": reason})
+        told = True
+        if tell_cloud:
+            told = self._tell_cloud(conversation.id, reason)
+        self._ended[conversation.id] = told
+        if len(self._ended) > ENDED_KEPT:
+            del self._ended[next(iter(self._ended))]
         if tell_robot:
             self._tell(ConversationEnd(conversation.id, reason))
         await self._leave(conversation)
+
+    def _tell_cloud(self, conversation: str, reason: str) -> bool:
+        """Tell the cloud that ``conversation`` ended for ``reason``, now or once the hello
+        exchange that names it is complete; unless the robot knows that its connection is
+        down, in a session of 3.10 or later, and its next hello, which names none, ends it
+        (Resuming a session, While the connection is down). Returns whether the cloud
+        learns of the end."""
+        if conversation == self._naming:
+            self._held = reason
+            return True
+        session = self.link.session
+        if session is None:
+            return True  # no session holds it
+        if self._down and session.protocol >= ENDS_UNNAMED_SINCE:
+            return False
+        _send_end(session, conversation, reason)
+        return True
 
     async def _leave(self, conversation: Conversation) -> None:
         if conversation.timer is not None:
@@ -321,6 +381,10 @@ class Conversations:
         audio = self.link.audio
         assert audio is not None
         return audio.speech.frame_bytes
+
+
+def _send_end(session: Session, conversation: str, reason: str) -> None:
+    session.send({"type": "conversation.end", "conversation": conversation, "reason": reason})
 
 
 def _report_failure(task: asyncio.Future[Any]) -> None:

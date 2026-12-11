@@ -165,7 +165,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.9"
+            assert said["protocol"] == "3.10"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -481,7 +481,7 @@ def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.9"
+            assert hello["protocol"] == "3.10"
             assert hello["update"] == said
             await side.hello()
             await side.mcp("server/discover")
@@ -515,25 +515,27 @@ def test_the_longest_version_the_port_takes_goes_whole() -> None:
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9"])
+@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9", "3.10"])
 def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: str) -> None:
     """A cloud of 3.7 gets no device.changed that carries ``update``, and one of 3.8 none
-    of the fields of 3.9 in it: nor a device.changed for a change only in them."""
+    of the fields of 3.9 in it: nor a device.changed for a change only in them. Minor
+    versions compare as numbers, so 3.10 comes after 3.9 (Versions)."""
 
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud, protocol=protocol)
+            since_39 = protocol in ("3.9", "3.10")
             await link.describe(dataclasses.replace(DEVICE, update=WAITING))
             if protocol != "3.7":
                 changed = await side.next("device.changed")
-                said = WAITING_39 if protocol == "3.9" else WAITING_38
+                said = WAITING_39 if since_39 else WAITING_38
                 assert changed == {"type": "device.changed", "seq": 1, "update": said}
             idle = dataclasses.replace(CHARGER, waiting_for=WaitingFor.IDLE)
             update = dataclasses.replace(WAITING, install=idle)
             await link.describe(dataclasses.replace(DEVICE, update=update, time_zone="UTC"))
             changed = await side.next("device.changed")
             assert changed["time_zone"] == "UTC"
-            assert ("update" in changed) == (protocol == "3.9")
+            assert ("update" in changed) == since_39
             await link.describe(dataclasses.replace(DEVICE, update=FAILED, time_zone="UTC"))
             if protocol != "3.7":
                 changed = await side.next("device.changed")
@@ -773,6 +775,55 @@ def test_the_cloud_may_ask_the_robot_to_connect_again() -> None:
             await side.send({"type": "reconnect"})
             side = await cloud.connection()
             assert (await side.next("hello"))["resume"]["session"] == SESSION
+
+    run(main)
+
+
+@pytest.mark.parametrize("ending", ["reconnect", "bye"])
+def test_a_connection_given_up_waits_for_nothing_on_it(ending: str) -> None:
+    """The robot gives a connection up without WebSocket's closing handshake, which a
+    connection that carries nothing never completes, and connects again at once, not
+    after its ``connect_timeout``: after a ``reconnect``, or a ``bye`` in answer to its
+    hello (Staying connected, Giving a connection up, since 3.10)."""
+
+    async def main() -> None:
+        async with robot_and_cloud(connect_timeout=6 * TIMEOUT) as (link, cloud):
+            if ending == "reconnect":
+                side, _ = await connect(link, cloud)
+            else:
+                await link.describe(DEVICE)
+                await link.offer([LAMP], [])
+                side = await cloud.connection()
+                await side.next("hello")
+            side.stall()  # the robot's Close reaches nothing
+            if ending == "reconnect":
+                await side.send({"type": "reconnect"})
+            else:
+                await side.send({"type": "bye", "reason": "replaced"})
+            side = await cloud.connection()
+            hello = await side.next("hello")
+            assert ("resume" in hello) == (ending == "reconnect")
+
+    run(main)
+
+
+def test_the_robot_sees_a_silent_connection_within_two_ping_intervals() -> None:
+    """A ping whose pong has not come when the next is due makes the robot give its
+    connection up, within two intervals of the last message that reached the cloud,
+    which waits three: so the robot connects again first (Staying connected, since 3.10)."""
+
+    async def main() -> None:
+        interval = 1.0
+        clock = asyncio.get_running_loop()
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud, ping_interval=interval)
+            await until(lambda: side.pings)
+            side.stall()  # after its pong: the robot's next ping reaches nothing
+            silent = clock.time()
+            side = await cloud.connection(3 * interval)
+            await side.next("hello")
+            # Two intervals, and half of one to connect again.
+            assert clock.time() - silent < 2.5 * interval
 
     run(main)
 

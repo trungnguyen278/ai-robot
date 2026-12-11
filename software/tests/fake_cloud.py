@@ -46,11 +46,16 @@ class CloudSide:
     is off) and kept in ``pings``; ``next`` gives the other messages, in order.
     ``received`` is the number of the last one the cloud received, and ``sent`` that
     of the last it sent. ``close_code`` is how the connection closed, once it did.
+    ``stall`` makes it a cloud that the network no longer reaches.
     """
 
-    def __init__(self, ws: web.WebSocketResponse, problems: list[str]) -> None:
+    def __init__(
+        self, ws: web.WebSocketResponse, problems: list[str], request: web.BaseRequest
+    ) -> None:
         self.ws = ws
         self.problems = problems
+        self.stalled = False
+        self._request = request
         self.received = 0
         self.sent = 0
         self.answer_pings = True
@@ -132,7 +137,7 @@ class CloudSide:
         self.sent = sent
         hello: dict[str, Any] = {
             "type": "hello",
-            "protocol": "3.9",
+            "protocol": "3.10",
             "session": session,
             "resumed": resumed,
             "time": "2026-10-28T03:20:00.310Z",
@@ -161,6 +166,18 @@ class CloudSide:
     async def close(self) -> None:
         await self.ws.close()
         await within(self.closed.wait(), TIMEOUT)
+
+    def stall(self) -> None:
+        """Read nothing more, as a cloud that the network no longer reaches: the robot's
+        pings go unanswered, and so does its Close."""
+        self.stalled = True
+        self._request.protocol.pause_reading()
+
+    def unstall(self) -> None:
+        """Read again, what came meanwhile first."""
+        if self.stalled:
+            self.stalled = False
+            self._request.protocol.resume_reading()
 
 
 class FakeCloud:
@@ -197,6 +214,7 @@ class FakeCloud:
         self.problems: list[str] = []
         self.connections: asyncio.Queue[CloudSide] = asyncio.Queue()
         self.url = ""
+        self._sides: list[CloudSide] = []
         self._numbers = itertools.count(1)
         self._runner: web.AppRunner | None = None
 
@@ -216,6 +234,8 @@ class FakeCloud:
         self.url = f"http://127.0.0.1:{self._runner.addresses[0][1]}"
 
     async def stop(self) -> None:
+        for side in self._sides:
+            side.unstall()  # so that its connection ends, not the runner's wait for it
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None
@@ -295,7 +315,8 @@ class FakeCloud:
         # aiohttp refuses a message of max_msg_size bytes and more.
         ws = web.WebSocketResponse(max_msg_size=MAX_MESSAGE + 1)
         await ws.prepare(request)
-        side = CloudSide(ws, self.problems)
+        side = CloudSide(ws, self.problems, request)
+        self._sides.append(side)
         self.connections.put_nowait(side)
         with contextlib.suppress(ConnectionError):
             await side.run()

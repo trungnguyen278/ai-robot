@@ -477,18 +477,48 @@ class WebSocketCloud(Cloud):
                 )
         except aiohttp.WSServerHandshakeError as error:
             raise Refused(error.status, retry_after(error.headers)) from None
+        connection = Connection(ws, self.schema, self.connect_timeout)
         try:
-            return await self._hold(Connection(ws, self.schema, self.connect_timeout))
+            return await self._hold(connection)
         finally:
-            await ws.close()
+            await connection.give_up()  # closed already, unless something failed
 
     async def _hold(self, connection: Connection) -> Ending:
         """Say hello on ``connection``, then carry the session on it until it ends."""
-        assert self.device is not None and self.schema is not None
+        assert self.device is not None
+        hello = self._hello(self.device, self.session)
+        # The conversation that the hello names ends, until the exchange is complete, on
+        # the session that the exchange brings (Resuming a session, While the connection
+        # is down).
+        self.conversations.saying(hello.get("conversation"))
+        greeted: tuple[Session, float] | Ending = Ending(greeted=False)
+        try:
+            greeted = await self._greet(connection, hello)
+        finally:
+            self.conversations.said(greeted[0] if isinstance(greeted, tuple) else None)
+        if isinstance(greeted, Ending):
+            return greeted
+        session, interval = greeted
+        self._report()
+        self._ask_to_leave()
+        try:
+            return await connection.carry(session, interval)
+        finally:
+            session.connection = self.connection = None
+            self.conversations.lost()
+            if session.leave is not None and self._leaving is not None:
+                self._hurry.set()  # the leave's answer may be lost with the connection
+            self._report()
+
+    async def _greet(
+        self, connection: Connection, hello: dict[str, Any]
+    ) -> tuple[Session, float] | Ending:
+        """The hello exchange on ``connection``: the session that it carries then, and
+        the seconds between its pings; or how the connection ends."""
+        assert self.schema is not None
         resuming = self.session
         declared = {kind.name for kind in self.event_kinds}
         offered = self.audio is not None
-        hello = self._hello(self.device, resuming)
         await connection.say(hello)
         try:
             async with asyncio.timeout(self.hello_timeout):
@@ -530,15 +560,7 @@ class WebSocketCloud(Cloud):
         if self.update_required:
             log.info("the cloud accepts the robot's software again")
             self.update_required = False
-        self._report()
-        self._ask_to_leave()
-        try:
-            return await connection.carry(session, answer["ping_interval"])
-        finally:
-            session.connection = self.connection = None
-            if session.leave is not None and self._leaving is not None:
-                self._hurry.set()  # the leave's answer may be lost with the connection
-            self._report()
+        return session, answer["ping_interval"]
 
     def _correct(self, session: Session) -> None:
         """Tell the cloud each field of the robot that differs from what it holds."""
