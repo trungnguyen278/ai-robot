@@ -21,7 +21,7 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0011](0011-audio-voice-processor.md) | Audio: a USB voice processor (XMOS XVF3800) that the robot also speaks through | Accepted | 2026-10-22 |
 | [0012](0012-end-of-speech.md) | The end of the user's speech: the cloud decides, the robot falls back | Accepted; amended by [ai-platform ADR-0006](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0006-two-channels.md) and [0018](0018-conversations.md) | 2026-10-23 |
 | [0013](0013-listening-on-the-robot.md) | Listening on the robot: microWakeWord, Silero VAD, and PipeWire | Accepted; amended by [0018](0018-conversations.md) | 2026-10-23 |
-| [0014](0014-updates.md) | Updates: whole signed images in two slots, with RAUC | Accepted; amended by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) | 2026-10-24 |
+| [0014](0014-updates.md) | Updates: whole signed images in two slots, with RAUC | Accepted; amended by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [0025](0025-power-loss.md); revised 2026-10-27, 2026-10-28, 2026-12-04 and 2026-12-14 | 2026-10-24 |
 | [0015](0015-set-up.md) | Set-up: the app over Bluetooth LE, secured by a code on the robot's screen | Accepted; amended by ai-platform [ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [ADR-0005](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0005-homes.md) | 2026-10-24 |
 | [0016](0016-settings.md) | Settings: declared by the modules, shown as a panel on the touch screen | Accepted | 2026-10-25 |
 | [0017](0017-ros-2.md) | ROS 2 on the robot: every module a node, the body through ros2_control, on Ubuntu | Accepted | 2026-10-27 |
@@ -30,5 +30,6 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0020](0020-patched-bluez.md) | BlueZ: Ubuntu's package with upstream's fix, until Ubuntu ships it | Accepted | 2026-11-13 |
 | [0021](0021-sleep-and-wake.md) | Sleep and wake: the robot decides, the kiosk turns the screen off and on | Accepted | 2026-11-14 |
 | [0022](0022-a-removed-robot-keeps-its-data.md) | A robot removed in the app keeps its data: only its own reset erases it (PROV-4) | Accepted | 2026-11-12 |
-| [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted | 2026-11-19 |
+| [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md) | 2026-11-19 |
 | [0024](0024-provisioning-for-development.md) | Setting the robot up on a developer's own cloud, without Bluetooth: `ai-robot provision` | Accepted | 2026-12-03 |
+| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted | 2026-12-14 |
