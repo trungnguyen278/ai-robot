@@ -4,15 +4,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
 import pytest
-from fake_cloud import TIMEOUT, FakeCloud
+from fake_cloud import TIMEOUT, CloudSide, FakeCloud
 from waiting import until
 
-# Seconds in which a side that still read would have read a frame already in its buffer.
+# Seconds in which a side that still read would have read a frame that reached it.
 READ_WITHIN = 0.5
 
 
@@ -27,47 +29,72 @@ PING = client_frame(0x1, json.dumps({"type": "ping", "received": 0}).encode())
 CLOSE = client_frame(0x8, (1000).to_bytes(2, "big"))
 
 
+@contextlib.asynccontextmanager
+async def connected() -> AsyncIterator[tuple[CloudSide, asyncio.Transport]]:
+    """The fake cloud's side of a connection, and the client's transport, which writes the
+    test's frames as they are."""
+    cloud = FakeCloud({})
+    await cloud.start()
+    cloud.tokens.add("token")
+    try:
+        async with (
+            aiohttp.ClientSession() as http,
+            http.ws_connect(
+                cloud.url + "/device/v3/link", headers={"Authorization": "Bearer token"}
+            ) as ws,
+        ):
+            yield await cloud.connection(), ws._writer.transport
+    finally:
+        await cloud.stop()
+    assert cloud.problems == []
+
+
 @pytest.mark.parametrize("held", ["ping", "close"])
 def test_a_stalled_side_takes_nothing_that_reached_it_before(held: str) -> None:
     """Two frames come in one read, and the side stalls once it has taken the first: the
     second stays held, as does a Close sent after, until the side reads again."""
 
     async def main() -> None:
-        cloud = FakeCloud({})
-        await cloud.start()
-        cloud.tokens.add("token")
-        try:
-            async with (
-                aiohttp.ClientSession() as http,
-                http.ws_connect(
-                    cloud.url + "/device/v3/link", headers={"Authorization": "Bearer token"}
-                ) as ws,
-            ):
-                side = await cloud.connection()
-                take = side._take
+        async with connected() as (side, transport):
+            take = side._take
 
-                async def take_then_stall(message: dict[str, Any]) -> None:
-                    await take(message)
-                    side._take = take  # type: ignore[method-assign]
-                    side.stall()
+            async def take_then_stall(message: dict[str, Any]) -> None:
+                await take(message)
+                side._take = take  # type: ignore[method-assign]
+                side.stall()
 
-                side._take = take_then_stall  # type: ignore[method-assign]
-                # One write, which reaches the side in one read, both frames together.
-                transport = ws._writer.transport
-                transport.write(PING + (PING if held == "ping" else CLOSE))
-                await until(lambda: side.stalled, TIMEOUT)
-                if held == "ping":
-                    transport.write(CLOSE)
-                await asyncio.sleep(READ_WITHIN)
-                assert len(side.pings) == 1
-                assert not side.ws.closed  # a Close it took would have been answered
+            side._take = take_then_stall  # type: ignore[method-assign]
+            # One write, which reaches the side in one read, both frames together.
+            transport.write(PING + (PING if held == "ping" else CLOSE))
+            await until(lambda: side.stalled, TIMEOUT)
+            if held == "ping":
+                transport.write(CLOSE)
+            await asyncio.sleep(READ_WITHIN)
+            assert len(side.pings) == 1
+            assert not side.ws.closed  # a Close it took would have been answered
 
-                side.unstall()
-                await until(side.closed.is_set, TIMEOUT)
-                assert len(side.pings) == (2 if held == "ping" else 1)
-                assert side.close_code == 1000
-        finally:
-            await cloud.stop()
-        assert cloud.problems == []
+            side.unstall()
+            await until(side.closed.is_set, TIMEOUT)
+            assert len(side.pings) == (2 if held == "ping" else 1)
+            assert side.close_code == 1000
+
+    asyncio.run(main())
+
+
+def test_a_side_stalled_while_it_waits_reads_nothing_more() -> None:
+    """The side stalls while it waits for a frame, with none held, as when a test stalls it
+    between the robot's pings: a ping sent then reaches it only once it reads again."""
+
+    async def main() -> None:
+        async with connected() as (side, transport):
+            side.stall()
+            transport.write(PING)
+            await asyncio.sleep(READ_WITHIN)
+            assert side.pings == []
+
+            side.unstall()
+            await until(lambda: side.pings, TIMEOUT)
+            transport.write(CLOSE)
+            await until(side.closed.is_set, TIMEOUT)
 
     asyncio.run(main())
