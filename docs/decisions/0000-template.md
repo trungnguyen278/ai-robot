@@ -2,6 +2,9 @@
 
 - **Status:** Proposed | Accepted | Superseded by NNNN
 - **Date:** YYYY-MM-DD
+<!-- When it applies: - **Supersedes:** NNNN (its decisions N to M) / - **Amends:** NNNN: what changes there.
+     Added later: - **Amended by:** NNNN: what changes / - **Revised:** YYYY-MM-DD, for <the version or the review>: what changes.
+     The adr checklist, step 6. -->
 
 ## Context
 

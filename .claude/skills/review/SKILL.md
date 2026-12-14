@@ -152,6 +152,7 @@ A failing check is a finding; fix it before reading further.
 - English everywhere; SPDX header on new source files; no personal or machine-specific values; the product name only in `software/config/base.toml`.
 - Each workflow job sets `timeout-minutes`, a wide margin over its slowest recent passing job (`gh api repos/<owner>/<repo>/actions/runs/<id>/jobs`), with a comment that says how it was chosen: without one, a hung test runs for GitHub's default of 6 hours. A change that makes a job slower measures it again.
 - Docs travel with the change: component READMEs, `protocol/`, ADRs (`Proposed` unless explicitly agreed), the dev log.
+- An accepted ADR's text is never rewritten (the `adr` checklist, step 6): a change to it is a new ADR that supersedes or amends it, with `Supersedes:` or `Amends:`, and the old one's `Superseded by` or `Amended by:`; or a dated `Revised:` note that says what changes, the text staying as it was. Its row in `docs/decisions/README.md` names each. A pull request that edits an accepted ADR's body in place, writes a new decision into it, or names an amendment in one ADR only (across repositories, the other side takes a pull request there), has missed it.
 - `<type>(<scope>): <summary>`, one commit per pull request, `<type>/<short-description>` branch.
 
 ## 4. Confirm, then fix
