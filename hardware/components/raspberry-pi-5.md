@@ -60,6 +60,24 @@
 - **Camera:** libcamera, Picamera2, rpicam-apps. On Ubuntu, libcamera and rpicam-apps come from Ubuntu's archive, but Picamera2 and the IMX500's firmware do not ([AI Camera notes](raspberry-pi-ai-camera.md)).
 - **Bluetooth:** Ubuntu 26.04 ships BlueZ 5.85 (`bluez` 5.85-4ubuntu0.4, checked 2026-11-13). It lacks upstream commit [`f7e2cd91`](https://git.kernel.org/pub/scm/bluetooth/bluez.git/commit/?id=f7e2cd91c2669cf50d07fe05caedf794e88f7476), first released in BlueZ 5.88. Without that commit, a disconnecting app takes another app's notification channel with it. The robot runs Ubuntu's package rebuilt with that commit, and holds it ([ADR-0020](../../docs/decisions/0020-patched-bluez.md), [how](../../tools/pi/README.md#a-patched-bluez)).
 
+## Boot and recovery
+
+What the robot's recovery from a power loss rests on ([ADR-0025](../../docs/decisions/0025-power-loss.md)). Sources read 2026-12-14, and 2026-12-15 for the RTC's wake alarm and `power_reset`.
+
+| Feature | Fact | Source |
+|---|---|---|
+| `boot_count` | An 8-bit value in a reset-safe register, incremented at each boot and cleared when the power is disconnected. Read at `/proc/device-tree/chosen/bootloader/count`; set with `vcmailbox 0x0003808d 4 4 N`. Pi 5 and later; EEPROM 2025-02-11 and later, marked experimental then | Raspberry Pi documentation, conditional filters; Pi 5 EEPROM release notes |
+| `boot_arg1` | A 32-bit value in a reset-safe register, passed across a reboot | Same |
+| tryboot | `autoboot.txt` with `tryboot_a_b=1` and a `[tryboot]` section boots another partition once; `autoboot.txt` takes only the `[all]`, `[none]` and `[tryboot]` filters | Raspberry Pi documentation, `autoboot.txt` |
+| `PARTITION_WALK` | If the requested partition will not boot and has no valid `autoboot.txt`, the bootloader tries each partition in turn. Default 1 | Raspberry Pi documentation, bootloader configuration |
+| `BOOT_WATCHDOG_TIMEOUT` | Resets the board if the OS has not started within that many seconds. It stops when the Arm CPU starts, so it does not watch the OS. Default 0 (off) | Same |
+| `REBOOT_ON_FATAL_ERROR` | After a fatal bootloader error, flashes the pattern three times, then resets. Default 1 | Same |
+| `WAIT_FOR_POWER_BUTTON` | With `POWER_OFF_ON_HALT=1`, waits for the power button after a power loss instead of booting. Default 0: keep it, so that the robot boots when its power returns | Same |
+| Power button | The board starts when it is plugged in. A press asks for a clean shutdown; holding it forces the power off. A press also starts a halted board that keeps its power. The J2 pads take a normally open push button of one's own | Raspberry Pi documentation, power button |
+| RTC wake alarm | `echo +600 > /sys/class/rtc/rtc0/wakealarm`, then `halt`: the board goes into "a very low-power state (approximately 3 mA)", and powers back on at the alarm's time. Needs `POWER_OFF_ON_HALT=1` and `WAKE_ON_GPIO=0` in the bootloader's configuration | Raspberry Pi documentation, Real Time Clock |
+| `power_reset` | `/proc/device-tree/chosen/power/power_reset`: a bit field of why the power controller (PMIC) was last reset: 0 over voltage, 1 under voltage, 2 over temperature, 3 the enable signal, 4 the watchdog. Pi 5 only | Raspberry Pi documentation, firmware parameters |
+| Hardware watchdog | `bcm2835_wdt`: the longest period is just under 16 s (a 20-bit count, at 65,536 ticks a second). The driver declares `max_hw_heartbeat_ms`, so the kernel feeds it for a longer `RuntimeWatchdogSec=`. Built in (`CONFIG_BCM2835_WDT=y`) in Ubuntu's `linux-raspi` | `drivers/watchdog/bcm2835_wdt.c`; Ubuntu's kernel annotations |
+
 ## Checked on the robot's Pi
 
 Measured on 2026-10-28, under Raspberry Pi OS:
@@ -109,3 +127,4 @@ Checked on 2026-11-02, under Ubuntu 26.04.1 (kernel 7.0.0-1020-raspi):
 - [Raspberry Pi configuration — UARTs](https://www.raspberrypi.com/documentation/computers/configuration.html) (the Pi 5's debug connector is UART10, `ttyAMA10`), retrieved 2026-11-02
 - [Raspberry Pi OS's brcmfmac options](https://github.com/RPi-Distro/firmware-nonfree/commit/348a96721f) (`debian/rpi-brcmfmac.conf`, 2026-07-10) and the [feature bits](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h) they disable, retrieved 2026-11-02
 - [snapd's `opengl` interface](https://github.com/canonical/snapd/blob/master/interfaces/builtin/opengl.go) (PCI paths for `platform/{soc,scb}` only), retrieved 2026-11-02
+- Raspberry Pi documentation at [743d086](https://github.com/raspberrypi/documentation/tree/743d086def0d86e651ec1db7666ba1e4fdcd0ce1): [`autoboot.txt`](https://www.raspberrypi.com/documentation/computers/config_txt.html#autoboot-txt), [the expression filter and `boot_count`](https://www.raspberrypi.com/documentation/computers/config_txt.html#the-expression-filter), [the bootloader's configuration](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-bootloader-configuration) and [the power button](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#power-button), and, retrieved 2026-12-15, [the RTC's wake alarm](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#real-time-clock-rtc) and [the firmware parameters](https://www.raspberrypi.com/documentation/computers/configuration.html#part4) (`power_reset`); the [Pi 5 EEPROM release notes](https://github.com/raspberrypi/rpi-eeprom/blob/master/firmware-2712/release-notes.md) (2025-02-11); [`bcm2835_wdt.c`](https://github.com/torvalds/linux/blob/master/drivers/watchdog/bcm2835_wdt.c); Ubuntu's `linux-raspi` 7.0.0-1022.22 [annotations](https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux-raspi/+git/resolute/plain/debian.raspi/config/annotations?h=Ubuntu-raspi-7.0.0-1022.22); retrieved 2026-12-14 unless dated otherwise

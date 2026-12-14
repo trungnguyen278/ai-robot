@@ -5,8 +5,11 @@
 - **Revised:**
   - 2026-10-27, for Ubuntu ([ADR-0017](0017-ros-2.md)): the image, its builder and the data partition's contents;
   - 2026-10-28: where updates come from, as Home Assistant OS does it (decision 7);
-  - 2026-12-04, for the cloud link 3.9 and the update channels 1.0 ([ai-platform ADR-0017](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0017-update-channels.md)): what the robot installs, its owner's requests from the app, and how the robot fits RAUC (decision 8).
-- **Amended by:** [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md): the channel file's format is defined in ai-platform, with a version of its own ([ai-platform ADR-0003](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0003-compatibility.md))
+  - 2026-12-04, for the cloud link 3.9 and the update channels 1.0 ([ai-platform ADR-0017](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0017-update-channels.md)): what the robot installs, its owner's requests from the app, and how the robot fits RAUC (decision 8);
+  - 2026-12-14, for the power-loss research ([ADR-0025](0025-power-loss.md)): RAUC's backend for the Raspberry Pi firmware is not only Bootlin's pattern and a Compute Module 5 project's: Home Assistant OS ships one for the Pi 5, [`rpi-tryboot.sh`](https://github.com/home-assistant/operating-system/blob/4c128d168a91d0b56ecf9617b700f69cc8ffc431/buildroot-external/board/raspberrypi/rpi5-64/rootfs-overlay/usr/lib/rauc/rpi-tryboot.sh) (read 2026-12-14), a model for ours (decision 3).
+- **Amended by:**
+  - [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md): the channel file's format is defined in ai-platform, with a version of its own ([ai-platform ADR-0003](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0003-compatibility.md));
+  - [ADR-0025](0025-power-loss.md): the image's layout (a read-only system in each slot, the writable state and how each partition is written); what "healthy" means and by when every boot must reach it (decision 2); a fallback to the other slot and a recreated data partition, both driven by the firmware's boot counter (decisions 2 and 4); an update's trial that a power cut ended is tried once more, and recorded as `rolled_back` if that trial ends too (decision 8)
 
 ## Context
 
