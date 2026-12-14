@@ -72,6 +72,9 @@ class CloudSide:
             while True:
                 await self._reading.wait()
                 frame = await self.ws.receive()
+                # A frame handed over in the step that stalled the side waits, as one that
+                # aiohttp holds does, until it reads again.
+                await self._reading.wait()
                 if frame.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
                     break
                 if frame.type is not WSMsgType.TEXT:
@@ -181,7 +184,9 @@ class CloudSide:
         while ``run`` waits in ``receive``; it is paused at the transport, which aiohttp's
         own flow control never resumes. And ``run`` takes no frame aiohttp already holds:
         taking one would resume reading (aiohttp 3.14.5, ``_websocket/reader_py.py``,
-        ``_read_from_buffer``), and ``receive`` would answer a held Close by itself.
+        ``_read_from_buffer``), and ``receive`` would answer a held Close by itself. A frame
+        handed to ``receive`` in the same step as the stall waits too, once ``receive`` has
+        returned it; a Close among those has been answered already, by ``receive`` itself.
         """
         self.stalled = True
         self._reading.clear()
