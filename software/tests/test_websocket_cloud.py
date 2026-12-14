@@ -165,7 +165,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.10"
+            assert said["protocol"] == "3.11"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -481,7 +481,7 @@ def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.10"
+            assert hello["protocol"] == "3.11"
             assert hello["update"] == said
             await side.hello()
             await side.mcp("server/discover")

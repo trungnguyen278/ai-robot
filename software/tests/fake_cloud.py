@@ -56,6 +56,8 @@ class CloudSide:
         self.problems = problems
         self.stalled = False
         self._request = request
+        self._reading = asyncio.Event()  # cleared while stalled
+        self._reading.set()
         self.received = 0
         self.sent = 0
         self.answer_pings = True
@@ -67,7 +69,11 @@ class CloudSide:
 
     async def run(self) -> None:
         try:
-            async for frame in self.ws:
+            while True:
+                await self._reading.wait()
+                frame = await self.ws.receive()
+                if frame.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                    break
                 if frame.type is not WSMsgType.TEXT:
                     self.problems.append(f"a {frame.type.name} frame")
                     continue
@@ -137,7 +143,7 @@ class CloudSide:
         self.sent = sent
         hello: dict[str, Any] = {
             "type": "hello",
-            "protocol": "3.10",
+            "protocol": "3.11",
             "session": session,
             "resumed": resumed,
             "time": "2026-10-28T03:20:00.310Z",
@@ -169,15 +175,28 @@ class CloudSide:
 
     def stall(self) -> None:
         """Read nothing more, as a cloud that the network no longer reaches: the robot's
-        pings go unanswered, and so does its Close."""
+        pings go unanswered, and so does its Close.
+
+        Two things hold it. The socket stops being read, so no new frame reaches aiohttp
+        while ``run`` waits in ``receive``; it is paused at the transport, which aiohttp's
+        own flow control never resumes. And ``run`` takes no frame aiohttp already holds:
+        taking one would resume reading (aiohttp 3.14.5, ``_websocket/reader_py.py``,
+        ``_read_from_buffer``), and ``receive`` would answer a held Close by itself.
+        """
         self.stalled = True
-        self._request.protocol.pause_reading()
+        self._reading.clear()
+        transport = self._request.transport
+        if transport is not None:
+            transport.pause_reading()
 
     def unstall(self) -> None:
         """Read again, what came meanwhile first."""
         if self.stalled:
             self.stalled = False
-            self._request.protocol.resume_reading()
+            transport = self._request.transport
+            if transport is not None:
+                transport.resume_reading()
+            self._reading.set()
 
 
 class FakeCloud:
