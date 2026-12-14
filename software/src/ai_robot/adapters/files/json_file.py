@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: MIT
-"""JSON files written whole or not at all, for the robot's state."""
+"""JSON files written whole or not at all, for the robot's state and keys: the one
+writer of its files (docs/decisions/0025-power-loss.md, decision 9).
+
+A file is written in a new file beside it, which only its owner may read from its first
+byte (``mkstemp``), put on the disk, then put in its place, so that a power cut leaves
+the old file or the new one, never half of one."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +26,27 @@ def read(path: Path) -> Any:
 
 
 def write(path: Path, value: Any) -> None:
-    """Write ``value`` as JSON to ``path``: in a new file beside the old one, then put in
-    its place, so that a power cut leaves one or the other, never half of one. It is on
+    """Write ``value`` as JSON to ``path``, over the file there if there is one. It is on
     the disk once this returns, with the folders made for it."""
-    changed = [path.parent]  # the folders whose entries change: the file's, and each one
-    while not changed[-1].exists():  # that holds a folder made here
-        changed.append(changed[-1].parent)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _put(path, value, os.replace)
+
+
+def create(path: Path, value: Any) -> None:
+    """Write ``value`` as JSON to ``path``, as ``write`` does, but never over a file:
+    ``FileExistsError`` if there is one, which stays as it was. For a key, which nothing
+    may replace."""
+    _put(path, value, _link)
+
+
+def _link(name: str, path: Path) -> None:
+    """Put the file ``name`` at ``path``, which must not exist: link(2) refuses to, with
+    ``EEXIST``, as ``O_EXCL`` does, where a rename would replace it."""
+    os.link(name, path)
+    os.unlink(name)
+
+
+def _put(path: Path, value: Any, place: Callable[[str, Path], None]) -> None:
+    changed = _make_folders(path.parent)
     text = json.dumps(value, ensure_ascii=False)
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
@@ -34,12 +54,25 @@ def write(path: Path, value: Any) -> None:
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(name, path)
+        place(name, path)
     except BaseException:
         Path(name).unlink(missing_ok=True)
         raise
     for folder in changed:
         sync_folder(folder)
+
+
+def _make_folders(folder: Path) -> list[Path]:
+    """Make ``folder`` and the folders that hold it, as needed, each open to its owner
+    only, as the XDG Base Directory Specification asks of a folder made to write a file
+    in (0.8, read 2026-12-15). The folders whose entries change: ``folder``, and each one
+    that holds a folder made here."""
+    changed = [folder]
+    while not changed[-1].exists():
+        changed.append(changed[-1].parent)
+    for made in reversed(changed[:-1]):
+        made.mkdir(mode=0o700, exist_ok=True)
+    return changed
 
 
 def sync_folder(folder: Path) -> None:

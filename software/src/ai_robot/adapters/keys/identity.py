@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
+from ai_robot.adapters.files import json_file
 from ai_robot.core.jose import es256, p256_jwk
 from ai_robot.ports.identity import Identity
 
@@ -105,9 +106,7 @@ class FileIdentity(SoftwareIdentity):
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         ).decode("ascii")
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Readable by its owner only, from the moment it exists (on POSIX systems).
-        descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
-            json.dump({"id": robot_id, "key": pem}, file)
+        # Whole or not at all, never over another key, and readable by its owner only from
+        # its first byte (on POSIX systems): a key cut short would stop every start.
+        json_file.create(self.path, {"id": robot_id, "key": pem})
         return robot_id, key
