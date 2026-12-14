@@ -8,8 +8,10 @@
     - no night mode yet.
   - The helper that can only press one key is the owner's choice too (2026-11-14).
   - The rest was delegated: how the screen is kept on and woken, Frame's settings, the protocol field, and the messages.
-  - A touch on the dark screen lights it through the helper (2026-11-16): the approach was the coordinator's, the details delegated.
 - **Date:** 2026-11-14
+- **Revised:**
+  - 2026-11-16, for a touch on the dark screen, which lights it through the helper: the approach was the coordinator's, the details delegated. Mir's facts on touches, a decision that the helper reads the touch screens, and their consequences and alternatives were written into the text, in place (1e7a118), before the rule of 2026-12-14;
+  - 2026-11-21, for the touch screens' group: the helper's line names its two groups, `uinput` and `touchscreen`, rewritten in place (a1dbc18), before that rule too.
 
 ## Context
 

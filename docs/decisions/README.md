@@ -8,9 +8,9 @@ Each significant decision is a short file: context, decision, alternatives consi
 
 | # | Decision | Status | Date |
 |---|---|---|---|
-| [0001](0001-raspberry-pi-5-8gb.md) | Raspberry Pi 5 (8 GB) as the robot's brain | Accepted | 2026-10-15 |
-| [0002](0002-esp32-s3-body-controller.md) | ESP32-S3 as body controller for real-time I/O only | Superseded by [0004](0004-pi-software-first.md) | 2026-10-15 |
-| [0003](0003-neutral-repo-naming.md) | Descriptive repository names without the product name | Superseded by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) | 2026-10-15 |
+| [0001](0001-raspberry-pi-5-8gb.md) | Raspberry Pi 5 (8 GB) as the robot's brain | Accepted; revised 2026-10-15 | 2026-10-15 |
+| [0002](0002-esp32-s3-body-controller.md) | ESP32-S3 as body controller for real-time I/O only | Superseded by [0004](0004-pi-software-first.md); revised 2026-10-15 | 2026-10-15 |
+| [0003](0003-neutral-repo-naming.md) | Descriptive repository names without the product name | Superseded by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) for the repositories' names; its rule against product names stays; revised 2026-10-15 | 2026-10-15 |
 | [0004](0004-pi-software-first.md) | Raspberry Pi software first; body controller not chosen yet | Accepted | 2026-10-15 |
 | [0005](0005-pi-software-platform.md) | Pi software platform: Raspberry Pi OS, Python with C++ extensions, no ROS 2 for now | Superseded by [0017](0017-ros-2.md) | 2026-10-15 |
 | [0006](0006-screen-renderer.md) | Screen: a browser renderer with a procedural face, driven by the Pi software | Accepted | 2026-10-16 |
@@ -21,15 +21,15 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0011](0011-audio-voice-processor.md) | Audio: a USB voice processor (XMOS XVF3800) that the robot also speaks through | Accepted | 2026-10-22 |
 | [0012](0012-end-of-speech.md) | The end of the user's speech: the cloud decides, the robot falls back | Accepted; amended by [ai-platform ADR-0006](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0006-two-channels.md) and [0018](0018-conversations.md) | 2026-10-23 |
 | [0013](0013-listening-on-the-robot.md) | Listening on the robot: microWakeWord, Silero VAD, and PipeWire | Accepted; amended by [0018](0018-conversations.md) | 2026-10-23 |
-| [0014](0014-updates.md) | Updates: whole signed images in two slots, with RAUC | Accepted; amended by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [0025](0025-power-loss.md); revised 2026-10-27, 2026-10-28, 2026-12-04 and 2026-12-14 | 2026-10-24 |
-| [0015](0015-set-up.md) | Set-up: the app over Bluetooth LE, secured by a code on the robot's screen | Accepted; amended by ai-platform [ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [ADR-0005](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0005-homes.md) | 2026-10-24 |
-| [0016](0016-settings.md) | Settings: declared by the modules, shown as a panel on the touch screen | Accepted | 2026-10-25 |
+| [0014](0014-updates.md) | Updates: whole signed images in two slots, with RAUC | Accepted; amended by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md), [ai-platform ADR-0017](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0017-update-channels.md) and [0025](0025-power-loss.md); revised 2026-10-27, 2026-10-28, 2026-12-04 and 2026-12-14 | 2026-10-24 |
+| [0015](0015-set-up.md) | Set-up: the app over Bluetooth LE, secured by a code on the robot's screen | Accepted; amended by ai-platform [ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [ADR-0005](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0005-homes.md), and [0019](0019-setup-button.md) | 2026-10-24 |
+| [0016](0016-settings.md) | Settings: declared by the modules, shown as a panel on the touch screen | Accepted; amended by [0023](0023-factory-reset.md); revised 2026-11-19 | 2026-10-25 |
 | [0017](0017-ros-2.md) | ROS 2 on the robot: every module a node, the body through ros2_control, on Ubuntu | Accepted | 2026-10-27 |
 | [0018](0018-conversations.md) | Conversations on the robot: one wake word, many turns | Accepted | 2026-10-28 |
 | [0019](0019-setup-button.md) | Set-up without the touch screen: hold the microphones' mute button | Accepted | 2026-10-29 |
 | [0020](0020-patched-bluez.md) | BlueZ: Ubuntu's package with upstream's fix, until Ubuntu ships it | Accepted | 2026-11-13 |
-| [0021](0021-sleep-and-wake.md) | Sleep and wake: the robot decides, the kiosk turns the screen off and on | Accepted | 2026-11-14 |
+| [0021](0021-sleep-and-wake.md) | Sleep and wake: the robot decides, the kiosk turns the screen off and on | Accepted; revised 2026-11-16 and 2026-11-21 | 2026-11-14 |
 | [0022](0022-a-removed-robot-keeps-its-data.md) | A robot removed in the app keeps its data: only its own reset erases it (PROV-4) | Accepted | 2026-11-12 |
 | [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md) | 2026-11-19 |
 | [0024](0024-provisioning-for-development.md) | Setting the robot up on a developer's own cloud, without Bluetooth: `ai-robot provision` | Accepted | 2026-12-03 |
-| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted | 2026-12-14 |
+| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; revised 2026-12-15 | 2026-12-14 |

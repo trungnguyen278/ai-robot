@@ -2,6 +2,7 @@
 
 - **Status:** Superseded by [0004](0004-pi-software-first.md)
 - **Date:** 2026-10-15
+- **Revised:** 2026-10-15, for English, the repositories' language ([CONTRIBUTING.md](../../CONTRIBUTING.md)): rewritten from the Vietnamese in which it was accepted, in place, the same day (8b5e4fc); then, in place too, the ESP32-S3's reason among the alternatives and in the Consequences became that the previous generation's ESP-IDF code and tooling carry over, where it had been experience with ESP-IDF (e7a2595). Both came before the rule of 2026-12-14.
 
 ## Context
 

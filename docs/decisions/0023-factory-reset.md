@@ -4,7 +4,8 @@
   - The owner chose the reset's direction on 2026-11-14: where it starts, how it is confirmed, leaving the home first, erasing offline, a new identity afterwards, and the button later.
   - The rest was delegated: the port and its adapters, the order of the steps, the screen's words, and how the robot starts again.
 - **Date:** 2026-11-19
-- **Amended by:** [ADR-0025](0025-power-loss.md): the reset's request reaches the next boot in the firmware's `boot_arg1`, not in a written `cmdline.txt`, and early boot clears the TPM before it wipes the data partition (the follow-up); a robot whose reset record names an earlier boot asks again when this boot followed a power cut, and stops with an error only otherwise (decision 6)
+- **Amends:** [ADR-0016](0016-settings.md): an action is pressed, never sent again from what was kept (decision 2)
+- **Amended by:** [ADR-0025](0025-power-loss.md): the reset's request reaches the next boot in the firmware's `boot_arg1`, not in a written `cmdline.txt`, and early boot clears the TPM before it wipes the data partition (decision 6 and the follow-up); a robot whose reset record names an earlier boot asks again when this boot followed a power cut, and stops with an error only otherwise (decision 6)
 
 ## Context
 

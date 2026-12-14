@@ -2,6 +2,7 @@
 
 - **Status:** Superseded by [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) for the repositories' names; its rule against product names stays
 - **Date:** 2026-10-15
+- **Revised:** 2026-10-15, for English, the repositories' language ([CONTRIBUTING.md](../../CONTRIBUTING.md)): rewritten from the Vietnamese in which it was accepted, in place, the same day (8b5e4fc), before the rule of 2026-12-14.
 
 ## Context
 
