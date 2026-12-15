@@ -11,6 +11,7 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import WSMessage, WSMsgType
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud
 from waiting import until
 
@@ -89,6 +90,30 @@ def test_a_side_stalled_while_it_waits_reads_nothing_more() -> None:
         async with connected() as (side, transport):
             side.stall()
             transport.write(PING)
+            await asyncio.sleep(READ_WITHIN)
+            assert side.pings == []
+
+            side.unstall()
+            await until(lambda: side.pings, TIMEOUT)
+            transport.write(CLOSE)
+            await until(side.closed.is_set, TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_a_frame_handed_over_as_the_side_stalls_waits_until_it_reads_again() -> None:
+    """A frame that reaches the side's ``receive`` in the same step as the stall, as one
+    the robot sent just then: the side takes it only once it reads again."""
+
+    async def main() -> None:
+        async with connected() as (side, transport):
+            await until(lambda: side.ws._waiting, TIMEOUT)  # run() waits in receive()
+            reader = side.ws._reader
+            assert reader is not None
+            # No await between the two: receive() gets the frame after the stall.
+            ping = json.dumps({"type": "ping", "received": 0})
+            reader.feed_data(WSMessage(WSMsgType.TEXT, ping, None), 0)
+            side.stall()
             await asyncio.sleep(READ_WITHIN)
             assert side.pings == []
 
