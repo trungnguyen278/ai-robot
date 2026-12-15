@@ -110,6 +110,7 @@ A failing check is a finding; fix it before reading further.
 - Nothing jumps: blends use normalised weights, and anything that comes back while it fades out resumes from where it is. A test that steps frames at 1/120 s checks it.
 - Every drawing path copes with missing or malformed data (the tests' `NONSENSE`), and keeps inside the 180-unit disc and clear of the face's `CORNER`.
 - Text is measured with the font it is drawn with (`text.js`) and cut by characters (`clip`), not by UTF-16 units.
+- Numbers and dates take their form from the ICU of the Chromium in the robot's image, which CI's headless Chrome does not share. A change to how the renderer formats them, its first catalog module included, and an image that changes Chromium, are checked on the Pi, in that Chromium (ai-platform's `catalogs/README.md` at `d1c0ee8`, check 5).
 - The glow is costly: static shapes go through `cached()` (`scenes/kit.js`); look for blurred shapes redrawn every frame.
 - Modules keep to the import and export forms `ui/tools/single_file.py` lists.
 - A test page that reports no result failed to load: a syntax error, such as a `const` declared twice in one scope, stops the module before any check. `node --check` a copy of each changed file, named `.mjs`.
