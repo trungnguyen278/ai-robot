@@ -30,6 +30,7 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0020](0020-patched-bluez.md) | BlueZ: Ubuntu's package with upstream's fix, until Ubuntu ships it | Accepted | 2026-11-13 |
 | [0021](0021-sleep-and-wake.md) | Sleep and wake: the robot decides, the kiosk turns the screen off and on | Accepted; revised 2026-11-16 and 2026-11-21 | 2026-11-14 |
 | [0022](0022-a-removed-robot-keeps-its-data.md) | A robot removed in the app keeps its data: only its own reset erases it (PROV-4) | Accepted | 2026-11-12 |
-| [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md) | 2026-11-19 |
+| [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md) and [0026](0026-a-reset-clears-the-tpm.md) | 2026-11-19 |
 | [0024](0024-provisioning-for-development.md) | Setting the robot up on a developer's own cloud, without Bluetooth: `ai-robot provision` | Accepted | 2026-12-03 |
-| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; revised 2026-12-15 | 2026-12-14 |
+| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; amended by [0026](0026-a-reset-clears-the-tpm.md); revised 2026-12-15 | 2026-12-14 |
+| [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted | 2026-12-15 |
