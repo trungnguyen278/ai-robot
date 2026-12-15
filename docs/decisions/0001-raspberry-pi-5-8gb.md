@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-15
+- **Revised:** 2026-10-15, for English, the repositories' language ([CONTRIBUTING.md](../../CONTRIBUTING.md)): rewritten from the Vietnamese in which it was accepted, in place, the same day (8b5e4fc), before the rule of 2026-12-14.
 
 ## Context
 

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-29
+- **Amends:** [ADR-0015](0015-set-up.md): the owner can also open set-up by holding the microphones' mute button, for when the touch screen cannot be used (decision 3)
 
 ## Context
 

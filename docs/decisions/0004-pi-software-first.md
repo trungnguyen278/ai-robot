@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-15
+- **Supersedes:** [ADR-0002](0002-esp32-s3-body-controller.md)
 
 ## Context
 

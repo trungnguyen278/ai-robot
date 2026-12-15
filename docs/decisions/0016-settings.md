@@ -1,8 +1,9 @@
 # 0016 — Settings: declared by the modules, shown as a panel on the touch screen
 
 - **Status:** Accepted
-  - Amended by [ADR-0023](0023-factory-reset.md): an action is pressed, never sent again from what was kept.
 - **Date:** 2026-10-25
+- **Amended by:** [ADR-0023](0023-factory-reset.md): an action is pressed, never sent again from what was kept (decision 2)
+- **Revised:** 2026-11-19, for [ADR-0023](0023-factory-reset.md): decision 2's line on the kept values says so, rewritten in place before the rule of 2026-12-14 (a5cc463).
 
 ## Context
 
