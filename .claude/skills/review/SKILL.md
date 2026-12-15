@@ -135,6 +135,7 @@ A failing check is a finding; fix it before reading further.
 - A snap's daemon restarts only on failure (`Restart=on-failure`). One that exits with status 0, as Chromium does when Frame goes away, stays down unless a drop-in says otherwise.
 - A unit tied to another follows every way the other one goes: a restart, a stop, and a stop then a start, which is how snapd refreshes a snap. `PartOf=` passes stops and restarts but never a start, and systemd does not restart a unit that a job stopped (`Restart=`), so the other unit must want it (`Wants=`, in a drop-in on its unit).
 - Leaving a group (`gpasswd --delete`) reaches no process already running: a login reads its groups once (initgroups(3)), and its processes, the user's systemd manager among them, keep them until they end. A set-up that removes a group says to end the user's sessions, and its check reads `/proc/*/status`.
+- A design that needs a part in its power-on state at each boot names what resets the part. A restart of the Pi resets its processor, and not by itself a chip on the header: a TPM's platform hierarchy, once turned off, may still be off in the next boot (ADR-0026).
 
 ### Tests
 

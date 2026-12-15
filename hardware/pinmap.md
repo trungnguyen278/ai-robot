@@ -12,7 +12,7 @@ Only pins that are used or planned are listed. GPIO is 3.3 V and **not 5 V toler
 | 7 | 26 | SPI0 CE1 | TPM chip select | proposed |
 | 9 / 10 / 11 | 21 / 19 / 23 | SPI0 MISO / MOSI / SCLK | TPM | proposed |
 | 14 / 15 | 8 / 10 | UART0 TX / RX | Link to the ESP32-S3 | planned |
-| 24 | 18 | GPIO, left as an input | TPM reset (RST#) | proposed |
+| 24 | 18 | GPIO, an input but when early boot resets the TPM | TPM reset (RST#) | proposed |
 | — | 17 / 20 / 25 | 3.3 V / GND / GND | TPM supply | proposed |
 
 - The TPM module covers pins 17 to 26, so GPIO8 (SPI0 CE0, pin 24) and GPIO25 (pin 22) stay unused ([TPM notes](components/letstrust-tpm.md)).
