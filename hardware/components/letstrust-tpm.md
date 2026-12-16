@@ -1,6 +1,6 @@
 # LetsTrust TPM (Infineon OPTIGA TPM SLB 9672)
 
-> Component note, created with the `hardware-change` checklist. Last updated: 2026-12-15. The TPM is required by [ADR-0010](../../docs/decisions/0010-device-identity.md); this module is proposed.
+> Component note, created with the `hardware-change` checklist. Last updated: 2026-12-16. The TPM is required by [ADR-0010](../../docs/decisions/0010-device-identity.md); this module is proposed.
 
 - **Role in the robot:** it holds the robot's identity key, which never leaves the chip, and signs the assertions that get the robot its tokens (ADR-0010). It also seals the robot's other secrets.
 - **Exact model / variant:** LetsTrust TPM by pi3g, with Infineon's OPTIGA TPM SLB 9672, a TPM 2.0. Retailers give firmware 15.23 or later; the values below come from the datasheet for firmware 16.x, so check the delivered part (`tpm2_getcap properties-fixed`).
@@ -45,11 +45,12 @@
 ## Notes for this robot
 
 - Nothing else on SPI0 may listen without a chip select. That is why the ReSpeaker 2-Mics HAT, whose LEDs sit on SPI0's data and clock, leaves the plan in [ADR-0011](../../docs/decisions/0011-audio-voice-processor.md).
-- The overlay drives neither reset nor interrupt, so a restart of the Pi may not reset the chip: whether it does is **unverified**. When a factory reset must clear the TPM, the image's early boot resets it first through GPIO24 ([ADR-0026](../../docs/decisions/0026-a-reset-clears-the-tpm.md)). Otherwise GPIO24 stays an input, which the chip's pull-up keeps high. Use neither GPIO24 nor GPIO25 for anything else.
+- The overlay drives neither reset nor interrupt, so a restart of the Pi may not reset the chip: whether it does is **unverified**. When a factory reset must clear the TPM, the image's early boot resets it first through GPIO24 ([ADR-0026](../../docs/decisions/0026-a-reset-clears-the-tpm.md)). [ADR-0027](../../docs/decisions/0027-trials-rehearse-the-reset.md) has each update's trial reset it the same way, as a rehearsal, and the boot after a trial whose rehearsal failed. Otherwise GPIO24 stays an input, which the chip's pull-up keeps high. Use neither GPIO24 nor GPIO25 for anything else.
 - A factory reset clears the TPM's owner hierarchy, which destroys the robot's key and the secrets it sealed (ADR-0010).
 - What the robot keeps there, through its `tpm` adapter (`software/src/ai_robot/adapters/tpm/`):
   - its key, a primary key of the owner hierarchy that the TPM derives from its seed at every start, so no persistent slot is used;
-  - its identifier, in the owner's NV index 0x01800100, written once and then locked.
+  - its identifier, in the owner's NV index 0x01800100, written once and then locked;
+  - while a reset is under way, the reset's index, 0x01800101, of one byte and never written, which only the TPM's clear removes (ADR-0026).
 - The user who runs the robot needs access to `/dev/tpmrm0`, through the `tss` group.
 
 ## Open questions
