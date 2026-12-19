@@ -422,6 +422,21 @@ def test_the_files_adapter_erases_what_it_lists_and_its_record_last(
     assert home["other"].read_text(encoding="utf-8") == "other"
 
 
+def test_a_file_goes_with_what_a_cut_left_of_it(home: dict[str, Path]) -> None:
+    """A key that a cut left with a second name, and a new key never put in place, go
+    with the key: the reset leaves no copy of a key that was the robot's."""
+    folder = home["key"].parent
+    second = folder / ".identity.json.k3y5ab12"
+    os.link(home["key"], second)
+    never_placed = folder / ".identity.json.zz9_0a1b"
+    never_placed.write_text("another key", encoding="utf-8")
+    kept = [folder / "identity.json.bak", folder / ".identity.json"]  # not the writer's
+    for path in kept:
+        path.write_text("kept", encoding="utf-8")
+    asyncio.run(reset_of(home).erase())
+    assert sorted(folder.iterdir()) == sorted(kept)
+
+
 def test_an_erase_cut_short_keeps_its_record(
     home: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
