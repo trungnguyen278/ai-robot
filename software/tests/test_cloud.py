@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import logging
 import math
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Set
 from functools import partial
 from typing import Any
 
@@ -49,7 +49,12 @@ from ai_robot.messages import (
     UpdateRequested,
     UpdatesChanged,
 )
-from ai_robot.modules.cloud import REGISTRATION_TYPE, CloudModule
+from ai_robot.modules.cloud import (
+    REGISTRATION_TYPE,
+    UNIDENTIFIED,
+    UNIDENTIFIED_HELP,
+    CloudModule,
+)
 from ai_robot.modules.screen import ScreenModule, capabilities, load_vocabulary
 from ai_robot.ports import (
     AudioFormat,
@@ -98,13 +103,16 @@ SWITCH = {
 }
 
 
-def context(name: str, bus: Bus, ports: Mapping[str, Any]) -> ModuleContext:
+def context(
+    name: str, bus: Bus, ports: Mapping[str, Any], unopened: Set[str] = frozenset()
+) -> ModuleContext:
     return ModuleContext(
         name=name,
         bus=bus,
         ports=dict(ports),
         robot=RobotInfo(display_name="Robot", kind="robot", model="concept-v0"),
         log=logging.getLogger(f"test.{name}"),
+        unopened=unopened,
     )
 
 
@@ -178,8 +186,14 @@ def cloud_module(
 
 @contextlib.asynccontextmanager
 async def running(*modules: Module) -> AsyncIterator[None]:
-    """Run ``modules`` as the application does: their ports open first."""
-    ports = [port for module in modules for port in module._ports.values()]
+    """Run ``modules`` as the application does: their ports open first, but for those
+    that it says did not."""
+    ports = [
+        port
+        for module in modules
+        for name, port in module._ports.items()
+        if name not in module._unopened
+    ]
     for port in ports:
         await port.open()
     for module in modules:
@@ -749,6 +763,68 @@ def test_a_binding_that_cannot_be_saved_is_kept_in_memory(
     with caplog.at_level(logging.ERROR):
         asyncio.run(main())
     assert "cannot keep the robot's binding: no space left on device" in caplog.text
+
+
+class Mute(SimIdentity):
+    """The identity of a TPM that does not answer: it did not open, and fails whatever
+    it is asked, which it records."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def _ask(self, what: str) -> None:
+        self.asked.append(what)
+        raise RuntimeError("the identity is not open")
+
+    async def robot_id(self) -> str:
+        self._ask("robot_id")
+        return ""
+
+    async def public_key(self) -> Mapping[str, str]:
+        self._ask("public_key")
+        return {}
+
+    async def sign(self, data: bytes) -> bytes:
+        self._ask("sign")
+        return b""
+
+
+def test_without_its_identity_the_robot_has_no_cloud_and_says_why() -> None:
+    """The robot runs on, kept as it was: no set-up and no cloud, and About says why
+    (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)."""
+
+    async def main() -> None:
+        for bound in (True, False):
+            bus, cloud = Bus(), SimCloud()
+            cloud.knows_robot = bound
+            bindings = bus.subscribe(BindingChanged)
+            offered = bus.subscribe(SettingOffered)
+            store = SimBindingStore(bound=bound)
+            identity = Mute()
+            ports = {"cloud": cloud, "identity": identity, "binding": store}
+            module = CloudModule(
+                context("cloud", bus, ports, unopened={"identity"}),
+                allowed_classes=["informational"],
+                call_timeout=TIMEOUT,
+            )
+            bus.publish(LocaleChanged(("vi",), "UTC"))
+            async with running(module):
+                assert await within(bindings.get(), TIMEOUT) == BindingChanged(None, bound)
+                rows = {}
+                while offered.pending:
+                    setting = (await offered.get()).setting
+                    rows[setting.name] = setting
+                robot = rows["cloud.robot"]
+                assert (robot.value, robot.help) == (UNIDENTIFIED, UNIDENTIFIED_HELP)
+                assert cloud.identity is None  # the link cannot ask for its tokens
+                answer = await signed(bus, "https://cloud.example")
+                refusal = "bound" if bound else "identity"
+                assert (answer.registration, answer.error) == (None, refusal)
+                assert store.binding == Binding(None, bound) and cloud.server is None
+                assert identity.asked == []  # the robot asks nothing of a part that did not open
+
+    asyncio.run(main())
 
 
 # ---- settings: what the cloud may do (SEC-9) ----

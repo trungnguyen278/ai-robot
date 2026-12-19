@@ -639,6 +639,9 @@ def test_a_phase_takes_in_only_the_robots_in_it() -> None:
             bus.publish(BindingChanged(outside, True))
             await waiting.until(lambda: module.robot_id == outside, TIMEOUT)
             assert module.update.install is None
+            bus.publish(BindingChanged(None, True))  # its identity did not open: no phase
+            await waiting.until(lambda: module.robot_id == "", TIMEOUT)
+            assert module.update.install is None
             bus.publish(BindingChanged(inside, True))
             update = await until(module, lambda u: u.install is not None)
             assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.CHARGER)

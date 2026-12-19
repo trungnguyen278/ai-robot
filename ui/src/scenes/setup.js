@@ -8,7 +8,10 @@
      what the QR code holds;
    - `connected`: an app is setting the robot up;
    - `connecting`: set-up is done, and the robot waits for its server to accept it;
-   - `closed`: the robot is not set up, and a tap opens set-up.
+   - `closed`: the robot is not set up, and a tap opens set-up;
+   - `unavailable`: the robot is not set up, and cannot be, since a part inside it does
+     not answer: out of service until it starts again with that part
+     (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
    An unknown state reads as `closed`; a code or a link that is not one shows dashes
    or an empty frame. The QR code is drawn dark on light, without glow, so that
    cameras read it. */
@@ -19,7 +22,7 @@ import { BACKGROUND, rgba } from '../tones.js';
 import { clip, digits, text } from '../text.js';
 import { CORNER, cached, spinner } from './kit.js';
 
-export const STATES = Object.freeze(['code', 'connected', 'connecting', 'closed']);
+export const STATES = Object.freeze(['code', 'connected', 'connecting', 'closed', 'unavailable']);
 export const CODE_LENGTH = 8; // digits, as in the protocol's vocabulary
 export const DISCRIMINATOR_LENGTH = 4;
 export const LINK_LENGTH = 256; // characters, as in the protocol's vocabulary
@@ -96,25 +99,42 @@ const WORDS = {
   connecting: 'Connecting',
   closed: 'Tap to set me up',
 };
+// What, why, then what to do: a note that stands out.
+const UNAVAILABLE = [
+  'I cannot be set up',
+  'A part inside me does not answer',
+  'Turn me off, then on again',
+  'If this stays, I need service',
+];
+
+const state = (data) => (STATES.includes(data.state) ? data.state : 'closed');
 
 export default {
-  tone: 'cyan',
+  tone: (data) => (state(data) === 'unavailable' ? 'orange' : 'cyan'),
   slot: CORNER,
   example: { state: 'code', code: '12345678', discriminator: '3F7A', link: 'setup:2:3F7A:12345678' },
 
   draw(ctx, t, { alpha, data, pixels }) {
-    const state = STATES.includes(data.state) ? data.state : 'closed';
-    if (state === 'code') {
+    const now = state(data);
+    if (now === 'code') {
       drawCode(ctx, data, alpha, pixels);
       return;
     }
-    if (state === 'closed') {
+    if (now === 'unavailable') {
+      const [title, ...lines] = UNAVAILABLE;
+      ctx.globalAlpha = alpha;
+      text(ctx, title, -10, -28, 22, { weight: 600 });
+      ctx.globalAlpha = alpha * 0.65;
+      lines.forEach((line, i) => text(ctx, line, -10, 4 + 20 * i, 13, { weight: 500 }));
+      return;
+    }
+    if (now === 'closed') {
       ctx.globalAlpha = alpha * (0.75 + 0.25 * Math.cos(TAU * t * 0.4)); // a slow breath
       text(ctx, WORDS.closed, -10, 0, 22, { weight: 600 });
       return;
     }
     spinner(ctx, -10, -10, 34, t, alpha);
     ctx.globalAlpha = alpha * 0.75;
-    text(ctx, WORDS[state], -10, 52, 18, { weight: 600 });
+    text(ctx, WORDS[now], -10, 52, 18, { weight: 600 });
   },
 };

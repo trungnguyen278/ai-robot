@@ -69,6 +69,14 @@ CONVERSATION_BACKLOG = 1000
 # Fixed by the protocol (platform/protocols/setup/README.md, The registration).
 REGISTRATION_TYPE = "device-registration+jwt"
 
+# What the settings say of a robot whose identity did not open, in the row of its
+# identifier (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
+UNIDENTIFIED = "Unavailable"
+UNIDENTIFIED_HELP = (
+    "A part inside the robot does not answer, so it has no cloud. "
+    "Turn it off, then on again; if this stays, it needs service"
+)
+
 # How the settings show each safety class (docs/decisions/0016): its title, and what is
 # asked before the owner allows it.
 CLASS_SETTINGS: dict[SafetyClass, tuple[str, str | None]] = {
@@ -140,7 +148,9 @@ class CloudModule(Module):
     - ``CloudStatus`` tells the other modules when a session opens and closes, whether
       it has conversations, and whether the cloud requires an update.
     - The robot's ``identity`` proves who it is when the link asks the server for its
-      tokens (docs/decisions/0010-device-identity.md).
+      tokens (docs/decisions/0010-device-identity.md). If it does not open, as when the
+      TPM does not answer, the robot runs without the cloud and without set-up, and its
+      settings say why (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
     - Set-up: this module signs the robot's registration (``RegistrationRequested``,
       ``RegistrationSigned``), then asks the server it names for the robot's tokens. The
       robot is bound once that server accepts it, and unbound when the server no longer
@@ -155,6 +165,7 @@ class CloudModule(Module):
     """
 
     owns = ("cloud", "identity", "binding")
+    optional = ("identity",)
 
     def __init__(
         self, ctx: ModuleContext, *, allowed_classes: list[str], call_timeout: float
@@ -187,7 +198,7 @@ class CloudModule(Module):
         self.identity = self.port("identity", Identity)
         self.store = self.port("binding", BindingStore)
         self.binding = Binding()
-        self.robot_id = ""
+        self.robot_id: str | None = None  # none until it starts, or if it has no identity
         self.capabilities: dict[str, Offer] = {}  # by name
         self.events: dict[str, tuple[EventKind, Schema]] = {}
         self.conversing: ConversationOffered | None = None  # the module that holds them
@@ -224,13 +235,23 @@ class CloudModule(Module):
         return subscription
 
     async def start(self) -> None:
-        self.robot_id = await self.identity.robot_id()
+        if self.opened("identity"):
+            self.robot_id = await self.identity.robot_id()
+        else:
+            self.log.error(
+                "the robot has no identity, so no cloud and no set-up, until it restarts"
+            )
         self.binding = await self.store.load()
         about = SettingKind.INFO, SettingSection.ABOUT
         self.settings.add(Setting("cloud.account", *about, "Owner's account", self._account()))
-        self.settings.add(Setting("cloud.robot", *about, "Identifier", self.robot_id))
+        if self.robot_id is not None:
+            self.settings.add(Setting("cloud.robot", *about, "Identifier", self.robot_id))
+            await self.link.identify(self.identity)
+        else:
+            self.settings.add(
+                Setting("cloud.robot", *about, "Identifier", UNIDENTIFIED, help=UNIDENTIFIED_HELP)
+            )
         self.settings.offer()
-        await self.link.identify(self.identity)
         if self.binding.server is not None:
             try:
                 await self.link.serve(self.binding.server)
@@ -580,6 +601,9 @@ class CloudModule(Module):
             server = check_url("server", request.server, ("https", "http"))
         except ValueError as error:
             refuse("server", str(error))
+            return
+        if self.robot_id is None:  # set-up stays closed; an app may ask all the same
+            refuse("identity", "the robot has no identity until it restarts")
             return
         try:
             signed = await registration(self.identity, request.challenge, server)

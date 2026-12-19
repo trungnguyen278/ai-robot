@@ -52,11 +52,14 @@ def run_until(app: App, done: Callable[[], bool], timeout: float = 10.0) -> None
 
 
 class RecordingLights(Lights):
-    def __init__(self, *, events: list[str]) -> None:
+    def __init__(self, *, events: list[str], fails: bool = False) -> None:
         self.events = events
+        self.fails = fails  # to open, as a part that does not answer
 
     async def open(self) -> None:
         self.events.append("open lights")
+        if self.fails:
+            raise OSError("the lights do not answer")
 
     async def close(self) -> None:
         self.events.append("close lights")
@@ -101,6 +104,17 @@ class Recorder(Module):
 
 class LightsRecorder(Recorder):
     owns = ("lights",)
+
+
+class LightsOptional(Recorder):
+    """Runs without its lights, as the cloud module does without the robot's identity."""
+
+    owns = ("lights",)
+    optional = ("lights",)
+
+    async def start(self) -> None:
+        self.events.append("with lights" if self.opened("lights") else "without lights")
+        await super().start()
 
 
 class Needy(Recorder):
@@ -164,6 +178,56 @@ def test_a_module_failing_to_start_stops_the_ones_already_started(events: list[s
     with pytest.raises(ModuleError, match="'second' failed to start"):
         run(app, 10)
     assert events == ["open lights", "start first", "start second", "stop first", "close lights"]
+
+
+def test_a_port_its_module_runs_without_does_not_stop_the_robot(
+    events: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The module starts without it, and knows; its adapter, which holds nothing, is not
+    closed (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)."""
+    monkeypatch.setitem(MODULES, "first", LightsOptional)
+    table = config(events, ["first", "second"])
+    table["ports"]["lights"]["fails"] = True
+    app = App(table)
+    run(app, 0.05)
+    assert events == [
+        "open lights",
+        "without lights",
+        "start first",
+        "start second",
+        "run first",
+        "run second",
+        "stop second",
+        "stop first",
+    ]
+    assert app.unopened == {"lights"}
+    assert "port 'lights' did not open; its module runs without it" in caplog.text
+    with pytest.raises(KeyError, match="does not own port 'screen'"):
+        app.modules[0].opened("screen")
+    events.clear()
+    run(App(config(events, ["first"])), 0.05)
+    assert events[:3] == ["open lights", "with lights", "start first"]
+
+
+def test_a_port_its_module_needs_stops_the_robot_if_it_does_not_open(
+    events: list[str],
+) -> None:
+    table = config(events, ["first", "second"])
+    table["ports"]["lights"]["fails"] = True
+    with pytest.raises(OSError, match="the lights do not answer"):
+        run(App(table), 10)
+    assert events == ["open lights"]
+
+
+def test_a_module_runs_only_without_ports_it_owns(
+    events: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stray(Recorder):
+        optional = ("lights",)
+
+    monkeypatch.setitem(MODULES, "stray", Stray)
+    with pytest.raises(TypeError, match=r"'stray' names ports it does not own optional"):
+        App(config(events, ["stray"])).build()
 
 
 def test_ports_nobody_owns_get_no_adapter(events: list[str]) -> None:

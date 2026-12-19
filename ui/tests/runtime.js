@@ -344,6 +344,16 @@ function checkSceneText() {
   check(joined('reset', { state: 'nonsense' }) === 'Erasing', 'reset', 'an unknown state must read as erasing');
   check(sceneTone(SCENES.reset, { state: 'not_left' }) === 'orange'
     && sceneTone(SCENES.reset, { state: 'erasing' }) === 'cyan', 'reset', 'its note must stand out');
+  check(joined('reset', { state: 'refused' }) === 'I cannot reset nowNothing was changed', 'reset',
+    'refused, it must say that it cannot reset and that nothing changed');
+  check(sceneTone(SCENES.reset, { state: 'refused' }) === 'orange', 'reset', 'a refusal must stand out');
+
+  // A robot that cannot be set up says why, and what to do (docs/decisions/0026, decision 7).
+  const unavailable = joined('setup', { state: 'unavailable' });
+  check(['cannot be set up', 'does not answer', 'Turn me off, then on again', 'I need service']
+    .every((words) => unavailable.includes(words)), 'setup', `out of service, it says ${unavailable}`);
+  check(sceneTone(SCENES.setup, { state: 'unavailable' }) === 'orange'
+    && sceneTone(SCENES.setup, { state: 'closed' }) === 'cyan', 'setup', 'out of service must stand out');
 
   const tea = 'Tea time 🍵🍵🍵🍵';
   check(clip(tea, 12) === 'Tea time 🍵🍵🍵' && !/[\uD800-\uDBFF]$/.test(clip(tea, 11)), 'text',

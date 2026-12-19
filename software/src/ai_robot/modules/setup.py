@@ -132,6 +132,10 @@ class SetupModule(Module):
     - **A factory reset** (``Resetting``) ends set-up and its session, and keeps it
       closed: the robot starts again as a new one once erased
       (docs/decisions/0023-factory-reset.md).
+    - **No identity.** A robot whose identity did not open, as ``cloud`` says, cannot
+      sign its registration: set-up never opens, and a robot that is not set up says
+      why on its screen, out of service until it restarts
+      (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
     """
 
     owns = ("setup_link", "network")
@@ -191,6 +195,7 @@ class SetupModule(Module):
         self._schema: SetupSchema | None = None
         self.robot_id: str | None = None
         self.bound: bool | None = None  # None until cloud says
+        self.unidentified = False  # cloud said that the robot has no identity
         self.is_open = False
         self._deadline = 0.0  # when set-up closes, if no session runs
         self._connecting_until: float | None = None  # after a registration, while unbound
@@ -268,7 +273,7 @@ class SetupModule(Module):
         return asyncio.get_running_loop().time()
 
     async def _open(self) -> None:
-        if self.robot_id is None:  # cloud has not said who the robot is yet
+        if self.robot_id is None:  # cloud has not said who the robot is, or it has no identity
             return
         if self._resetting():
             return
@@ -308,6 +313,8 @@ class SetupModule(Module):
         data: dict[str, Any] | None
         if self._resetting():
             data = None
+        elif self.unidentified and self.bound is False:
+            data = {"state": "unavailable"}  # out of service: no set-up without an identity
         elif self.is_open and self._session is not None and self._session.stage is Stage.OPEN:
             data = {"state": "connected"}
         elif self.is_open and self._secret is not None:
@@ -331,7 +338,7 @@ class SetupModule(Module):
             self.bus.publish(SceneRequest(self.name, None))
         else:
             # Set-up going on keeps the robot awake; the scene of a robot not set up does not.
-            awake = data["state"] != "closed"
+            awake = data["state"] not in ("closed", "unavailable")
             self.bus.publish(
                 SceneRequest(
                     self.name, SCENE, data, priority=ScreenPriority.ALERT, keep_awake=awake
@@ -345,6 +352,7 @@ class SetupModule(Module):
             change = await self._bindings.get()
             was = self.bound
             self.robot_id, self.bound = change.robot, change.bound
+            self.unidentified = change.robot is None
             if change.bound:
                 self._connecting_until = None
                 if self.is_open and self._session is None:
