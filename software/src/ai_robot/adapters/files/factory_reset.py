@@ -95,10 +95,13 @@ class FileFactoryReset(FactoryReset):
 
     def _remove(self, path: Path) -> None:
         """Remove ``path``, but not the record or the folders that hold it. A link goes,
-        and never what it points to."""
+        and never what it points to. A file goes with what the writer may have left of
+        it, such as a second name of a key that a power cut left (``json_file.leftovers``)."""
         if path == self.record:
             return
         if path.is_symlink() or not path.is_dir():
+            for leftover in json_file.leftovers(path):
+                self._remove(leftover)
             path.unlink(missing_ok=True)
         elif path in self.record.parents:
             for entry in path.iterdir():

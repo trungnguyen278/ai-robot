@@ -38,9 +38,31 @@ def create(path: Path, value: Any) -> None:
     _put(path, value, _link)
 
 
+def leftovers(path: Path) -> list[Path]:
+    """The files that writing ``path`` may have left beside it, if the power was cut: a
+    new file never put in place, or, after ``create``, a second name of ``path`` itself.
+    The robot never reads them; whoever erases ``path`` erases them too. Only files are
+    the writer's: a folder or a link with such a name is not."""
+    try:
+        with os.scandir(path.parent) as entries:
+            return sorted(
+                Path(entry.path)
+                for entry in entries
+                if entry.name.startswith(_prefix(path)) and entry.is_file(follow_symlinks=False)
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _prefix(path: Path) -> str:
+    """How the names of ``path``'s new files begin; ``mkstemp`` ends each with its own."""
+    return f".{path.name}."
+
+
 def _link(name: str, path: Path) -> None:
     """Put the file ``name`` at ``path``, which must not exist: link(2) refuses to, with
-    ``EEXIST``, as ``O_EXCL`` does, where a rename would replace it."""
+    ``EEXIST``, as ``O_EXCL`` does, where a rename would replace it. A cut before the
+    unlink leaves ``name`` as a second name of the file (``leftovers``)."""
     os.link(name, path)
     os.unlink(name)
 
@@ -48,7 +70,7 @@ def _link(name: str, path: Path) -> None:
 def _put(path: Path, value: Any, place: Callable[[str, Path], None]) -> None:
     changed = _make_folders(path.parent)
     text = json.dumps(value, ensure_ascii=False)
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=_prefix(path))
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(text)
