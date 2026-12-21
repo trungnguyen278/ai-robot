@@ -115,7 +115,9 @@ link = "{setup}"
 
 [modules.reset]
 # The factory reset, from the settings (docs/decisions/0023-factory-reset.md).
-note = 10.0  # seconds the screen says to remove the robot in the app, if it could not leave its home
+# Seconds the screen says to remove the robot in the app, if it could not leave its home;
+# and that it cannot reset now, if the system refuses to (docs/decisions/0028).
+note = 10.0
 
 [modules.screen]
 # Microphone loudness (dBFS) that the face's voice reaction maps to 0 and to 1.

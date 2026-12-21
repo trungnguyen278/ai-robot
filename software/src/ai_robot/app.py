@@ -45,6 +45,9 @@ class App:
         self.shutdown_timeout = 0.0  # seconds for each step of the shutdown, once built
         self.adapters: dict[str, Port] = {}
         self.modules: list[Module] = []
+        # The optional ports that did not open: their modules run without them.
+        self.unopened: set[str] = set()
+        self._optional: set[str] = set()  # the ports whose modules run without them
         self.restart = False  # a module asked to start the robot again
         self._built = False
         self._ran = False
@@ -90,6 +93,9 @@ class App:
             if name in disabled:
                 continue
             classes[name] = cls = import_object(MODULES[name])
+            stray = [port for port in cls.optional if port not in cls.owns]
+            if stray:
+                raise TypeError(f"module {name!r} names ports it does not own optional: {stray}")
             for port in cls.owns:
                 if port in owners:
                     raise ConfigError(
@@ -118,11 +124,13 @@ class App:
                 ports={port: adapters[port] for port in cls.owns},
                 robot=robot,
                 log=logging.getLogger(f"ai_robot.modules.{name}"),
+                unopened=self.unopened,
             )
             settings = get_table(modules_table, name, f"modules.{name}")
             modules.append(create(cls, f"modules.{name}", ctx, **settings))
 
         self.robot, self.adapters, self.modules = robot, adapters, modules
+        self._optional = {port for cls in classes.values() for port in cls.optional}
         self.shutdown_timeout = float(timeout)
         self._built = True
 
@@ -130,10 +138,11 @@ class App:
         """Run the robot until ``stop`` is set, or a module asks for a restart.
 
         Setting ``stop`` also interrupts the startup (opening the adapters, starting the
-        modules). If an adapter or a module fails, the robot is stopped the same way and
-        the error is raised (``ModuleError`` for a module). Whatever happens, every
-        started module is stopped and every opened adapter closed, in reverse order, each
-        step within ``shutdown_step_timeout`` seconds (``[app]`` in the configuration).
+        modules). If a module fails, or an adapter that its module cannot run without
+        (``Module.optional``), the robot is stopped the same way and the error is raised
+        (``ModuleError`` for a module). Whatever happens, every started module is stopped
+        and every opened adapter closed, in reverse order, each step within
+        ``shutdown_step_timeout`` seconds (``[app]`` in the configuration).
         """
         if self._ran:
             raise RuntimeError("an App runs only once; create a new one")
@@ -182,9 +191,19 @@ class App:
         halt.set()
 
     async def _start(self, opened: list[Port], started: list[Module]) -> None:
-        """Open every adapter, then start every module, recording each success."""
-        for adapter in self.adapters.values():
-            await adapter.open()
+        """Open every adapter, then start every module, recording each success. A port
+        that does not open stops the robot, unless its module runs without it: then the
+        robot starts all the same (docs/decisions/0026-a-reset-clears-the-tpm.md,
+        decision 7), and its adapter, which holds nothing, is never closed."""
+        for port, adapter in self.adapters.items():
+            try:
+                await adapter.open()
+            except Exception as error:
+                if port not in self._optional:
+                    raise
+                log.error("port %r did not open; its module runs without it: %s", port, error)
+                self.unopened.add(port)
+                continue
             opened.append(adapter)
         for module in self.modules:
             try:

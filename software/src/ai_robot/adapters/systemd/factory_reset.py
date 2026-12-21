@@ -13,7 +13,9 @@ Before it asks, the robot reads the system's factory reset mode from systemd's V
 service (systemd-factory-reset(8), read 2026-11-19), and checks that it did not ask in
 an earlier boot. A target that only restarts the system, with no request for the next
 boot, as Ubuntu's does on a computer that boots without EFI, such as the Pi, would
-otherwise restart it again and again.
+otherwise restart it again and again. Besides a system that offers no reset, it refuses
+only the mode that systemd's own request refuses, so that a second reset in the boot
+that finished a first one goes on (docs/decisions/0028-a-second-reset-goes-on.md).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from ai_robot.adapters import varlink
 from ai_robot.adapters.dbus import Owner, call, connect, watch
 from ai_robot.adapters.files import reset_record
 from ai_robot.adapters.files.reset_record import Record
-from ai_robot.ports.factory_reset import FactoryReset, Restart
+from ai_robot.ports.factory_reset import FactoryReset, ResetRefused, Restart
 
 log = logging.getLogger(__name__)
 
@@ -40,13 +42,17 @@ TARGET = "factory-reset.target"  # systemd's own name for it (systemd.io/FACTORY
 DONE = "done"  # a job's result once it succeeded (JobRemoved)
 
 # systemd's Varlink interface for the factory reset, and the modes it reports
-# (systemd-factory-reset(8); v259's src/shared/factory-reset.c; read 2026-11-19).
+# (systemd-factory-reset(8); v259's src/shared/factory-reset.c; read 2026-11-19). A reset
+# may be requested unless the system offers none ("unsupported", which the image says
+# in $SYSTEMD_FACTORY_RESET_SUPPORTED), or the reset of this boot is still under way
+# ("on"), which systemd's own request refuses (v259's
+# src/factory-reset/factory-reset-tool.c, verb_request; read 2026-12-20). "complete"
+# is the boot that finished one: a second reset goes on.
 FACTORY_RESET = "io.systemd.FactoryReset"
-GOES_ON = {"unspecified", "off", "pending"}  # no reset in this boot; one may be requested
+GOES_ON = {"unspecified", "off", "pending", "complete"}
 REFUSED = {
     "unsupported": "the system offers no factory reset",
-    "on": "the system's factory reset left the robot's data",  # this boot is the reset's
-    "complete": "the system's factory reset left the robot's data",
+    "on": "the system's factory reset of this boot is not finished",
 }
 
 
@@ -72,12 +78,15 @@ class SystemdFactoryReset(FactoryReset):
     async def begin(self) -> None:
         await asyncio.to_thread(reset_record.write, self.record, Record())
 
+    async def check(self) -> None:
+        mode = await self._mode()
+        if mode not in GOES_ON:
+            raise ResetRefused(REFUSED.get(mode, "the system's factory reset is in no known mode"))
+
     async def erase(self) -> Restart:
         """Ask systemd to start ``factory-reset.target``, and wait until its job is done.
         ``RuntimeError`` if the system cannot reset the robot, or did not when asked."""
-        mode = await self._mode()
-        if mode not in GOES_ON:
-            raise RuntimeError(REFUSED.get(mode, "the system's factory reset is in no known mode"))
+        await self.check()
         boot = (await asyncio.to_thread(self.boot_id.read_text, encoding="ascii")).strip()
         record = await asyncio.to_thread(reset_record.read, self.record)
         if record is not None and record.boot not in (None, boot):
@@ -92,7 +101,7 @@ class SystemdFactoryReset(FactoryReset):
         try:
             reply = await varlink.call(self.varlink, f"{FACTORY_RESET}.GetFactoryResetMode")
         except (OSError, varlink.VarlinkError) as error:
-            raise RuntimeError("the system's factory reset cannot be reached") from error
+            raise ResetRefused("the system's factory reset cannot be reached") from error
         mode = reply.get("mode")
         return mode if isinstance(mode, str) else ""
 

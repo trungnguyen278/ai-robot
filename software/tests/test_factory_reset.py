@@ -28,7 +28,7 @@ from ai_robot.adapters.files.reset_record import Record
 from ai_robot.adapters.sim.setup import SimSetupLink
 from ai_robot.app import App
 from ai_robot.core.bus import Subscription
-from ai_robot.core.config import load_config
+from ai_robot.core.config import load_config, protocol_dir
 from ai_robot.messages import (
     BindingChanged,
     PanelAction,
@@ -39,10 +39,10 @@ from ai_robot.messages import (
     ScreenHeld,
     ScreenTouched,
 )
-from ai_robot.modules.reset import ACTION, SCENE
+from ai_robot.modules.reset import ACTION, REFUSED, SCENE
 from ai_robot.modules.screen import SLEEP_SETTING
 from ai_robot.modules.settings import PANEL
-from ai_robot.ports.factory_reset import Restart
+from ai_robot.ports.factory_reset import ResetRefused, Restart
 from ai_robot.ports.screen import Panel
 
 TIMEOUT = 10.0  # seconds any step may take
@@ -178,6 +178,47 @@ def test_the_owner_resets_the_robot_from_its_settings(shipped_config: Path, tmp_
         assert shown == [(SCENE, {"state": "leaving"}), (SCENE, {"state": "erasing"})]
 
     asyncio.run(seen())
+
+
+def test_a_reset_the_system_refuses_is_said_and_changes_nothing(
+    shipped_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The screen says that the robot cannot reset now, and nothing begins: no record, no
+    leaving. The owner asks again, and it resets (docs/decisions/0028)."""
+    refusals = [ResetRefused("not now")]
+
+    async def check(_: FileFactoryReset) -> None:
+        if refusals:
+            raise refusals.pop()
+
+    monkeypatch.setattr(FileFactoryReset, "check", check)
+    robot = Robot(shipped_config, tmp_path)
+    robot.build()
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.erase()
+        shown: list[Any] = []
+        while not shown or shown[-1][0] is not None:
+            shown += scenes_of([await robot.scenes.get()], "reset")
+        assert shown[0] == (SCENE, {"state": "refused"})
+        assert len(shown) == 2  # then the scene goes
+        await asyncio.sleep(0.2)  # and nothing begins until the owner asks again
+        assert not robot.record.exists() and robot.resets.pending == 0
+        assert not robot.cloud.left
+        await taken(robot.panels)  # the settings it opened before
+        await robot.erase()
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+    assert asyncio.run(stages(robot)) == [LEAVING, ERASING]
+
+
+def test_the_scene_is_in_the_protocol() -> None:
+    vocabulary = json.loads(
+        (protocol_dir() / "screen" / "vocabulary.json").read_text(encoding="utf-8")
+    )
+    states = vocabulary["scenes"][SCENE]["data"]["state"]["values"]
+    assert set(states) == {stage.value for stage in ResetStage} | {REFUSED}
 
 
 def test_news_of_the_home_that_comes_late_is_not_kept(
@@ -664,7 +705,8 @@ def test_the_image_resets_through_systemd(bus: str, tmp_path: Path, early: bool)
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("mode", ["unspecified", "off", "pending"])
+# "complete": a second reset in the boot that finished a first one (docs/decisions/0028).
+@pytest.mark.parametrize("mode", ["unspecified", "off", "pending", "complete"])
 def test_the_robot_asks_once_in_a_boot_whatever_comes_of_it(
     bus: str, tmp_path: Path, mode: str
 ) -> None:
@@ -676,6 +718,7 @@ def test_the_robot_asks_once_in_a_boot_whatever_comes_of_it(
             systemd.service.mode = mode
             systemd.hold = True
             reset = systemd_reset(bus, tmp_path)
+            await within(reset.check(), TIMEOUT)
             await reset.begin()
             erasing = asyncio.create_task(reset.erase())
             await within(systemd.started.wait(), TIMEOUT)
@@ -710,20 +753,24 @@ def test_a_system_that_restarted_without_erasing_is_not_asked_again(
     ("mode", "error"),
     [
         ("unsupported", "offers no factory reset"),
-        ("on", "left the robot's data"),  # this boot is the reset's, and the record is here
-        ("complete", "left the robot's data"),
+        ("on", "is not finished"),  # the reset of this boot is still under way
         ("hesitant", "no known mode"),
     ],
 )
 def test_the_robot_asks_only_a_system_that_can_reset(
     bus: str, tmp_path: Path, mode: str, error: str
 ) -> None:
+    """A refusal comes before anything changes, so that the robot says it and goes on."""
+
     async def main() -> None:
         async with systemd_on(bus, tmp_path) as systemd:
             systemd.service.mode = mode
             reset = systemd_reset(bus, tmp_path)
+            with pytest.raises(ResetRefused, match=error):
+                await within(reset.check(), TIMEOUT)
+            assert not await reset.pending()
             await reset.begin()
-            with pytest.raises(RuntimeError, match=error):
+            with pytest.raises(ResetRefused, match=error):
                 await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
             assert kept(reset.record) == {"resetting": True}
@@ -772,8 +819,10 @@ def test_a_factory_reset_service_that_does_not_answer_is_no_yes(
                 (tmp_path / "varlink").unlink(missing_ok=True)
             systemd.service.reply = reply
             reset = systemd_reset(bus, tmp_path)
+            with pytest.raises(ResetRefused, match=error):
+                await within(reset.check(), TIMEOUT)
             await reset.begin()
-            with pytest.raises(RuntimeError, match=error):
+            with pytest.raises(ResetRefused, match=error):
                 await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
 

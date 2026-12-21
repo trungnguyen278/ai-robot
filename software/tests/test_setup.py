@@ -101,8 +101,9 @@ class Robot:
         self.answering = True  # whether the cloud and the system answer at all
         self.locale_requests = self.bus.subscribe(LocaleRequested)
 
-    def bind(self, bound: bool) -> None:
-        self.bus.publish(BindingChanged(ROBOT, bound))
+    def bind(self, bound: bool, robot: str | None = ROBOT) -> None:
+        """Say what cloud says; ``robot`` None: the robot's identity did not open."""
+        self.bus.publish(BindingChanged(robot, bound))
 
     async def scene(self) -> Mapping[str, Any] | None:
         """The data of the set-up scene the module asks for next; None when it withdraws."""
@@ -112,7 +113,7 @@ class Robot:
             return None
         assert (request.scene, request.priority) == (SCENE, ScreenPriority.ALERT)
         # Set-up going on keeps the robot awake; a robot not set up may sleep.
-        assert request.keep_awake is (request.data["state"] != "closed")
+        assert request.keep_awake is (request.data["state"] not in ("closed", "unavailable"))
         return request.data
 
     async def code_shown(self) -> Mapping[str, Any]:
@@ -243,6 +244,26 @@ def test_a_bound_robot_keeps_set_up_closed() -> None:
             robot.bind(True)
             assert await robot.scene() is None
             assert not robot.link.offered
+
+    asyncio.run(main())
+
+
+def test_a_robot_without_its_identity_says_it_cannot_be_set_up() -> None:
+    """Out of service until a boot in which its TPM answers: set-up never opens, on a
+    tap or from the settings, and the screen says why; a set-up robot shows nothing
+    (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)."""
+
+    async def main() -> None:
+        robot = Robot()
+        async with running(robot):
+            robot.bind(False, robot=None)
+            assert await robot.scene() == {"state": "unavailable"}
+            robot.bus.publish(ScreenTouched(0.5, 0.5))
+            robot.bus.publish(SettingPressed("setup.start"))
+            await asyncio.sleep(0.2)  # time to open, were it to
+            assert not robot.link.offered and robot.scenes.pending == 0
+            robot.bind(True, robot=None)
+            assert await robot.scene() is None  # set up, as it was: it runs without the cloud
 
     asyncio.run(main())
 
@@ -768,7 +789,8 @@ def test_the_scene_is_in_the_protocol() -> None:
     assert set(scene["data"]) == {"state", "code", "discriminator", "link"}
     assert scene["data"]["link"]["max_length"] == LINK_LENGTH
     assert scene["robot_only"] is True  # the cloud cannot show a code of its own
-    assert set(scene["data"]["state"]["values"]) == {"code", "connected", "connecting", "closed"}
+    states = {"code", "connected", "connecting", "closed", "unavailable"}
+    assert set(scene["data"]["state"]["values"]) == states
 
 
 def test_set_up_end_to_end_with_the_cloud_module() -> None:

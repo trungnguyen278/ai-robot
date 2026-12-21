@@ -17,6 +17,11 @@ class Restart(StrEnum):
     SYSTEM = "system"  # the system, which restarts to finish the erase: the robot waits
 
 
+class ResetRefused(RuntimeError):
+    """The system refuses to reset the robot now, and nothing was changed: the robot
+    says so, and goes on as it was (docs/decisions/0028-a-second-reset-goes-on.md)."""
+
+
 class FactoryReset(Port):
     """Erases the robot, and keeps that it is doing so until it is done.
 
@@ -25,6 +30,10 @@ class FactoryReset(Port):
     start instead of offering set-up with the old owner's data
     (platform/protocols/cloud/README.md, ``leave``).
     """
+
+    async def check(self) -> None:
+        """``ResetRefused`` if the system cannot reset the robot now; asked before a reset
+        begins, and changes nothing. By default it always can."""
 
     @abstractmethod
     async def pending(self) -> bool:

@@ -82,6 +82,8 @@ A failing check is a finding; fix it before reading further.
 
 - Nothing blocks the event loop: file or network I/O goes through `asyncio.to_thread` or an async library.
 - An exception from a task in a `TaskGroup` stops the robot: trace every input that can raise there.
+- A part that does not open stops the robot only if its module cannot run without it. A module that can names the port in `optional`, asks `opened`, and asks the part nothing on any other path: a robot whose TPM did not answer once stopped at each start, each start counting towards ADR-0025's escalation (ADR-0026, decision 7).
+- A refusal that changes nothing is answered on the screen, never by stopping the robot: ask before anything changes, as the reset's `check()` does, and raise only past what cannot be undone. A second reset in the boot that finished a first one once stopped the robot (ADR-0028).
 - `None` means unknown, not `False`; events fire on a change of the last known value (an edge), not on every report that says so.
 - Each concern lives with its owner (power with `system`, what is shown with `screen`); a module does not grow change detectors for another module's data.
 - Messages are frozen dataclasses; mutable fields are deep, read-only copies; checks use `core/checks.py`.

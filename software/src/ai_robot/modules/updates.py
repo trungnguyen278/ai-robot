@@ -554,7 +554,7 @@ class UpdatesModule(Module):
 
     async def _on_binding(self, message: BindingChanged) -> None:
         async with self._lock:
-            self.robot_id = message.robot
+            self.robot_id = message.robot or ""  # none: whole phases only
             if not message.bound:
                 self._forget()
             self._review()

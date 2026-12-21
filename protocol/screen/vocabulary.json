@@ -26,13 +26,13 @@
       "data": {}
     },
     "reset": {
-      "description": "The factory reset the owner asked for in the settings, until the robot starts again as a new one (docs/decisions/0023-factory-reset.md)",
+      "description": "The factory reset the owner asked for in the settings, until the robot starts again as a new one, or the system's refusal (docs/decisions/0023-factory-reset.md, docs/decisions/0028-a-second-reset-goes-on.md)",
       "robot_only": true,
       "data": {
         "state": {
           "type": "string",
-          "values": ["leaving", "not_left", "erasing"],
-          "description": "leaving: the robot leaves its home; not_left: it could not, so the owner must remove it in the app, and it erases itself anyway; erasing: it erases what it keeps"
+          "values": ["leaving", "not_left", "erasing", "refused"],
+          "description": "leaving: the robot leaves its home; not_left: it could not, so the owner must remove it in the app, and it erases itself anyway; erasing: it erases what it keeps; refused: the system cannot reset the robot now, and nothing was changed"
         }
       }
     },
@@ -42,8 +42,8 @@
       "data": {
         "state": {
           "type": "string",
-          "values": ["code", "connected", "connecting", "closed"],
-          "description": "code: the code and its QR code; connected: an app is setting the robot up; connecting: set up, the robot waits for its server; closed: not set up, a tap opens set-up"
+          "values": ["code", "connected", "connecting", "closed", "unavailable"],
+          "description": "code: the code and its QR code; connected: an app is setting the robot up; connecting: set up, the robot waits for its server; closed: not set up, a tap opens set-up; unavailable: not set up, and set-up cannot open, since a part inside the robot does not answer (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)"
         },
         "code": {"type": "string", "max_length": 8, "description": "The set-up code, 8 digits, shown in two groups of four"},
         "discriminator": {"type": "string", "max_length": 4, "description": "4 hexadecimal digits that tell robots in set-up apart"},

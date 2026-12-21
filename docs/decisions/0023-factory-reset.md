@@ -7,7 +7,8 @@
 - **Amends:** [ADR-0016](0016-settings.md): an action is pressed, never sent again from what was kept (decision 2)
 - **Amended by:**
   - [ADR-0025](0025-power-loss.md): the reset's request reaches the next boot in the firmware's `boot_arg1`, not in a written `cmdline.txt`, and early boot clears the TPM before it wipes the data partition (decision 6 and the follow-up); a robot whose reset record names an earlier boot asks again when this boot followed a power cut, and stops with an error only otherwise (decision 6);
-  - [ADR-0026](0026-a-reset-clears-the-tpm.md): a reset begins with an index in the TPM, before its record (decision 4, step 1); early boot wipes the data partition, then clears the TPM with platform authorization (decision 6 and the follow-up); a clear that keeps failing no longer holds back the wipe: the robot is erased, and stays out of service until the clear succeeds (the consequences)
+  - [ADR-0026](0026-a-reset-clears-the-tpm.md): a reset begins with an index in the TPM, before its record (decision 4, step 1); early boot wipes the data partition, then clears the TPM with platform authorization (decision 6 and the follow-up); a clear that keeps failing no longer holds back the wipe: the robot is erased, and stays out of service until the clear succeeds (the consequences);
+  - [ADR-0028](0028-a-second-reset-goes-on.md): the `systemd` adapter goes on in the mode `complete`, as systemd's own request does, and the robot asks the mode before the reset begins, so that a refusal changes nothing and its screen says so, instead of the robot stopping with an error (decision 6)
 
 ## Context
 

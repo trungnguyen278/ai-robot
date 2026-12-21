@@ -360,7 +360,9 @@ class BindingChanged(Message):
     """Whether the robot is bound to an owner's account: the server it was registered
     with accepts it. Published by cloud when it starts, then on every change."""
 
-    robot: str  # the robot's identifier
+    # The robot's identifier; None if it has none in this boot, since its identity did
+    # not open: no set-up then, and no cloud (docs/decisions/0026, decision 7).
+    robot: str | None
     bound: bool
 
 

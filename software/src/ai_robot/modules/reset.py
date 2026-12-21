@@ -19,10 +19,11 @@ from ai_robot.messages import (
     SettingKind,
     SettingSection,
 )
-from ai_robot.ports.factory_reset import FactoryReset, Restart
+from ai_robot.ports.factory_reset import FactoryReset, ResetRefused, Restart
 
 ACTION = "reset.factory"
 SCENE = "reset"  # the screen's scene, which says how the reset goes (protocol/screen)
+REFUSED = "refused"  # its state when the system cannot reset the robot now
 
 
 class ResetModule(Module):
@@ -31,6 +32,9 @@ class ResetModule(Module):
 
     - **Asking.** The settings' About section ends with "Reset to factory settings". A
       second screen says what goes and that it cannot be undone, with Cancel and Erase.
+    - **Refused.** If the system cannot reset the robot now, nothing changes: the screen
+      says so for ``note`` seconds, and the owner may ask again
+      (docs/decisions/0028-a-second-reset-goes-on.md).
     - **Leaving.** Once the owner erases, the robot keeps that it is resetting
       (``factory_reset``), then ``cloud`` takes it out of its home (``Resetting``,
       ``HomeLeft``), so that the app no longer lists it. Set-up and the settings close
@@ -77,7 +81,6 @@ class ResetModule(Module):
         if await self.reset.pending():
             self.log.warning("a factory reset was cut short: it goes on")
             self._began = True
-            self._asked.set()
             self._stage(ResetStage.LEAVING)  # before any module runs: none opens set-up
         else:
             self.settings.offer()
@@ -95,8 +98,15 @@ class ResetModule(Module):
         self._asked.set()
 
     async def _go(self) -> None:
-        await self._asked.wait()
-        if not self._began:
+        while not self._began:  # a reset cut short goes on at once
+            await self._asked.wait()
+            self._asked.clear()
+            try:
+                await self.reset.check()
+            except ResetRefused as refusal:
+                self.log.warning("the system cannot reset the robot now: %s", refusal)
+                await self._refuse()
+                continue
             self.log.warning("the owner resets the robot to its factory settings")
             await self.reset.begin()  # before it leaves: a reset cut short goes on
             self._began = True
@@ -113,14 +123,19 @@ class ResetModule(Module):
         else:
             self.log.info("the robot waits for the system to restart it")
 
+    async def _refuse(self) -> None:
+        """Say, for ``note`` seconds, that the robot cannot reset now."""
+        self._show(REFUSED)
+        await asyncio.sleep(self.note)
+        self.bus.publish(SceneRequest(self.name, None))
+
     def _stage(self, stage: ResetStage) -> None:
         self.bus.publish(Resetting(stage))
+        self._show(stage.value)
+
+    def _show(self, state: str) -> None:
         self.bus.publish(
             SceneRequest(
-                self.name,
-                SCENE,
-                {"state": stage.value},
-                priority=ScreenPriority.ALERT,
-                keep_awake=True,
+                self.name, SCENE, {"state": state}, priority=ScreenPriority.ALERT, keep_awake=True
             )
         )
