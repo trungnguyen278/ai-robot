@@ -91,16 +91,18 @@ SETTINGS: dict[str, Any] = {
 
 @contextlib.asynccontextmanager
 async def robot_and_cloud(
-    known: bool = True, **settings: Any
+    known: bool = True, identity: SimIdentity | None = None, **settings: Any
 ) -> AsyncIterator[tuple[WebSocketCloud, FakeCloud]]:
-    """A link and the fake cloud it connects to, which knows the robot if ``known``."""
-    identity = SimIdentity()
+    """A link and the fake cloud it connects to, which knows the robot if ``known``. The
+    link does not have the ``identity`` it is given: the test says when."""
+    late, identity = identity is not None, identity or SimIdentity()
     await identity.open()
     robots = {await identity.robot_id(): await identity.public_key()} if known else {}
     cloud = FakeCloud(robots)
     await cloud.start()
     link = WebSocketCloud(server=cloud.url, **{**SETTINGS, **settings})
-    await link.identify(identity)
+    if not late:
+        await link.identify(identity)
     await link.open()
     try:
         yield link, cloud
@@ -158,6 +160,26 @@ def run(main: Any) -> None:
 
 
 # ---- connecting ----
+
+
+def test_the_robot_connects_as_soon_as_it_has_its_identity(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without one, as while its TPM does not answer, it asks the cloud for nothing, and
+    no wait that grew meanwhile delays it once it has one."""
+
+    async def main() -> None:
+        identity = SimIdentity()
+        waits = {"reconnect_first": 600.0, "reconnect_max": 600.0}
+        async with robot_and_cloud(identity=identity, **waits) as (link, cloud):
+            await link.describe(DEVICE)
+            await link.offer([LAMP], [CHANGED])
+            await asyncio.sleep(0.1)  # time to ask, were it to
+            assert cloud.assertions == [] and "cannot reach the cloud" not in caplog.text
+            await link.identify(identity)
+            await (await cloud.connection()).next("hello")
+
+    run(main)
 
 
 def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:

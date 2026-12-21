@@ -33,6 +33,7 @@ from ai_robot.messages import (
     HomeLeft,
     LocaleChanged,
     MicrophonesChanged,
+    PortOpened,
     RegistrationRequested,
     RegistrationSigned,
     ResetStage,
@@ -74,8 +75,8 @@ REGISTRATION_TYPE = "device-registration+jwt"
 # identifier (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
 UNIDENTIFIED = "Unavailable"
 UNIDENTIFIED_HELP = (
-    "A part inside the robot does not answer, so it has no cloud. "
-    "Turn it off, then on again; if this stays, it needs service"
+    "A part inside the robot is not responding, so it cannot reach the cloud. "
+    "Turn it off, then on again; if this keeps happening, it needs service"
 )
 
 # How the settings show each safety class (docs/decisions/0016): its title, and what is
@@ -151,7 +152,8 @@ class CloudModule(Module):
     - The robot's ``identity`` proves who it is when the link asks the server for its
       tokens (docs/decisions/0010-device-identity.md). If it does not open, as when the
       TPM does not answer, the robot runs without the cloud and without set-up, and its
-      settings say why (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
+      settings say why (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7), until
+      it opens (``PortOpened``).
     - Set-up: this module signs the robot's registration (``RegistrationRequested``,
       ``RegistrationSigned``), then asks the server it names for the robot's tokens. The
       robot is bound once that server accepts it, and unbound when the server no longer
@@ -199,7 +201,7 @@ class CloudModule(Module):
         self.identity = self.port("identity", Identity)
         self.store = self.port("binding", BindingStore)
         self.binding = Binding()
-        self.robot_id: str | None = None  # none until it starts, or if it has no identity
+        self.robot_id: str | None = None  # none until its identity opens
         self.capabilities: dict[str, Offer] = {}  # by name
         self.events: dict[str, tuple[EventKind, Schema]] = {}
         self.conversing: ConversationOffered | None = None  # the module that holds them
@@ -228,6 +230,7 @@ class CloudModule(Module):
         self.updates = self._subscribe(UpdatesChanged)
         self.microphones = self._subscribe(MicrophonesChanged)
         self.resets = self._subscribe(Resetting)
+        self.opened_ports = self._subscribe(PortOpened)
         self.resetting = False  # a factory reset began: the binding is no longer kept
 
     def _subscribe(self, kind: type[M], maxsize: int = 100) -> Subscription[M]:
@@ -239,9 +242,7 @@ class CloudModule(Module):
         if self.opened("identity"):
             self.robot_id = await self.identity.robot_id()
         else:
-            self.log.error(
-                "the robot has no identity, so no cloud and no set-up, until it restarts"
-            )
+            self.log.error("the robot has no identity, so no cloud and no set-up, until it opens")
         self.binding = await self.store.load()
         about = SettingKind.INFO, SettingSection.ABOUT
         self.settings.add(Setting("cloud.account", *about, "Owner's account", self._account()))
@@ -295,6 +296,7 @@ class CloudModule(Module):
             tasks.create_task(self._follow(self.updates, self._on_update))
             tasks.create_task(self._follow(self.microphones, self._on_microphones))
             tasks.create_task(self._follow(self.resets, self._on_reset))
+            tasks.create_task(self._follow(self.opened_ports, self._on_port_opened))
             tasks.create_task(self.settings.serve())
             tasks.create_task(self._serve_calls())
             tasks.create_task(self._hear())
@@ -550,6 +552,19 @@ class CloudModule(Module):
             self.online, self.update_required = status.online, status.update_required
             self.bus.publish(CloudStatus(status.online, status.conversations, self.update_required))
 
+    # ---- the identity ----
+
+    async def _on_port_opened(self, message: PortOpened) -> None:
+        """The robot's identity opened, after it did not when the robot started: the robot
+        goes on as if it had. So too during a reset, which can then leave the home."""
+        if message.port != "identity":
+            return
+        self.robot_id = await self.identity.robot_id()
+        self.log.info("the robot has its identity: it can have the cloud and set-up")
+        self.settings.change("cloud.robot", value=self.robot_id, help=None)
+        await self.link.identify(self.identity)
+        self.bus.publish(BindingChanged(self.robot_id, self.binding.bound))
+
     # ---- set-up ----
 
     async def _keep(self) -> None:
@@ -597,7 +612,7 @@ class CloudModule(Module):
             refuse("server", str(error))
             return
         if self.robot_id is None:  # set-up stays closed; an app may ask all the same
-            refuse("identity", "the robot has no identity until it restarts")
+            refuse("identity", "the robot's identity did not open")
             return
         try:
             signed = await registration(self.identity, request.challenge, server)

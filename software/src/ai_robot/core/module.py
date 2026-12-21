@@ -34,7 +34,8 @@ class ModuleContext:
     ports: Mapping[str, Port]
     robot: RobotInfo
     log: logging.Logger
-    # The ports that did not open: the application fills it before the modules start.
+    # The ports that did not open: the application fills it before the modules start, and
+    # takes each one out once it opens.
     unopened: Set[str] = frozenset()
 
 
@@ -46,7 +47,8 @@ class Module:
       their answers on the bus: the robot does not start without them.
     - It names in ``optional`` the owned ports it can run without, as the cloud module
       runs without the robot's identity when its TPM does not answer: if one does not
-      open, the robot starts all the same, and the module asks ``opened``. Any other
+      open, the robot starts all the same, and the module asks ``opened``. The
+      application tries it again, and publishes ``PortOpened`` once it opens. Any other
       port that does not open stops the robot.
     - It talks to the other modules only through messages on the bus.
     - Its settings, the ``[modules.<name>]`` table, arrive as keyword arguments of

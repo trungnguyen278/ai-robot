@@ -18,7 +18,8 @@ class Port(ABC):  # noqa: B024
         """Acquire the device or the connection. By default: nothing to do.
 
         Stopping the robot during startup cancels ``open``; it must then release what it
-        had acquired, because ``close`` is called only if ``open`` succeeded.
+        had acquired, because ``close`` is called only if ``open`` succeeded. So must one
+        that fails: the application may call it again (``Module.optional``).
         """
 
     async def close(self) -> None:  # noqa: B027

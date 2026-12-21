@@ -360,8 +360,8 @@ class BindingChanged(Message):
     """Whether the robot is bound to an owner's account: the server it was registered
     with accepts it. Published by cloud when it starts, then on every change."""
 
-    # The robot's identifier; None if it has none in this boot, since its identity did
-    # not open: no set-up then, and no cloud (docs/decisions/0026, decision 7).
+    # The robot's identifier; None while it has none, since its identity did not open: no
+    # set-up then, and no cloud (docs/decisions/0026, decision 7).
     robot: str | None
     bound: bool
 
@@ -597,6 +597,15 @@ class HomeLeft(Message):
     cloud in time. Published by cloud for a reset's ``LEAVING``; read by reset."""
 
     left: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PortOpened(Message):
+    """A port that did not open when the robot started has opened: its module may use it
+    from now on (``Module.optional``). Published by the application; read by the port's
+    module."""
+
+    port: str
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,6 +2,10 @@
 # the robot's user, its tree and its profile.
 [Unit]
 Description=ai-robot, @PROFILE@ profile
+# The robot's identity is in its TPM. A service that uses the TPM waits for this target, and
+# does not pull it in (systemd.special(7)): the kernel's command line does, with
+# systemd.tpm2_wait=1 (hardware/components/letstrust-tpm.md).
+After=tpm2.target
 
 [Service]
 User=@USER@

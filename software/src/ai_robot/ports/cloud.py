@@ -360,7 +360,8 @@ class Cloud(Port):
     @abstractmethod
     async def identify(self, identity: Identity) -> None:
         """Prove that the robot is ``identity`` when the link asks the server for its
-        tokens (docs/decisions/0010-device-identity.md). Called before ``offer``."""
+        tokens (docs/decisions/0010-device-identity.md). The link connects only once it
+        knows, which may be after ``offer``, or never."""
 
     @abstractmethod
     async def serve(self, server: str) -> None:

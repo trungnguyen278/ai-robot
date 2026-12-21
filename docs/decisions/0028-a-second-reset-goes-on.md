@@ -4,6 +4,13 @@
   - The coordinator accepted it on 2026-12-22, as the owner's project manager, and chose its direction: a person who resets the robot twice gets the second reset, or a clear answer, and never a robot that stops.
   - The technical choices were delegated.
 - **Date:** 2026-12-20
+- **Revised:** 2026-12-22, for the review of #75: a third line for the refusal, a time limit on the call to systemd, and a plan for what decision 4 leaves open. No decision changes.
+  - The refusal's words end with "Try again later" (3): "I cannot reset now", "Nothing was changed", "Try again later".
+  - The call to systemd's Varlink service has a time limit, `varlink_timeout` in `[ports.factory_reset.systemd]`: 45 s, as systemd's own Varlink calls (`VARLINK_DEFAULT_TIMEOUT_USEC`, v259, `src/libsystemd/sd-varlink/sd-varlink.c`). Past it, the reset is refused, as by a service that does not answer (1).
+  - **What decision 4 leaves open:** a reset cut short that the system then refuses stops the robot at each start, until ADR-0025's count escalates (the consequences). It is left to the ADR that adds ADR-0025's health check, which will amend decision 4. The plan, from the review of #75:
+    - the robot would catch the refusal, keep its record, and keep running, but never count as healthy, so that the count still escalates;
+    - its screen would say what [ADR-0026](0026-a-reset-clears-the-tpm.md)'s decision 6 has it say of a reset that could not finish;
+    - it would ask the system again, waiting longer each time up to a bound, and go on with the reset once it may.
 - **Amends:** [ADR-0023](0023-factory-reset.md): the `systemd` adapter goes on in the mode `complete`, as systemd's own request does, and the robot asks the mode before the reset begins, so that a refusal changes nothing and its screen says so, instead of the robot stopping with an error (decision 6)
 
 ## Context

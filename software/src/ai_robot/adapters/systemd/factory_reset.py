@@ -30,6 +30,7 @@ from ai_robot.adapters import varlink
 from ai_robot.adapters.dbus import Owner, call, connect, watch
 from ai_robot.adapters.files import reset_record
 from ai_robot.adapters.files.reset_record import Record
+from ai_robot.core.checks import positive
 from ai_robot.ports.factory_reset import FactoryReset, ResetRefused, Restart
 
 log = logging.getLogger(__name__)
@@ -61,15 +62,19 @@ class SystemdFactoryReset(FactoryReset):
     on the data partition, which the reset erases with the rest; asks systemd, on the
     D-Bus ``bus`` (``system``, or another bus's address, as the tests use), to start the
     image's factory reset, once its Varlink service at the socket ``varlink`` says the
-    system can, in this boot, whose ID the file ``boot_id`` holds."""
+    system can, in this boot, whose ID the file ``boot_id`` holds. A service that does
+    not reply within ``varlink_timeout`` seconds is one that cannot be reached."""
 
-    def __init__(self, *, record: str, bus: str, varlink: str, boot_id: str) -> None:
+    def __init__(
+        self, *, record: str, bus: str, varlink: str, varlink_timeout: float, boot_id: str
+    ) -> None:
         self.record = reset_record.path_of(record)
         for name, value in (("bus", bus), ("varlink", varlink), ("boot_id", boot_id)):
             if not isinstance(value, str) or not value:
                 raise ValueError(f"{name} must not be empty")
         self.bus_address = bus
         self.varlink = varlink
+        self.varlink_timeout = positive("varlink_timeout", varlink_timeout)
         self.boot_id = Path(boot_id)
 
     async def pending(self) -> bool:
@@ -99,7 +104,11 @@ class SystemdFactoryReset(FactoryReset):
     async def _mode(self) -> str:
         """The system's factory reset mode; empty if it gave none."""
         try:
-            reply = await varlink.call(self.varlink, f"{FACTORY_RESET}.GetFactoryResetMode")
+            reply = await varlink.call(
+                self.varlink,
+                f"{FACTORY_RESET}.GetFactoryResetMode",
+                timeout=self.varlink_timeout,
+            )
         except (OSError, varlink.VarlinkError) as error:
             raise ResetRefused("the system's factory reset cannot be reached") from error
         mode = reply.get("mode")

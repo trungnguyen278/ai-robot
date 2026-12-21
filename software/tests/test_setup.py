@@ -71,6 +71,7 @@ SETTINGS: dict[str, Any] = {
     "idle": 30.0,
     "join_timeout": 5.0,
     "bind_timeout": 30.0,
+    "note": 30.0,
     "link": "{setup}",
 }
 
@@ -249,8 +250,8 @@ def test_a_bound_robot_keeps_set_up_closed() -> None:
 
 
 def test_a_robot_without_its_identity_says_it_cannot_be_set_up() -> None:
-    """Out of service until a boot in which its TPM answers: set-up never opens, on a
-    tap or from the settings, and the screen says why; a set-up robot shows nothing
+    """Out of service until its TPM answers: set-up does not open, on a tap or from the
+    settings, and the screen says why; a set-up robot shows nothing
     (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)."""
 
     async def main() -> None:
@@ -262,8 +263,52 @@ def test_a_robot_without_its_identity_says_it_cannot_be_set_up() -> None:
             robot.bus.publish(SettingPressed("setup.start"))
             await asyncio.sleep(0.2)  # time to open, were it to
             assert not robot.link.offered and robot.scenes.pending == 0
+
+    asyncio.run(main())
+
+
+def test_a_set_up_robot_without_its_identity_says_why_set_up_does_not_open() -> None:
+    """It shows nothing by itself; asked for set-up in its settings, it says for a few
+    seconds that it cannot be set up, each time it is asked."""
+
+    async def main() -> None:
+        robot = Robot(note=0.2)
+        async with running(robot):
             robot.bind(True, robot=None)
-            assert await robot.scene() is None  # set up, as it was: it runs without the cloud
+            assert await robot.scene() is None
+            for _ in range(2):
+                robot.bus.publish(SettingPressed("setup.start"))
+                assert await robot.scene() == {"state": "unavailable"}
+                since = asyncio.get_running_loop().time()
+                assert await robot.scene() is None
+                assert asyncio.get_running_loop().time() - since > 0.1
+            assert not robot.link.offered
+
+    asyncio.run(main())
+
+
+def test_once_its_identity_opens_the_robot_can_be_set_up() -> None:
+    """Not set up, it opens set-up by itself, as at start; set up, it stops saying that
+    it cannot be, and opens set-up when asked."""
+
+    async def main() -> None:
+        robot = Robot()
+        async with running(robot):
+            robot.bind(False, robot=None)
+            assert await robot.scene() == {"state": "unavailable"}
+            robot.bind(False)
+            assert (await robot.scene() or {})["state"] == "code"
+            assert robot.link.offered
+        robot = Robot()
+        async with running(robot):
+            robot.bind(True, robot=None)
+            assert await robot.scene() is None
+            robot.bus.publish(SettingPressed("setup.start"))
+            assert await robot.scene() == {"state": "unavailable"}
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bus.publish(SettingPressed("setup.start"))
+            assert (await robot.scene() or {})["state"] == "code"
 
     asyncio.run(main())
 
@@ -774,6 +819,7 @@ def test_settings_are_checked() -> None:
         ({"idle": -1}, "idle must be a positive number"),
         ({"join_timeout": 0}, "join_timeout must be a positive number"),
         ({"bind_timeout": 0}, "bind_timeout must be a positive number"),
+        ({"note": 0}, "note must be a positive number"),
         ({"link": "https://app.example/setup"}, "link must contain"),
         ({"link": "https://app.example/" + "x" * 230 + "#{setup}"}, "the screen takes 256"),
     ]:

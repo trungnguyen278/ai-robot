@@ -9,9 +9,10 @@
    - `connected`: an app is setting the robot up;
    - `connecting`: set-up is done, and the robot waits for its server to accept it;
    - `closed`: the robot is not set up, and a tap opens set-up;
-   - `unavailable`: the robot is not set up, and cannot be, since a part inside it does
-     not answer: out of service until it starts again with that part
-     (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
+   - `unavailable`: the robot cannot be set up, since a part inside it is not
+     responding (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7). It stays on
+     a robot that is not set up, out of service until that part responds, and shows for a
+     few seconds on one that is, when its owner asks for set-up.
    An unknown state reads as `closed`; a code or a link that is not one shows dashes
    or an empty frame. The QR code is drawn dark on light, without glow, so that
    cameras read it. */
@@ -102,9 +103,9 @@ const WORDS = {
 // What, why, then what to do: a note that stands out.
 const UNAVAILABLE = [
   'I cannot be set up',
-  'A part inside me does not answer',
+  'A part inside me is not responding',
   'Turn me off, then on again',
-  'If this stays, I need service',
+  'If this keeps happening, I need service',
 ];
 
 const state = (data) => (STATES.includes(data.state) ? data.state : 'closed');
