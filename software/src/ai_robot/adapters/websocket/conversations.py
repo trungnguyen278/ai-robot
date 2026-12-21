@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ai_robot.adapters.websocket.connection import ENDS_UNNAMED_SINCE
+from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
     CloudPart,
     ConversationEnd,
@@ -172,7 +173,7 @@ class Conversations:
         self.current = conversation
 
     def _answer_late(self, conversation: Conversation) -> None:
-        self._spawn(self._no_answer(conversation))
+        start_task(self._no_answer(conversation), "ending an unanswered conversation", log)
 
     async def _no_answer(self, conversation: Conversation) -> None:
         if self.current is conversation and not conversation.started:
@@ -295,8 +296,8 @@ class Conversations:
         )
         conversation.kept = bytearray()
         conversation.room = room
-        conversation.task = asyncio.create_task(
-            self._hold(conversation, room), name=f"conversation {conversation.id}"
+        conversation.task = start_task(
+            self._hold(conversation, room), f"the conversation {conversation.id}", log
         )
 
     async def _hold(self, conversation: Conversation, room: Room) -> None:
@@ -365,10 +366,6 @@ class Conversations:
     def _tell(self, part: CloudPart) -> None:
         self.link.heard(part)
 
-    def _spawn(self, work: Any) -> None:
-        task = asyncio.ensure_future(work)
-        task.add_done_callback(_report_failure)
-
     def _most_kept(self) -> int:
         """The most the robot keeps before an agent listens: as much as it may wait for
         the cloud and its agent."""
@@ -385,8 +382,3 @@ class Conversations:
 
 def _send_end(session: Session, conversation: str, reason: str) -> None:
     session.send({"type": "conversation.end", "conversation": conversation, "reason": reason})
-
-
-def _report_failure(task: asyncio.Future[Any]) -> None:
-    if not task.cancelled() and task.exception() is not None:
-        log.error("a conversation's task failed", exc_info=task.exception())

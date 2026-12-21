@@ -11,6 +11,7 @@ from ai_robot.core.checks import positive, within
 from ai_robot.core.ids import uuid7
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
+from ai_robot.core.tasks import start_task
 from ai_robot.messages import (
     CloudStatus,
     ConversationFromCloud,
@@ -442,8 +443,7 @@ class VoiceModule(Module):
             self._quiet = 0  # the robot has just spoken
             self._set_state(self._at_rest())
 
-        self._finishing = asyncio.create_task(finish(), name="voice: finishing an answer")
-        self._finishing.add_done_callback(self._report_failure)
+        self._finishing = start_task(finish(), "finishing an answer", self.log)
 
     async def _stop_answer(self) -> None:
         """Stop the answer playing at once, if one plays, and drop the rest of its voice."""
@@ -521,7 +521,3 @@ class VoiceModule(Module):
         if self._finishing is not None:
             self._finishing.cancel()
             self._finishing = None
-
-    def _report_failure(self, task: asyncio.Task[None]) -> None:
-        if not task.cancelled() and task.exception() is not None:
-            self.log.error("finishing an answer failed", exc_info=task.exception())

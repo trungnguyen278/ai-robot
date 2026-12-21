@@ -15,6 +15,7 @@ from ai_robot.core.checks import positive
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.releases import ChannelFile, Reader, Release, choose, passes
 from ai_robot.core.settings import SettingsHost
+from ai_robot.core.tasks import start_task
 from ai_robot.core.versions import newer
 from ai_robot.messages import (
     BatteryReport,
@@ -222,7 +223,7 @@ class UpdatesModule(Module):
         """Read the channel's file now, without holding up what asked for it: after a
         notice of the version ``announced``, if any."""
         reading = self._read() if announced is None else self._read_announced(announced)
-        task = asyncio.create_task(reading, name="read the update channel")
+        task = start_task(reading, "reading the update channel", self.log)
         self._reads.add(task)
         task.add_done_callback(self._reads.discard)
 
@@ -379,8 +380,8 @@ class UpdatesModule(Module):
             or (self._installing is not None and not self._installing.done())
         ):
             return
-        self._installing = asyncio.create_task(
-            self._install(self.release, self.kept.origin), name="install an update"
+        self._installing = start_task(
+            self._install(self.release, self.kept.origin), "installing an update", self.log
         )
 
     async def _install(self, release: Release, origin: Origin | None) -> None:

@@ -68,6 +68,8 @@ DEVICE = DeviceInfo(
 )
 SESSION = "01a18085-942c-78a0-9282-31c8cede2442"
 OTHER_SESSION = "01a18085-942c-78a0-9282-31c8cede2443"
+FAILURES = 1100  # attempts in a row that fail: 2.0**1024 overflows a float
+PING_INTERVAL = 25.0  # seconds, where a test must tell it from another wait
 
 # The link's settings, quicker than shipped so that the tests take little time.
 SETTINGS: dict[str, Any] = {
@@ -875,6 +877,111 @@ def test_the_robot_learns_that_it_needs_an_update(
             await asyncio.sleep(0.5)
             assert len(cloud.assertions) == attempts  # not before half of reconnect_max
             assert bands[-1] == (1.0, 2.0)
+
+    run(main)
+
+
+def test_the_robot_connects_again_after_any_number_of_failures(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """More of them than the doublings that a float holds, 1,024 of a first wait of 1 s,
+    which is about 8.5 hours without the cloud. The waits are skipped, and the longest that
+    each could be is kept. Each outage is logged once."""
+    failing = FAILURES
+    longest: list[float] = []
+
+    def uniform(low: float, high: float) -> float:
+        if high != PING_INTERVAL:  # the first ping is drawn too
+            longest.append(high)
+        return 0.0
+
+    def outages() -> int:
+        return caplog.text.count("cannot reach the cloud")
+
+    monkeypatch.setattr(link_module.random, "uniform", uniform)
+
+    async def main() -> None:
+        nonlocal failing
+        async with robot_and_cloud(reconnect_first=1.0, reconnect_max=60.0) as (link, cloud):
+            connect_once = link._connect
+
+            async def connect_later() -> Ending:
+                nonlocal failing
+                if failing > 0:
+                    failing -= 1
+                    raise ConnectionRefusedError
+                return await connect_once()
+
+            monkeypatch.setattr(link, "_connect", connect_later)
+            side, _ = await connect(link, cloud, ping_interval=PING_INTERVAL)
+            assert longest == [2.0, 4.0, 8.0, 16.0, 32.0] + [60.0] * (FAILURES - 5)
+            assert outages() == 1
+            longest.clear()
+            failing = 3
+            await side.close()
+            await cloud.connection()
+            assert longest == [1.0, 2.0, 4.0, 8.0]  # it had connected: the waits start again
+            assert outages() == 2
+        assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
+
+    run(main)
+
+
+@pytest.mark.parametrize("step", ["_after", "_pause"])
+def test_an_error_between_two_connections_does_not_end_the_link(
+    step: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One that the link does not expect, outside the connection itself: it is logged, and
+    the robot connects again after a long wait."""
+    bands: list[tuple[float, float]] = []
+
+    def uniform(low: float, high: float) -> float:
+        bands.append((low, high))
+        return low
+
+    async def main() -> None:
+        async with robot_and_cloud(reconnect_max=0.2) as (link, cloud):
+            side, _ = await connect(link, cloud)
+            unbroken = getattr(link, step)
+
+            async def broken(*args: Any) -> None:
+                monkeypatch.setattr(link, step, unbroken)
+                raise RuntimeError("planted")
+
+            monkeypatch.setattr(link, step, broken)
+            monkeypatch.setattr(link_module.random, "uniform", uniform)
+            await side.close()
+            again = await cloud.connection()
+            await again.next("hello")
+            assert (0.1, 0.2) in bands
+        reported = [record for record in caplog.records if record.levelno == logging.ERROR]
+        assert [record.getMessage() for record in reported] == [
+            "the cloud link failed between two connections"
+        ]
+        assert reported[0].exc_info is not None and "planted" in str(reported[0].exc_info[1])
+
+    run(main)
+
+
+def test_a_session_whose_handling_failed_is_reported_and_ends_as_any_other(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            assert link.session is not None
+
+            async def broken() -> None:
+                raise RuntimeError("planted")
+
+            monkeypatch.setattr(link.session._bucket, "take", broken)
+            await side.send({"type": "novelty"})
+            await waiting.until(lambda: "RuntimeError: planted" in caplog.text, TIMEOUT)
+            assert f"the cloud session {link.session.id} failed" in caplog.text
+            await side.send({"type": "bye", "reason": "stopping"})
+            again = await cloud.connection()
+            assert "resume" not in await again.next("hello")
+        assert "between two connections" not in caplog.text
 
     run(main)
 

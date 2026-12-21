@@ -43,6 +43,7 @@ from dbus_fast.service import ServiceInterface, dbus_method, dbus_property
 from ai_robot.adapters.bluez.fragments import FragmentError, Joiner, split
 from ai_robot.adapters.dbus import OBJECT_MANAGER, CallError, Owner, call, connect, watch
 from ai_robot.core.checks import positive
+from ai_robot.core.tasks import start_task
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
 
 log = logging.getLogger(__name__)
@@ -561,7 +562,7 @@ class BluezSetupLink(SetupLink):
         return self._losses[manager] == losses
 
     def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
-        task = asyncio.get_running_loop().create_task(work)
+        task = start_task(work, "set-up: following BlueZ", log)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 

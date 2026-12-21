@@ -19,6 +19,7 @@ from livekit import rtc
 
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED, Bucket
 from ai_robot.core.data import Schema, encode, read_json
+from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
     CloudPart,
     ConversationAudio,
@@ -134,7 +135,7 @@ class ConversationRoom:
         for participant in list(self.room.remote_participants.values()):
             self._on_joined(participant)
         self._wait_for_an_agent()
-        reader = asyncio.create_task(self._read_streams(), name="conversation: messages")
+        reader = start_task(self._read_streams(), "conversation: messages", log)
         try:
             return await self._ended
         finally:
@@ -301,8 +302,8 @@ class ConversationRoom:
         participant: rtc.RemoteParticipant,
     ) -> None:
         if participant.identity in self.agents and track.kind == rtc.TrackKind.KIND_AUDIO:
-            self._voices[track.sid] = asyncio.create_task(
-                self._voice(track), name="conversation: an agent's voice"
+            self._voices[track.sid] = start_task(
+                self._voice(track), "conversation: an agent's voice", log
             )
 
     def _on_unsubscribed(
@@ -404,7 +405,7 @@ class ConversationRoom:
     # ---- helpers ----
 
     def _spawn(self, work: Any, name: str) -> None:
-        task: asyncio.Task[None] = asyncio.create_task(work, name=name)
+        task: asyncio.Task[None] = start_task(work, name, log)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 

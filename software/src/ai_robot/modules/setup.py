@@ -33,6 +33,7 @@ from ai_robot.core.setup_session import (
     ssid_bytes,
     ssid_fields,
 )
+from ai_robot.core.tasks import start_task
 from ai_robot.messages import (
     BindingChanged,
     LocaleApplied,
@@ -465,7 +466,7 @@ class SetupModule(Module):
                     continue
                 inbox: asyncio.Queue[bytes | None] = asyncio.Queue()
                 self._inboxes[event.peer] = inbox
-                app = asyncio.create_task(self._greet(event.peer, inbox), name="set-up app")
+                app = start_task(self._greet(event.peer, inbox), "serving a set-up app", self.log)
                 self._apps.add(app)
                 app.add_done_callback(self._apps.discard)
             elif isinstance(event, Received):

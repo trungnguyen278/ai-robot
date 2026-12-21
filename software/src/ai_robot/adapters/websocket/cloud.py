@@ -18,6 +18,7 @@ import contextlib
 import itertools
 import json
 import logging
+import math
 import random
 import time
 from collections import deque
@@ -47,6 +48,7 @@ from ai_robot.adapters.websocket.tokens import NoToken, NotSetUp, access_token
 from ai_robot.core.checks import finite, positive
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, plain
+from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
     CallCancelled,
     Capability,
@@ -132,6 +134,9 @@ class WebSocketCloud(Cloud):
         self.reconnect_max = positive("reconnect_max", reconnect_max)
         if self.reconnect_max < self.reconnect_first:
             raise ValueError("reconnect_max must not be below reconnect_first")
+        # How often the wait doubles before it is the longest. Doubling on would change
+        # nothing, and after some 1,000 failures no float would hold the wait.
+        self._doublings = math.ceil(math.log2(self.reconnect_max / self.reconnect_first))
         self.replay = _count("replay", replay)
         self.rate = positive("rate", rate)
         self.burst = _count("burst", burst)
@@ -173,6 +178,8 @@ class WebSocketCloud(Cloud):
         self._reported: LinkStatus | None = None
         self._task: asyncio.Task[None] | None = None
         self._closing = False
+        self._failures = 0  # attempts in a row that did not complete a hello exchange
+        self._outage = False  # whether this outage was logged
         self._leaving: asyncio.Future[bool] | None = None  # once asked: the leave's outcome
         self._leave_refusals = 0  # leaves the cloud failed, for the backoff before the next
         self._asking: asyncio.TimerHandle | None = None  # the next leave, after a refusal
@@ -185,7 +192,7 @@ class WebSocketCloud(Cloud):
         traces = aiohttp.TraceConfig()
         traces.on_request_redirect.append(_refuse_redirect)
         self._http = aiohttp.ClientSession(trace_configs=[traces])
-        self._task = asyncio.create_task(self._run(), name="cloud link")
+        self._task = start_task(self._run(), "the cloud link", log)
 
     async def close(self) -> None:
         self._closing = True
@@ -393,40 +400,53 @@ class WebSocketCloud(Cloud):
     # ---- connecting, again and again ----
 
     async def _run(self) -> None:
-        """Connect, hold the session, and connect again after a loss, for ever."""
+        """Connect, hold the session, and connect again after a loss, until ``close``: no
+        error ends it, since nothing else would connect the robot again."""
         await self._described.wait()
         await self._offered.wait()
-        failures = 0  # attempts in a row that did not complete a hello exchange
-        reported = False  # whether this outage was logged
         while not self._closing:
-            ending: Ending | None = None
-            wait = 0.0  # the least the robot waits before the next attempt
             try:
-                ending = await self._connect()
-            except NotSetUp as error:
-                self._known(False)
-                reported = _outage(reported, error)
-            except Refused as refused:
-                if refused.status == 410:
-                    self._needs_update("the cloud no longer speaks this version of the link")
-                reported = _outage(reported, refused)
-                wait = refused.retry_after or 0.0
-            except NoToken as error:
-                reported = _outage(reported, error)
-                wait = error.retry_after or 0.0
-            except (aiohttp.ClientError, OSError, TimeoutError) as error:
-                reported = _outage(reported, error)
-            except Exception:  # the link must outlive any failure, and try again
-                log.exception("the cloud link failed")
-            if ending is not None:
-                wait = max(wait, await self._after(ending))
-            if ending is not None and ending.greeted:
-                failures, reported = 0, False
-            else:
-                failures += 1
-            await self._pause(
-                wait, self._refused() if self.update_required else self._backoff(failures)
-            )
+                await self._turn()
+            except Exception:  # in what follows a connection, or in the wait itself
+                log.exception("the cloud link failed between two connections")
+                await asyncio.sleep(self._long_wait())
+
+    async def _turn(self) -> None:
+        """One connection, then the wait before the next."""
+        ending: Ending | None = None
+        wait = 0.0  # the least the robot waits before the next attempt
+        try:
+            ending = await self._connect()
+        except NotSetUp as error:
+            self._known(False)
+            self._out_of_reach(error)
+        except Refused as refused:
+            if refused.status == 410:
+                self._needs_update("the cloud no longer speaks this version of the link")
+            self._out_of_reach(refused)
+            wait = refused.retry_after or 0.0
+        except NoToken as error:
+            self._out_of_reach(error)
+            wait = error.retry_after or 0.0
+        except (aiohttp.ClientError, OSError, TimeoutError) as error:
+            self._out_of_reach(error)
+        except Exception:  # try again soon, as after any other failure to connect
+            log.exception("the cloud link failed")
+        if ending is not None:
+            wait = max(wait, await self._after(ending))
+        if ending is not None and ending.greeted:
+            self._failures, self._outage = 0, False
+        else:
+            self._failures += 1
+        await self._pause(
+            wait, self._long_wait() if self.update_required else self._backoff(self._failures)
+        )
+
+    def _out_of_reach(self, error: BaseException) -> None:
+        """Log a failure to connect, once for each outage."""
+        if not self._outage:
+            log.warning("cannot reach the cloud: %s", error or type(error).__name__)
+        self._outage = True
 
     async def _pause(self, least: float, backoff: float) -> None:
         """Wait before the next attempt: ``backoff``, or only ``least``, the Retry-After
@@ -445,14 +465,17 @@ class WebSocketCloud(Cloud):
         """A random wait before the next attempt: exponential backoff with full jitter,
         or the longest one."""
         if longest is None:
-            longest = min(self.reconnect_max, self.reconnect_first * 2**failures)
+            longest = min(
+                self.reconnect_max, self.reconnect_first * 2 ** min(failures, self._doublings)
+            )
         return random.uniform(0, longest)
 
-    def _refused(self) -> float:
+    def _long_wait(self) -> float:
         """The wait before each attempt of a robot that the cloud refused, until its
         software changes: drawn anew each time between half of ``reconnect_max`` and
         ``reconnect_max``, never near zero, since trying sooner cannot succeed (Update
-        required: AWS's "equal jitter")."""
+        required: AWS's "equal jitter"). Also the wait after an error that the link does
+        not expect, which every robot of a release may meet at once."""
         return random.uniform(self.reconnect_max / 2, self.reconnect_max)
 
     async def _connect(self) -> Ending:
@@ -632,13 +655,6 @@ def _count(name: str, value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a whole number from 1, got {value!r}")
     return value
-
-
-def _outage(reported: bool, error: BaseException) -> bool:
-    """Log a failure to connect once for each outage; returns that it was."""
-    if not reported:
-        log.warning("cannot reach the cloud: %s", error or type(error).__name__)
-    return True
 
 
 def _load_schemas(path: Path) -> tuple[Schema, Schema, Schema]:
