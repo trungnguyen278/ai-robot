@@ -120,12 +120,28 @@ class Session:
         self._dropped = 0  # messages dropped since the last report
         self._reported = -DROP_REPORT  # when dropped messages were last reported
         self._warned: set[str] = set()
-        self._handler = start_task(self._handle_all(), f"the cloud session {session_id}", log)
+        self._closed = False  # set by ``close``, the only end of handling that is not a failure
+        # Handles the cloud's messages until the session closes, and ends before only if
+        # it fails, which ``start_task`` and ``_ended`` log: the session cannot go on then.
+        self.handling = start_task(self._handle_all(), f"the cloud session {session_id}", log)
+        self.handling.add_done_callback(self._ended)
+
+    @property
+    def failed(self) -> bool:
+        """Whether handling the cloud's messages ended though the session did not close:
+        the session cannot go on, and the link ends it, as a conversation ends when its room
+        fails. A cancellation that ``close`` did not make is a failure too."""
+        return self.handling.done() and not self._closed
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled() and not self._closed:  # ``start_task`` logs the other failures
+            log.error("%s failed: it was cancelled, though nothing closed it", task.get_name())
 
     async def close(self) -> None:
         """The session is over: stop handling the cloud's messages."""
-        self._handler.cancel()
-        await asyncio.gather(self._handler, return_exceptions=True)
+        self._closed = True
+        self.handling.cancel()
+        await asyncio.gather(self.handling, return_exceptions=True)
 
     # ---- sending ----
 

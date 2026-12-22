@@ -412,7 +412,7 @@ class WebSocketCloud(Cloud):
                 await self._turn()
             except Exception:  # in what follows a connection, or in the wait itself
                 log.exception("the cloud link failed between two connections")
-                await asyncio.sleep(self._long_wait())
+                await self._pause(0.0, self._long_wait())  # a leave cuts it short
 
     async def _turn(self) -> None:
         """One connection, then the wait before the next."""
@@ -510,6 +510,8 @@ class WebSocketCloud(Cloud):
     async def _hold(self, connection: Connection) -> Ending:
         """Say hello on ``connection``, then carry the session on it until it ends."""
         assert self.device is not None
+        if self.session is not None and self.session.failed:
+            await self._forget()  # it failed while no connection carried it: a new one
         hello = self._hello(self.device, self.session)
         # The conversation that the hello names ends, until the exchange is complete, on
         # the session that the exchange brings (Resuming a session, While the connection

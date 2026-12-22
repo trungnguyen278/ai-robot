@@ -985,25 +985,93 @@ def test_an_error_between_two_connections_does_not_end_the_link(
     run(main)
 
 
-def test_a_session_whose_handling_failed_is_reported_and_ends_as_any_other(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("fault", "reported"),
+    [
+        (RuntimeError("planted"), "RuntimeError: planted"),
+        # A bug, such as awaiting a task that something else cancelled: nothing closed the
+        # session, so it failed, and resuming it would only meet it dead again.
+        (asyncio.CancelledError(), "it was cancelled, though nothing closed it"),
+    ],
+)
+def test_a_session_whose_handling_failed_is_reported_and_ended(
+    fault: BaseException,
+    reported: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Its messages would go unanswered across resumes: the robot ends it, as a
+    conversation ends when its room fails, and connects again for a new one."""
+
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud)
             assert link.session is not None
 
             async def broken() -> None:
-                raise RuntimeError("planted")
+                raise fault
 
             monkeypatch.setattr(link.session._bucket, "take", broken)
             await side.send({"type": "novelty"})
-            await waiting.until(lambda: "RuntimeError: planted" in caplog.text, TIMEOUT)
-            assert f"the cloud session {link.session.id} failed" in caplog.text
-            await side.send({"type": "bye", "reason": "stopping"})
+            assert await side.next("bye") == {
+                "type": "bye",
+                "reason": "error",
+                "message": "the robot failed to handle the session",
+            }
+            assert caplog.text.count(f"the cloud session {SESSION} failed") == 1
+            assert reported in caplog.text
+            again = await cloud.connection()
+            assert "resume" not in await again.next("hello")
+            await again.hello(OTHER_SESSION)
+            await again.mcp("server/discover")
+            assert (await again.next("mcp"))["payload"]["id"] == 1  # heard again
+        assert "between two connections" not in caplog.text
+
+    run(main)
+
+
+def test_a_session_whose_handling_failed_offline_is_not_resumed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            assert link.session is not None
+            release = asyncio.Event()
+
+            async def broken() -> None:
+                await release.wait()
+                raise RuntimeError("planted")
+
+            async def held(*_: Any) -> None:  # the next connection waits for the failure
+                await until(lambda: "RuntimeError: planted" in caplog.text)
+
+            monkeypatch.setattr(link.session._bucket, "take", broken)
+            monkeypatch.setattr(link, "_pause", held)
+            await side.send({"type": "novelty"})
+            await side.close()
+            await until(lambda: link.connection is None)
+            release.set()
             again = await cloud.connection()
             assert "resume" not in await again.next("hello")
         assert "between two connections" not in caplog.text
+
+    run(main)
+
+
+def test_a_session_that_closed_has_not_failed(caplog: pytest.LogCaptureFixture) -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            session = link.session
+            assert session is not None
+            assert not session.failed
+            await side.send({"type": "bye", "reason": "error"})
+            await until(session.handling.done)  # the link closes it
+            assert link.session is None
+            assert session.handling.cancelled()
+            assert not session.failed  # its handling was stopped: it did not fail
+        assert "failed" not in caplog.text
 
     run(main)
 

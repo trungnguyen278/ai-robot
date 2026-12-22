@@ -192,6 +192,33 @@ def test_an_offline_robot_tries_at_once_but_keeps_to_retry_after() -> None:
     run(main)
 
 
+def test_a_leave_cuts_short_the_wait_after_an_unexpected_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        # The wait after an error that the link does not expect: 30 to 60 s.
+        async with robot_and_cloud(reconnect_max=60.0) as (link, cloud):
+            side, _ = await connect(link, cloud)
+            unbroken = link._after
+
+            async def broken(*_: Any) -> None:
+                monkeypatch.setattr(link, "_after", unbroken)
+                raise RuntimeError("planted")
+
+            monkeypatch.setattr(link, "_after", broken)
+            await side.close()
+            await waiting.until(lambda: "between two connections" in caplog.text, TIMEOUT)
+            task = leaving(link)
+            side = await cloud.connection()
+            await side.next("hello")
+            await side.hello()
+            await asked_to_leave(side)
+            await side.send({"type": "bye", "reason": "left"})
+            assert await outcome(task) is True
+
+    run(main)
+
+
 def test_leaving_ends_the_conversation_first_and_holds_no_other() -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
