@@ -42,6 +42,12 @@ LARGEST_SEQ = 2**53 - 1  # $defs/seq: what JSON numbers hold exactly
 MAX_BYE = 256  # characters in a bye's message ($defs/short_text)
 UNANSWERABLE = "invalid_message"  # why a session ends over a frame that cannot be answered
 REPLACED = "replaced"  # why a session ends when another connection of the robot took it
+# Why the robot ends a session whose handling of the cloud's messages failed. The table of
+# reasons has none for a failure of the device itself; `error` is the one that every side
+# takes a reason it does not know as (Messages, Unknown content). The cloud ends the session
+# whatever the reason, and the robot connects again for a new one (The session, bye).
+FAILED = "error"
+HANDLING_FAILED = "the robot failed to handle the session"  # what that bye adds, for logs
 # The cloud's close for a connection whose session a newer connection resumed: the link's
 # first private code, "taken over", with no bye (Resuming a session, since 3.7).
 TAKEN_OVER = 4000
@@ -199,8 +205,12 @@ class Connection:
         pinging = asyncio.create_task(self._ping(session, interval), name="cloud: pinging")
         tasks = {self._writer, reading, pinging}
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(
+                {*tasks, session.handling}, return_when=asyncio.FIRST_COMPLETED
+            )
             ending = reading.result() if reading in done else None
+            if ending is None and session.failed:
+                ending = Ending(greeted=True, reason=FAILED, message=HANDLING_FAILED)
             if ending is not None:
                 await self.end(ending)
             if self._bye is not None:
