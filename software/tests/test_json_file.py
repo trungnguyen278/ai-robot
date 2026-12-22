@@ -178,6 +178,7 @@ READ_FLAGS = {
 # no mode is given (the standard library's documentation, Python 3.13).
 OPENERS = {
     "open",
+    "builtins.open",
     "io.open",
     "io.FileIO",
     "os.fdopen",
@@ -190,7 +191,21 @@ OPENERS = {
     "lzma.open",
     "lzma.LZMAFile",
     "tarfile.open",
+    "tarfile.TarFile",
+    "tarfile.TarFile.open",
     "zipfile.ZipFile",
+    "zipfile.PyZipFile",
+}
+# What opens a database in the mode of its ``flag``, its second argument, or else as this
+# says: to read only, with a flag of "r" and dbm.gnu's letters after it; to write, with any
+# other (the dbm and shelve modules' documentation, Python 3.13, read 2026-12-22).
+OPENERS_BY_FLAG = {
+    "dbm.open": "r",
+    "dbm.gnu.open": "r",
+    "dbm.ndbm.open": "r",
+    "dbm.sqlite3.open": "r",
+    "dbm.dumb.open": "c",
+    "shelve.open": "c",
 }
 # What writes a file whatever its arguments.
 WRITERS_OF_FILES = {
@@ -217,6 +232,8 @@ def writes(tree: ast.AST) -> Iterator[tuple[str, int]]:
 
     def visit(node: ast.AST, scope: str) -> Iterator[tuple[str, int]]:
         annotations = (getattr(node, "annotation", None), getattr(node, "returns", None))
+        # What an attribute is read from is not used itself: TarFile in TarFile.open.
+        owner = node.value if isinstance(node, ast.Attribute) else None
         for child in ast.iter_child_nodes(node):
             if child in annotations:
                 continue  # a type is only named there
@@ -224,7 +241,7 @@ def writes(tree: ast.AST) -> Iterator[tuple[str, int]]:
                 yield from visit(child, f"{scope}.{child.name}".lstrip("."))
                 continue
             named = isinstance(child, ast.Name | ast.Attribute) and isinstance(child.ctx, ast.Load)
-            if named and _writes(child, calls.get(child), imported):
+            if named and child is not owner and _writes(child, calls.get(child), imported):
                 yield scope, child.lineno
             yield from visit(child, scope)
 
@@ -292,7 +309,10 @@ def _writes(function: ast.expr, call: ast.Call | None, imported: dict[str, str])
     if name in WRITERS_OF_FILES:
         return True
     if call is None:
-        return name == "os.open" or name in OPENERS
+        return name == "os.open" or name in OPENERS or name in OPENERS_BY_FLAG
+    if name in OPENERS_BY_FLAG:
+        flag = _argument(call, 1, "flag") or ast.Constant(OPENERS_BY_FLAG[name])
+        return not (isinstance(flag, ast.Constant) and str(flag.value).startswith("r"))
     if name == "os.open":
         return not _read_flags(_argument(call, 1, "flags"))
     if name in OPENERS:
@@ -345,9 +365,10 @@ def test_only_the_writer_writes_files() -> None:
 
 # Each line of ``writes`` writes a file; no line of ``reads`` does.
 SAMPLE = """
-import asyncio, functools, gzip, io, os, shutil, tarfile, tempfile, threading
-import webbrowser, zipfile
+import asyncio, builtins, dbm, functools, gzip, io, os, shelve, shutil, tarfile
+import tempfile, threading, webbrowser, zipfile
 import os as _os
+from builtins import open as builtin_open
 from io import FileIO
 from os import O_CREAT, O_RDONLY, O_WRONLY
 from os import open as os_open
@@ -385,6 +406,20 @@ def writes(path, handle, flags, mode):
     FileIO(path, mode="a")
     tarfile.open(path, "w:gz")
     zipfile.ZipFile(path, "a")
+    builtins.open(path, "w")
+    builtin_open(path, "a")
+    tarfile.TarFile(path, "w")
+    tarfile.TarFile.open(path, "w:gz")
+    zipfile.PyZipFile(path, "w")
+    shelve.open(path)
+    shelve.open(path, flag=mode)
+    dbm.open(path, "c")
+    dbm.open(path, flag="n")
+    dbm.dumb.open(path)
+    dbm.gnu.open(path, "cf")
+    dbm.ndbm.open(path, "w")
+    dbm.sqlite3.open(path, flag="w")
+    asyncio.to_thread(shelve.open, path)
     os.truncate(path, 0)
     Path(path).open("w")
     Path.open(path, "a")
@@ -402,6 +437,7 @@ def writes(path, handle, flags, mode):
     threading.Thread(target=open, args=(path, "w"))
     save = path.write_bytes
     make = os.open
+    keep = shelve.open
     return {"copy": shutil.copy}
 def reads(path, handle):
     open(path)
@@ -421,6 +457,17 @@ def reads(path, handle):
     gzip.open(path, "rt")
     tarfile.open(path, "r:xz")
     zipfile.ZipFile(path)
+    builtins.open(path)
+    builtin_open(path, "rb")
+    tarfile.TarFile(path)
+    tarfile.TarFile.open(path, "r:*")
+    zipfile.PyZipFile(path)
+    shelve.open(path, "r")
+    shelve.open(path, flag="r")
+    dbm.open(path)
+    dbm.open(path, mode=0o600)
+    dbm.gnu.open(path, "ru")
+    dbm.sqlite3.open(path)
     io.FileIO(path, mode="rb")
     shutil.rmtree(path)
     Path.open(path)
