@@ -23,7 +23,7 @@ from ai_robot.core.data import Schema, encode, read_json, write_json
 log = logging.getLogger(__name__)
 
 # Fixed by the protocol (platform/protocols/cloud/README.md, Messages and schema.json).
-PROTOCOL = "3.12"  # the version of the link that the robot speaks
+PROTOCOL = "3.13"  # the version of the link that the robot speaks
 LEAVE_SINCE = (3, 2)  # the first version whose cloud takes a leave (leave)
 UPDATE_SINCE = (3, 8)  # the first whose device.changed carries update (device.changed)
 # The first whose cloud relays the owner's update requests and notices of releases, and
@@ -36,6 +36,9 @@ ENDS_UNNAMED_SINCE = (3, 10)
 # The first whose update names the robot's defaults, and whose cloud gives the owner's
 # choices back in its hello (A device that lost its data).
 LOST_DATA_SINCE = (3, 12)
+# The first whose install's progress counts each state that it enters, from 0 to 100
+# (Updates, progress).
+PER_STATE_SINCE = (3, 13)
 # Seconds that a connection given up waits for anything, the cloud's Close and what the
 # robot still had to send included: none (Staying connected, Giving a connection up, since
 # 3.10; RFC 6455, 7.1.1).

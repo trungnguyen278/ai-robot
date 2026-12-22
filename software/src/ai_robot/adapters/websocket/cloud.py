@@ -34,6 +34,7 @@ from ai_robot.adapters.websocket.connection import (
     LEAVE_SINCE,
     LOST_DATA_SINCE,
     NOT_IN_TIME,
+    PER_STATE_SINCE,
     PROTOCOL,
     REPLACED,
     REQUESTS_SINCE,
@@ -66,6 +67,7 @@ from ai_robot.ports.cloud import (
 )
 from ai_robot.ports.identity import Identity
 from ai_robot.ports.updates import (
+    InstallState,
     Refusal,
     UpdateAction,
     UpdateNotice,
@@ -87,6 +89,9 @@ SINCE_REQUESTS = ("channels",)
 INSTALL_SINCE_REQUESTS = ("waiting_for",)
 # The field of update that the cloud of each version before 3.12 does not know (Updates).
 SINCE_LOST_DATA = ("defaults",)
+# The field of install that a session before 3.13 does not get from the robot: there, a
+# device that downloads first sends no progress (Updates, progress).
+INSTALL_SINCE_PER_STATE = ("progress",)
 # Why the robot refuses an owner's update request, in the error's message: for people
 # who read the cloud's logs (Update requests).
 REFUSALS = {
@@ -217,7 +222,7 @@ class WebSocketCloud(Cloud):
         if session is not None and connection is not None:
             with contextlib.suppress(Exception):
                 session.mcp.end()
-                await connection.finish("stopping")
+                await connection.finish(self._stops())
         if self._task is not None:
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -236,6 +241,14 @@ class WebSocketCloud(Cloud):
 
     async def serve(self, server: str) -> None:
         self.server = check_url("server", server, ("https", "http"))
+
+    def _stops(self) -> str:
+        """Why the robot stops, as its bye says it: to restart into an update that it
+        wrote, which its ``update`` said first; otherwise it stops (The session, bye)."""
+        update = None if self.device is None else self.device.update
+        install = None if update is None else update.install
+        restarts = install is not None and install.state is InstallState.RESTARTING
+        return "updating" if restarts else "stopping"
 
     async def describe(self, device: DeviceInfo) -> None:
         self.device = device
@@ -763,7 +776,7 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
 
 
 def _update(state: UpdateState) -> dict[str, Any]:
-    """The robot's ``update`` (Updates), as 3.12 has it."""
+    """The robot's ``update`` (Updates), as 3.13 has it."""
     update: dict[str, Any] = {"channel": state.channel, "automatic": state.automatic}
     if state.channels:
         update["channels"] = list(state.channels)
@@ -785,18 +798,20 @@ def _update(state: UpdateState) -> dict[str, Any]:
 
 def _within(protocol: tuple[int, int], update: Mapping[str, Any]) -> dict[str, Any]:
     """``update`` as a session of ``protocol`` carries it: without the fields of 3.9
-    before it, nor those of 3.12. The hello carries them all, since it comes before the
-    cloud says its version, and an older cloud drops the fields it does not know
-    (Updates)."""
+    before it, nor those of 3.12, nor before 3.13 the install's progress, which the robot
+    cannot tell as 3.12 counts it, since it downloads first. The hello carries them all,
+    since it comes before the cloud says its version, and an older cloud drops the fields
+    it does not know (Updates)."""
     late: tuple[str, ...] = SINCE_LOST_DATA if protocol < LOST_DATA_SINCE else ()
     if protocol < REQUESTS_SINCE:
         late += SINCE_REQUESTS
     within = {name: value for name, value in update.items() if name not in late}
-    if protocol < REQUESTS_SINCE and "install" in within:
+    unsent: tuple[str, ...] = INSTALL_SINCE_PER_STATE if protocol < PER_STATE_SINCE else ()
+    if protocol < REQUESTS_SINCE:
+        unsent += INSTALL_SINCE_REQUESTS
+    if unsent and "install" in within:
         within["install"] = {
-            name: value
-            for name, value in within["install"].items()
-            if name not in INSTALL_SINCE_REQUESTS
+            name: value for name, value in within["install"].items() if name not in unsent
         }
     return within
 

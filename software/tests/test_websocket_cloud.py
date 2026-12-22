@@ -18,7 +18,7 @@ from typing import Any, ClassVar, cast
 import pytest
 import waiting
 from aiohttp import WSMsgType
-from examples import unaccounted
+from examples import filled, unaccounted, update_state
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud, schema
 from waiting import within
 
@@ -26,7 +26,13 @@ from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.websocket import cloud as link_module
 from ai_robot.adapters.websocket import mcp as mcp_module
 from ai_robot.adapters.websocket.cloud import REFUSALS, WebSocketCloud
-from ai_robot.adapters.websocket.connection import MAX_BYE, Connection, Ending
+from ai_robot.adapters.websocket.connection import (
+    MAX_BYE,
+    PROTOCOL,
+    Connection,
+    Ending,
+    version,
+)
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED
 from ai_robot.core.config import platform_dir
@@ -193,7 +199,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.12"
+            assert said["protocol"] == "3.13"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -509,7 +515,7 @@ def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.12"
+            assert hello["protocol"] == "3.13"
             assert hello["update"] == said
             await side.hello()
             await side.mcp("server/discover")
@@ -543,7 +549,7 @@ def test_the_longest_version_the_port_takes_goes_whole() -> None:
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9", "3.10", "3.11", "3.12"])
+@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13"])
 def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: str) -> None:
     """A cloud of 3.7 gets no device.changed that carries ``update``, and one of 3.8 none
     of the fields of 3.9 in it: nor a device.changed for a change only in them. Minor
@@ -570,6 +576,52 @@ def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: s
                 assert changed["update"]["install"]["error"] == "rolled_back"
             await link.describe(dataclasses.replace(DEVICE, time_zone="Asia/Ho_Chi_Minh"))
             assert "update" not in await side.next("device.changed")  # nothing new of it
+
+    run(main)
+
+
+@pytest.mark.parametrize("protocol", ["3.12", "3.13"])
+def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str) -> None:
+    """The robot downloads first, so it cannot tell how far a whole install is, as 3.12
+    counts it: a session below 3.13 gets no progress, nor a device.changed for a change
+    only in it; one of 3.13 gets each state's (Updates, progress)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud, protocol=protocol)
+            per_state = protocol == "3.13"
+            for percent in (0, 1):
+                downloads = Install("0.9.0", InstallState.DOWNLOADING, percent)
+                update = dataclasses.replace(WAITING, install=downloads)
+                await link.describe(dataclasses.replace(DEVICE, update=update))
+                if per_state or percent == 0:
+                    install = (await side.next("device.changed"))["update"]["install"]
+                    said = {"version": "0.9.0", "state": "downloading"}
+                    assert install == ({**said, "progress": percent} if per_state else said)
+            await link.describe(dataclasses.replace(DEVICE, update=INSTALLING))
+            install = (await side.next("device.changed"))["update"]["install"]
+            said = {"version": "0.9.0", "state": "installing"}
+            assert install == ({**said, "progress": 42} if per_state else said)
+
+    run(main)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [(InstallState.RESTARTING, "updating"), (InstallState.INSTALLING, "stopping")],
+)
+def test_the_robot_says_that_it_stops_to_update(state: InstallState, reason: str) -> None:
+    """A robot that stops once its update said that it restarts into a new version says
+    so in its bye; otherwise it stops (The session, bye)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            update = dataclasses.replace(WAITING, install=Install("0.9.0", state))
+            await link.describe(dataclasses.replace(DEVICE, update=update))
+            await side.next("device.changed")
+            await link.close()
+            assert await side.next("bye") == {"type": "bye", "reason": reason}
 
     run(main)
 
@@ -724,7 +776,7 @@ async def taking_back(link: WebSocketCloud) -> UpdateRequest:
     return got
 
 
-@pytest.mark.parametrize("protocol", ["3.11", "3.12"])
+@pytest.mark.parametrize("protocol", ["3.11", "3.12", "3.13"])
 def test_the_update_names_its_defaults_where_the_session_knows_them(protocol: str) -> None:
     """The robot's hello names its defaults whatever the cloud speaks; a device.changed
     names them only in a session of 3.12, nor comes for a change only in them before."""
@@ -739,12 +791,12 @@ def test_the_update_names_its_defaults_where_the_session_knows_them(protocol: st
             changed = await side.next("device.changed")
             assert changed["update"]["channel"] == "beta"
             assert changed["update"].get("defaults") == (
-                ["automatic"] if protocol == "3.12" else None
+                ["automatic"] if protocol != "3.11" else None
             )
             update = dataclasses.replace(update, defaults=())
             await link.describe(dataclasses.replace(DEVICE, update=update, time_zone="UTC"))
             changed = await side.next("device.changed")
-            if protocol == "3.12":
+            if protocol != "3.11":
                 assert changed["update"] == {
                     "channel": "beta",
                     "automatic": True,
@@ -1952,6 +2004,7 @@ REPLAYED = {
     "fallback.json": HERE + "test_the_fallback_example_runs_as_it_says",
     "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
+    "update.json": HERE + "test_the_update_example_runs_as_it_says",
 }
 # The examples of 3.11 or before, which the link took before its tests replayed examples.
 APART = (
@@ -1975,11 +2028,6 @@ LEFT_OUT = {
     "takeover.json": APART,
     "update-requests.json": APART,
     "update-required.json": APART,
-    "update.json": (
-        "A session of 3.13, whose progress counts each state of an install from 0: it comes "
-        "with the download of docs/decisions/0029-download-then-install.md, and the robot "
-        "speaks 3.12, which streams its update straight to installing."
-    ),
 }
 # What the examples' robot is, and offers: no events, and its conversations over LiveKit.
 EXAMPLE_DEVICE = DeviceInfo(
@@ -1999,12 +2047,11 @@ def test_every_cloud_link_example_is_replayed() -> None:
 class Example:
     """A cloud link example, as the robot plays its part: the cloud's messages as it says
     them, and the robot's, but for what the robot makes anew, its hello's time and its
-    software's version."""
+    software's version; with the reports that its notes leave out (``filled``)."""
 
     def __init__(self, name: str) -> None:
         path = platform_dir() / "cloud" / "examples" / name
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        self.steps = [step for step in loaded["messages"] if "from" in step]
+        self.steps = filled(json.loads(path.read_text(encoding="utf-8"))["messages"])
 
     def message(self, index: int, side: str) -> dict[str, Any]:
         step = self.steps[index]
@@ -2025,7 +2072,11 @@ class Example:
         if said is None:
             said = await side.next(expected["type"])
         if expected["type"] == "hello":
-            expected, said = made_anew(expected), made_anew(said)
+            # The device of an example of an older minor version speaks that one, which
+            # is all that its hello changes: the cloud's hello sets the session's.
+            assert version(expected["protocol"]) <= version(PROTOCOL)
+            expected = {**made_anew(expected), "protocol": PROTOCOL}
+            said = made_anew(said)
         assert said == expected
 
 
@@ -2115,5 +2166,41 @@ def test_the_resume_older_version_example_runs_as_it_says() -> None:
             offered = dataclasses.replace(update, available="0.9.1")
             await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=offered))
             await example.robot(side, 2)
+
+    run(main)
+
+
+def test_the_update_example_runs_as_it_says() -> None:
+    """Its robot, in a session of 3.13, waits for its charger, downloads its update, pauses
+    off its charger and goes on from what it holds, writes the update, and restarts into
+    it, as its bye says: each percent of each state. Its next session, a new one, names
+    the new version (Updates)."""
+
+    async def main() -> None:
+        example = Example("update.json")
+        reports = [index for index, step in enumerate(example.steps) if step["from"] == "device"]
+        async with robot_and_cloud() as (link, cloud):
+            await example_robot(link, update_state(example.message(0, "device")["update"]))
+            side = await cloud.connection()
+            await example.robot(side, 0)
+            await example.cloud(side, 1)
+            await status_where(link, online=True)
+            changed = [
+                i for i in reports if example.steps[i]["message"]["type"] == "device.changed"
+            ]
+            assert len(changed) == 206  # each percent of the notes' "and so on"
+            for index in changed:
+                update = update_state(example.message(index, "device")["update"])
+                await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=update))
+                await example.robot(side, index)
+            await link.close()
+            bye = changed[-1] + 1
+            await example.robot(side, bye)
+        async with robot_and_cloud() as (link, cloud):
+            await example_robot(link, update_state(example.message(bye + 1, "device")["update"]))
+            side = await cloud.connection()
+            await example.robot(side, bye + 1)
+            await example.cloud(side, bye + 2)
+            await status_where(link, online=True)
 
     run(main)

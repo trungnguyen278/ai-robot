@@ -27,8 +27,9 @@ class FileUpdateRecord(UpdateRecord):
     the user's home): an object of its owner's ``channel``, ``automatic`` switch and
     ``skipped`` version, and of its ``install`` (its ``version``, ``state``, ``progress``
     and ``error``) with its ``origin``, each ``null`` when none is kept; whether the hold
-    on its own installs goes on (``holding``) and since when (``holding_since``); and the
-    version that it ran last (``software``).
+    on its own installs goes on (``holding``) and since when (``holding_since``); the
+    version that it ran last (``software``); and the version whose write a cut stopped
+    once (``cut``).
 
     A file that cannot be read counts as nothing kept, and is logged: the robot then
     starts from its defaults, and the cloud sees no failure until the next one.
@@ -67,6 +68,7 @@ class FileUpdateRecord(UpdateRecord):
             "holding": kept.holding,
             "holding_since": kept.holding_since,
             "software": kept.software,
+            "cut": kept.cut,
         }
         await asyncio.to_thread(json_file.write, self.path, value)
 
@@ -95,6 +97,7 @@ class FileUpdateRecord(UpdateRecord):
                 holding=data.get("holding", False),
                 holding_since=data.get("holding_since"),
                 software=data.get("software"),
+                cut=data.get("cut"),
             )
         except (ValueError, TypeError):
             log.error("what the robot keeps of its updates in %s is not readable", self.path)

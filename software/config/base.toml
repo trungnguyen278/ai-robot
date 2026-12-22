@@ -299,14 +299,18 @@ channels = ["stable", "beta"]  # in the order the app shows them
 #            size = 700000000, sha256 = "<64 hexadecimal digits>"}]
 [ports.update_channels.sim.releases]
 
-# The robot's updater: it installs a release (docs/decisions/0014-updates.md). "sim"
-# installs nothing: it takes `seconds`, then fails with `fails` if it names an install's
-# error (download_failed, invalid_update, install_failed), and restarts nothing.
+# The robot's updater: it downloads a release's bundle whole, then writes it
+# (docs/decisions/0014-updates.md; docs/decisions/0029-download-then-install.md). "sim"
+# installs nothing, and restarts nothing.
 [ports.updater]
 adapter = "sim"
 
 [ports.updater.sim]
-seconds = 5.0
+download_seconds = 5.0  # seconds that a whole download takes; a resumed one, its share
+write_seconds = 5.0  # seconds that a write takes
+steps = 10  # how many times each says how far it is, after 0: from 1 to 100
+# An install's error that it fails with, if any: download_failed (before the download
+# gets anything), invalid_update (once it is whole) or install_failed (as the write ends).
 fails = ""
 
 # Where the robot keeps its owner's choices, an install that waits and its last failed
