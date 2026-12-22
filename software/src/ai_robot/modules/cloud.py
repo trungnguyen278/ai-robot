@@ -16,6 +16,7 @@ from ai_robot.core.data import Schema
 from ai_robot.core.jose import b64url, b64url_json
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
+from ai_robot.core.tasks import start_task
 from ai_robot.messages import (
     BatteryReport,
     BindingChanged,
@@ -457,9 +458,9 @@ class CloudModule(Module):
                     self.bus.publish(UpdateNoticed(request))
                 continue
             if isinstance(request, UpdateRequest):
-                task = asyncio.create_task(self._ask(request), name="update request")
+                task = start_task(self._ask(request), "an update request", self.log)
                 self._asking.add(task)
-                task.add_done_callback(self._asked_done)
+                task.add_done_callback(self._asking.discard)
                 continue
             if isinstance(request, CallCancelled):
                 task = self._calls.pop(request.id, None)
@@ -467,20 +468,13 @@ class CloudModule(Module):
                     task.cancel()
                     self.bus.publish(CapabilityCancelled(request.id))
                 continue
-            task = asyncio.create_task(self._answer(request), name=f"call {request.name}")
+            task = start_task(self._answer(request), f"the call of {request.name!r}", self.log)
             self._calls[request.id] = task
             task.add_done_callback(lambda done, call=request.id: self._forget(call, done))
-
-    def _asked_done(self, task: asyncio.Task[None]) -> None:
-        self._asking.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            self.log.error("an update request failed", exc_info=task.exception())
 
     def _forget(self, call: str, task: asyncio.Task[None]) -> None:
         if self._calls.get(call) is task:
             del self._calls[call]
-        if not task.cancelled() and task.exception() is not None:
-            self.log.error("call %s failed", call, exc_info=task.exception())
 
     async def _answer(self, call: ToolCall) -> None:
         offer = self.capabilities.get(call.name)

@@ -11,7 +11,6 @@ messages once each and in order, at the rate the robot allows, and answers them.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 from collections import deque
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ai_robot.adapters.websocket.mcp import McpServer
 from ai_robot.core.data import Schema, write_json
+from ai_robot.core.tasks import start_task
 from ai_robot.ports.updates import UpdateAction, UpdateNotice, UpdateRequest
 
 if TYPE_CHECKING:
@@ -120,13 +120,12 @@ class Session:
         self._dropped = 0  # messages dropped since the last report
         self._reported = -DROP_REPORT  # when dropped messages were last reported
         self._warned: set[str] = set()
-        self._handler = asyncio.create_task(self._handle_all(), name=f"cloud session {session_id}")
+        self._handler = start_task(self._handle_all(), f"the cloud session {session_id}", log)
 
     async def close(self) -> None:
         """The session is over: stop handling the cloud's messages."""
         self._handler.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._handler
+        await asyncio.gather(self._handler, return_exceptions=True)
 
     # ---- sending ----
 
