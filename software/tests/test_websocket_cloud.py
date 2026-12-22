@@ -18,6 +18,7 @@ from typing import Any, ClassVar, cast
 import pytest
 import waiting
 from aiohttp import WSMsgType
+from examples import unaccounted
 from fake_cloud import TIMEOUT, CloudSide, FakeCloud, schema
 from waiting import within
 
@@ -28,9 +29,12 @@ from ai_robot.adapters.websocket.cloud import REFUSALS, WebSocketCloud
 from ai_robot.adapters.websocket.connection import MAX_BYE, Connection, Ending
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED
+from ai_robot.core.config import platform_dir
 from ai_robot.ports import (
+    AudioFormat,
     CallCancelled,
     Capability,
+    ConversationAudio,
     ConversationEnd,
     ConversationRequest,
     DeviceInfo,
@@ -189,7 +193,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.11"
+            assert said["protocol"] == "3.12"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -505,7 +509,7 @@ def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.11"
+            assert hello["protocol"] == "3.12"
             assert hello["update"] == said
             await side.hello()
             await side.mcp("server/discover")
@@ -539,7 +543,7 @@ def test_the_longest_version_the_port_takes_goes_whole() -> None:
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9", "3.10"])
+@pytest.mark.parametrize("protocol", ["3.7", "3.8", "3.9", "3.10", "3.11", "3.12"])
 def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: str) -> None:
     """A cloud of 3.7 gets no device.changed that carries ``update``, and one of 3.8 none
     of the fields of 3.9 in it: nor a device.changed for a change only in them. Minor
@@ -548,7 +552,7 @@ def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: s
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud, protocol=protocol)
-            since_39 = protocol in ("3.9", "3.10")
+            since_39 = protocol not in ("3.7", "3.8")
             await link.describe(dataclasses.replace(DEVICE, update=WAITING))
             if protocol != "3.7":
                 changed = await side.next("device.changed")
@@ -687,6 +691,265 @@ def test_a_notice_reaches_the_robot() -> None:
     run(main)
 
 
+# ---- a robot that lost its data (A device that lost its data, since 3.12) ----
+
+# Its update, holding both of its owner's choices only as its defaults; and as it holds
+# them once it took back those that the cloud keeps.
+DEFAULTED = UpdateState("stable", True, None, None, CHANNELS, ("channel", "automatic"))
+DEFAULTED_SAID = {
+    "channel": "stable",
+    "automatic": True,
+    "channels": ["stable", "beta"],
+    "defaults": ["channel", "automatic"],
+}
+CHOICES = {"update": {"channel": "beta", "automatic": False}}
+TAKEN_BACK = UpdateState("beta", False, None, None, CHANNELS)
+TAKEN_BACK_SAID = {"channel": "beta", "automatic": False, "channels": ["stable", "beta"]}
+
+
+async def defaulted(link: WebSocketCloud, cloud: FakeCloud) -> CloudSide:
+    """The connection of a robot that holds its owner's choices only as its defaults,
+    whose hello names them."""
+    await link.describe(dataclasses.replace(DEVICE, update=DEFAULTED))
+    await link.offer([LAMP], [CHANGED])
+    side = await cloud.connection()
+    assert (await side.next("hello"))["update"] == DEFAULTED_SAID  # whatever its version
+    return side
+
+
+async def taking_back(link: WebSocketCloud) -> UpdateRequest:
+    """The link's request that the robot take back the choices of the cloud's hello."""
+    got = await request(link)
+    assert isinstance(got, UpdateRequest) and got.action is UpdateAction.TAKE_BACK
+    return got
+
+
+@pytest.mark.parametrize("protocol", ["3.11", "3.12"])
+def test_the_update_names_its_defaults_where_the_session_knows_them(protocol: str) -> None:
+    """The robot's hello names its defaults whatever the cloud speaks; a device.changed
+    names them only in a session of 3.12, nor comes for a change only in them before."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(protocol=protocol)
+            await status_where(link, online=True)
+            update = dataclasses.replace(DEFAULTED, channel="beta", defaults=("automatic",))
+            await link.describe(dataclasses.replace(DEVICE, update=update))
+            changed = await side.next("device.changed")
+            assert changed["update"]["channel"] == "beta"
+            assert changed["update"].get("defaults") == (
+                ["automatic"] if protocol == "3.12" else None
+            )
+            update = dataclasses.replace(update, defaults=())
+            await link.describe(dataclasses.replace(DEVICE, update=update, time_zone="UTC"))
+            changed = await side.next("device.changed")
+            if protocol == "3.12":
+                assert changed["update"] == {
+                    "channel": "beta",
+                    "automatic": True,
+                    "channels": ["stable", "beta"],
+                }
+            else:
+                assert "update" not in changed
+
+    run(main)
+
+
+def test_the_robot_takes_its_owners_choices_back_before_it_says_anything_else() -> None:
+    """The choices of the cloud's hello go to the updates module before the robot sends
+    anything; then its update, as it holds them, in a device.changed without reply_to."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(events=("lamp.changed",), choices=CHOICES)
+            got = await taking_back(link)
+            assert got == UpdateRequest(got.id, UpdateAction.TAKE_BACK, None, False, "beta")
+            await link.emit("lamp.changed", {"on": True})  # while it takes them back
+            stale = dataclasses.replace(got, id=f"{got.id}-before")
+            await link.answer(stale, DEFAULTED)  # not the request it waits for
+            await link.answer(got, TAKEN_BACK)
+            await link.answer(got, DEFAULTED)  # answered already: nothing more
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 1, "update": TAKEN_BACK_SAID}
+            assert (await side.next("event"))["seq"] == 2
+            await status_where(link, online=True)
+            # The link holds the robot as it answered: describing it so tells nothing.
+            await link.describe(dataclasses.replace(DEVICE, update=TAKEN_BACK, time_zone="UTC"))
+            assert await side.next("device.changed") == {
+                "type": "device.changed",
+                "seq": 3,
+                "time_zone": "UTC",
+            }
+
+    run(main)
+
+
+def test_the_robot_reports_its_update_after_its_hello_even_unchanged() -> None:
+    """A channel that the robot cannot follow leaves its own, still a default: it reports
+    its update all the same."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(choices={"update": {"channel": "nightly"}})
+            got = await taking_back(link)
+            assert (got.channel, got.automatic) == ("nightly", None)
+            await link.answer(got, DEFAULTED)
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 1, "update": DEFAULTED_SAID}
+
+    run(main)
+
+
+def test_a_resumed_session_takes_the_choices_back_before_it_sends_again() -> None:
+    """A resumed session gives the choices too: the robot takes them back, sends again
+    what the cloud did not receive, and then reports its update."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(events=("lamp.changed",))
+            await status_where(link, online=True)
+            await link.emit("lamp.changed", {"on": True})
+            assert (await side.next("event"))["seq"] == 1
+            side, hello = await reconnection(cloud, side)
+            assert hello["update"] == DEFAULTED_SAID
+            await side.hello(
+                SESSION, resumed=True, received=0, events=("lamp.changed",), choices=CHOICES
+            )
+            got = await taking_back(link)
+            with pytest.raises(TimeoutError):  # nothing sent again before they are taken
+                await side.next(timeout=0.3)
+            await link.answer(got, TAKEN_BACK)
+            assert (await side.next("event"))["seq"] == 1
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 2, "update": TAKEN_BACK_SAID}
+
+    run(main)
+
+
+def test_what_a_resumed_session_numbers_while_it_takes_the_choices_back_goes_in_order() -> None:
+    """An answer to the owner's request from before the connection was lost, numbered
+    while the robot takes the choices back, goes after what is sent again, and before the
+    report of the update: no number is skipped (SES-6)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello()
+            await status_where(link, online=True)
+            asked = await side.send({"type": "update.configure", "automatic": False})
+            owners = await request(link)
+            assert isinstance(owners, UpdateRequest) and owners.action is UpdateAction.CONFIGURE
+            side, _ = await reconnection(cloud, side)
+            await side.hello(SESSION, resumed=True, received=0, sent=1, choices=CHOICES)
+            got = await taking_back(link)
+            await link.answer(owners, TAKEN_BACK)  # meanwhile
+            await link.answer(got, TAKEN_BACK)
+            answered = await side.next("device.changed")
+            assert (answered["seq"], answered["reply_to"]) == (1, asked["seq"])
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 2, "update": TAKEN_BACK_SAID}
+
+    run(main)
+
+
+def test_a_tools_result_while_the_robot_takes_the_choices_back_goes_in_order() -> None:
+    """The result of a call from before the connection was lost, numbered while the
+    robot takes the choices back, goes before the report of the update (SES-6)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello()
+            await status_where(link, online=True)
+            asked = await side.mcp("tools/call", {"name": "lamp.set", "arguments": {"on": True}})
+            call = await request(link)
+            assert isinstance(call, ToolCall)
+            side, _ = await reconnection(cloud, side)
+            await side.hello(SESSION, resumed=True, received=0, sent=1, choices=CHOICES)
+            got = await taking_back(link)
+            await link.reply(call, data={"on": True})  # meanwhile
+            await link.answer(got, TAKEN_BACK)
+            result = await side.next("mcp")
+            assert (result["seq"], result["reply_to"]) == (1, asked["seq"])
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 2, "update": TAKEN_BACK_SAID}
+
+    run(main)
+
+
+def test_a_resume_that_the_take_back_outlasts_ends_as_one_that_lost_too_much() -> None:
+    """What the session numbers while the robot takes the choices back can push out of
+    what it keeps a message that the cloud has not received: the robot ends the session,
+    as when it lost too much before."""
+
+    async def main() -> None:
+        async with robot_and_cloud(replay=1) as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello()
+            await status_where(link, online=True)
+            for n in range(2):
+                await side.mcp(
+                    "tools/call", {"name": "lamp.set", "arguments": {"on": True}}, request=n
+                )
+            calls = [await request(link), await request(link)]
+            side, _ = await reconnection(cloud, side)
+            await link.reply(calls[0], data={"on": True})  # kept, and not received
+            await side.hello(SESSION, resumed=True, received=0, sent=2, choices=CHOICES)
+            got = await taking_back(link)
+            await link.reply(calls[1], data={"on": True})  # meanwhile: it keeps only one
+            await link.answer(got, TAKEN_BACK)
+            assert await side.next("bye") == {"type": "bye", "reason": "resume_failed"}
+            side = await cloud.connection()
+            assert "resume" not in await side.next("hello")
+
+    run(main)
+
+
+def test_a_session_of_3_11_gives_no_choices_back() -> None:
+    """Only a session of 3.12 or later gives choices: a cloud's hello of 3.11 that had
+    them would not be the robot's to take."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(protocol="3.11", choices=CHOICES)
+            await status_where(link, online=True)
+            await side.send({"type": "update.notice", "channel": "beta", "version": "0.9.0"})
+            assert await request(link) == UpdateNotice("beta", "0.9.0")  # no take-back first
+            assert side.pending() == []  # nor any device.changed
+
+    run(main)
+
+
+def test_choices_not_taken_back_in_time_come_as_any_change(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The robot waits ``hello_timeout`` for its updates module; then it goes on, reports
+    its update as it holds it, and the change that the late answer brings comes later."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side = await defaulted(link, cloud)
+            await side.hello(choices=CHOICES)
+            got = await taking_back(link)
+            await status_where(link, online=True)
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 1, "update": DEFAULTED_SAID}
+            await link.answer(got, TAKEN_BACK)  # too late: the change that follows says it
+            assert side.pending() == []
+            await link.describe(dataclasses.replace(DEVICE, update=TAKEN_BACK))
+            changed = await side.next("device.changed")
+            assert changed == {"type": "device.changed", "seq": 2, "update": TAKEN_BACK_SAID}
+
+    with caplog.at_level(logging.WARNING, logger="ai_robot"):
+        run(main)
+    assert "the robot took back none of its owner's choices within 1 s" in caplog.text
+
+
 # ---- staying connected ----
 
 
@@ -784,10 +1047,13 @@ def test_a_session_that_lost_too_much_cannot_resume() -> None:
             for _ in range(3):
                 await side.next("event")
             side, _ = await reconnection(cloud, side)
-            await side.hello(SESSION, resumed=True, received=0)  # it kept only two
+            # It kept only two, and takes back none of the choices of a hello it refuses.
+            await side.hello(SESSION, resumed=True, received=0, choices=CHOICES)
             assert await side.next("bye") == {"type": "bye", "reason": "resume_failed"}
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")
+            with pytest.raises(TimeoutError):
+                await within(link.request(), 0.3)
 
     run(main)
 
@@ -1675,5 +1941,179 @@ def test_a_robot_that_offers_no_conversations_holds_none() -> None:
             )
             await link.listening(False)
             assert link.may_listen is False
+
+    run(main)
+
+
+# ---- the examples (platform/protocols/cloud/examples/) ----
+
+HERE = "test_websocket_cloud.py::"
+REPLAYED = {
+    "fallback.json": HERE + "test_the_fallback_example_runs_as_it_says",
+    "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
+    "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
+}
+# The examples of 3.11 or before, which the link took before its tests replayed examples.
+APART = (
+    "Of 3.11 or before: this file's tests play each of its exchanges apart, with the robot's "
+    "own sessions and numbers, and none replays it whole."
+)
+CONVERSATIONS = (
+    "Of 3.11 or before, with a conversation: test_websocket_conversations.py plays each of "
+    "its exchanges apart, and none replays it whole."
+)
+LEFT_OUT = {
+    "conversation.json": CONVERSATIONS,
+    "errors.json": APART,
+    "first-message.json": APART,
+    "leave.json": APART,
+    "reminder.json": CONVERSATIONS,
+    "resume-after-idle.json": CONVERSATIONS,
+    "resume-in-conversation.json": CONVERSATIONS,
+    "resume.json": APART,
+    "session.json": APART,
+    "takeover.json": APART,
+    "update-requests.json": APART,
+    "update-required.json": APART,
+    "update.json": (
+        "A session of 3.13, whose progress counts each state of an install from 0: it comes "
+        "with the download of docs/decisions/0029-download-then-install.md, and the robot "
+        "speaks 3.12, which streams its update straight to installing."
+    ),
+}
+# What the examples' robot is, and offers: no events, and its conversations over LiveKit.
+EXAMPLE_DEVICE = DeviceInfo(
+    "robot",
+    "concept-v0",
+    ("vi", "en"),
+    "Asia/Ho_Chi_Minh",
+    {SafetyClass.INFORMATIONAL, SafetyClass.SYSTEM},
+)
+EXAMPLE_AUDIO = ConversationAudio(AudioFormat(16000, 1), AudioFormat(16000, 1))
+
+
+def test_every_cloud_link_example_is_replayed() -> None:
+    assert unaccounted("cloud", REPLAYED, LEFT_OUT) == []
+
+
+class Example:
+    """A cloud link example, as the robot plays its part: the cloud's messages as it says
+    them, and the robot's, but for what the robot makes anew, its hello's time and its
+    software's version."""
+
+    def __init__(self, name: str) -> None:
+        path = platform_dir() / "cloud" / "examples" / name
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        self.steps = [step for step in loaded["messages"] if "from" in step]
+
+    def message(self, index: int, side: str) -> dict[str, Any]:
+        step = self.steps[index]
+        assert step["from"] == side, step
+        message: dict[str, Any] = step["message"]
+        return message
+
+    async def cloud(self, side: CloudSide, index: int) -> None:
+        """The cloud's message ``index``, sent as the example has it."""
+        message = self.message(index, "cloud")
+        if message["type"] == "hello" and message["resumed"]:
+            side.received = message["received"]  # the fake counts on from it
+        await side.send(message)
+
+    async def robot(self, side: CloudSide, index: int, said: dict[str, Any] | None = None) -> None:
+        """The robot's message ``index``: the next that it sends, or what it ``said``."""
+        expected = self.message(index, "device")
+        if said is None:
+            said = await side.next(expected["type"])
+        if expected["type"] == "hello":
+            expected, said = made_anew(expected), made_anew(said)
+        assert said == expected
+
+
+def made_anew(hello: dict[str, Any]) -> dict[str, Any]:
+    """A hello without what each robot makes anew."""
+    device = {name: value for name, value in hello["device"].items() if name != "software"}
+    return {**{name: value for name, value in hello.items() if name != "time"}, "device": device}
+
+
+async def example_robot(link: WebSocketCloud, update: UpdateState) -> None:
+    await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=update))
+    await link.offer([], [], conversation=EXAMPLE_AUDIO)
+
+
+def test_the_lost_data_example_runs_as_it_says() -> None:
+    """Its robot holds both choices only as its defaults; the cloud's hello gives them back,
+    and the robot, which its owner has not changed since, takes both."""
+
+    async def main() -> None:
+        example = Example("lost-data.json")
+        async with robot_and_cloud() as (link, cloud):
+            await example_robot(link, DEFAULTED)
+            side = await cloud.connection()
+            await example.robot(side, 0)
+            await example.cloud(side, 1)
+            got = await taking_back(link)
+            assert got == UpdateRequest(got.id, UpdateAction.TAKE_BACK, None, False, "beta")
+            await link.answer(got, TAKEN_BACK)
+            await example.robot(side, 2)
+
+    run(main)
+
+
+def test_the_fallback_example_runs_as_it_says() -> None:
+    """Its robot went back from 0.8.0 to 0.7.2, as shipped: its owner asks for 0.8.0 again,
+    and the install that waits takes the failure's place."""
+
+    async def main() -> None:
+        example = Example("fallback.json")
+        left = Install("0.8.0", InstallState.FAILED, error=InstallError.ROLLED_BACK)
+        async with robot_and_cloud() as (link, cloud):
+            await example_robot(
+                link, dataclasses.replace(DEFAULTED, available="0.8.0", install=left)
+            )
+            side = await cloud.connection()
+            await example.robot(side, 0)
+            await example.cloud(side, 1)
+            await status_where(link, online=True)
+            await example.cloud(side, 2)
+            got = await request(link)
+            assert got == UpdateRequest(got.id, UpdateAction.INSTALL, "0.8.0")
+            waits = Install("0.8.0", InstallState.WAITING, waiting_for=WaitingFor.CHARGER)
+            await link.answer(got, dataclasses.replace(DEFAULTED, available="0.8.0", install=waits))
+            await example.robot(side, 3)
+
+    run(main)
+
+
+def test_the_resume_older_version_example_runs_as_it_says() -> None:
+    """Its robot began the session with a cloud of 3.11, and holds its channel only as its
+    default: its hello of 3.12 names it, and its report in the session, of 3.11, does not.
+    The session's first 12 messages of the robot and 7 of the cloud, before the example
+    begins, are a lamp's time zone changing and the cloud's notices."""
+
+    async def main() -> None:
+        example = Example("resume-older-version.json")
+        resuming = example.message(0, "device")["resume"]
+        update = UpdateState("stable", False, None, None, CHANNELS, ("channel",))
+        async with robot_and_cloud() as (link, cloud):
+            await example_robot(link, update)
+            side = await cloud.connection()
+            await side.next("hello")
+            await side.hello(resuming["session"], protocol="3.11")
+            await status_where(link, online=True)
+            for _ in range(resuming["received"]):
+                await side.send({"type": "update.notice", "channel": "stable", "version": "0.9.0"})
+                assert isinstance(await request(link), UpdateNotice)
+            for zone in ["UTC", "Asia/Ho_Chi_Minh"] * 6:
+                await link.describe(
+                    dataclasses.replace(EXAMPLE_DEVICE, update=update, time_zone=zone)
+                )
+                await side.next("device.changed")
+            side, hello = await reconnection(cloud, side)
+            await example.robot(side, 0, hello)
+            await example.cloud(side, 1)
+            await status_where(link, online=True)
+            offered = dataclasses.replace(update, available="0.9.1")
+            await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=offered))
+            await example.robot(side, 2)
 
     run(main)

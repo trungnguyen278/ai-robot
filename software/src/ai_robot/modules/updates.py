@@ -30,7 +30,9 @@ from ai_robot.messages import (
     UpdateRequested,
     UpdatesChanged,
 )
+from ai_robot.ports.clock import Clock
 from ai_robot.ports.updates import (
+    CHOICES,
     Install,
     InstallError,
     InstallFailed,
@@ -45,6 +47,7 @@ from ai_robot.ports.updates import (
     UpdateRequest,
     UpdateState,
     WaitingFor,
+    is_version,
 )
 
 STATUS_SETTING = "updates.status"
@@ -94,19 +97,37 @@ class UpdatesModule(Module):
     - **It keeps** its owner's choices, an install that waits and the last failed one
       across its restarts (``update_record``), and forgets its owner's choices once the
       robot is no longer bound to them.
+    - **It names its defaults:** the choices that it holds only as its defaults, because
+      it lost its data or was never given them. From its first start or the loss of its
+      data, it installs nothing by itself while it holds one, until it reads a cloud's
+      hello (``CloudStatus``), or until ``defaults_hold`` seconds have passed on a
+      synchronized ``clock`` since the first check that held a release back; and it takes
+      back the choices that the cloud's hello gives (``UpdateAction.TAKE_BACK``)
+      (platform/protocols/cloud/README.md, A device that lost its data;
+      docs/decisions/0029-download-then-install.md, decision 8).
+    - **It sees a fallback:** a robot that starts on an older version than the one it ran
+      last went back to the version before, which reports that version as an install
+      that failed, ``rolled_back`` (Update required, A fallback).
 
     The settings' About section shows how the robot's updates go.
     """
 
-    owns = ("update_channels", "updater", "update_record")
+    owns = ("update_channels", "updater", "update_record", "clock")
 
     def __init__(
-        self, ctx: ModuleContext, *, channel: str, automatic: bool, check_period: float
+        self,
+        ctx: ModuleContext,
+        *,
+        channel: str,
+        automatic: bool,
+        check_period: float,
+        defaults_hold: float,
     ) -> None:
         super().__init__(ctx)
         self.files = self.port("update_channels", UpdateChannels)
         self.updater = self.port("updater", Updater)
         self.record = self.port("update_record", UpdateRecord)
+        self.clock = self.port("clock", Clock)
         if channel not in self.files.channels:
             raise ValueError(f"channel: not one of the channels ({', '.join(self.files.channels)})")
         if not isinstance(automatic, bool):
@@ -114,6 +135,7 @@ class UpdatesModule(Module):
         self.default_channel = channel
         self.default_automatic = automatic
         self.check_period = positive("check_period", check_period)
+        self.defaults_hold = positive("defaults_hold", defaults_hold)
         self.software = software_version()
         self.kept = Kept()  # the owner's choices and the install, as last kept
         self.file: ChannelFile | None = None  # the followed channel's, as last read
@@ -169,20 +191,36 @@ class UpdatesModule(Module):
             self.log.warning("the channel its owner chose is no longer one it can follow")
             kept = dataclasses.replace(kept, channel=None)
         install = kept.install
-        if install is None or newer(install.version, self.software):
-            if install is not None and install.state in UNDER_WAY:
-                # The robot stopped while it installed, or started again on its old version.
-                error = (
-                    InstallError.ROLLED_BACK
-                    if install.state is InstallState.RESTARTING
-                    else InstallError.INSTALL_FAILED
-                )
-                failed = Install(install.version, InstallState.FAILED, install.progress, error)
-                kept = dataclasses.replace(kept, install=failed, origin=None)
-            return kept
-        # The robot runs that version, or a newer one: installed by this install, by hand,
-        # or by an install whose start the record could not keep.
-        return dataclasses.replace(kept, install=None, origin=None)
+        if (
+            install is not None
+            and install.state in UNDER_WAY
+            and newer(install.version, self.software)
+        ):
+            # The robot stopped while it installed, or started again on its old version.
+            error = (
+                InstallError.ROLLED_BACK
+                if install.state is InstallState.RESTARTING
+                else InstallError.INSTALL_FAILED
+            )
+            failed = Install(install.version, InstallState.FAILED, install.progress, error)
+            kept = dataclasses.replace(kept, install=failed, origin=None)
+        elif (
+            kept.software is not None
+            and is_version(self.software)
+            and newer(kept.software, self.software)
+        ):
+            # The version that it ran last stopped starting, and the robot went back to
+            # the version before: that version is its last install (Update required).
+            self.log.warning("version %s stopped starting: the robot went back", kept.software)
+            failed = Install(kept.software, InstallState.FAILED, error=InstallError.ROLLED_BACK)
+            kept = dataclasses.replace(kept, install=failed, origin=None)
+        elif install is not None and not newer(install.version, self.software):
+            # The robot runs that version, or a newer one: installed by this install, by
+            # hand, or by an install whose start the record could not keep.
+            kept = dataclasses.replace(kept, install=None, origin=None)
+        # A run from source has a version that SemVer cannot read: none is known then.
+        software = self.software if is_version(self.software) else None
+        return dataclasses.replace(kept, software=software)
 
     async def run(self) -> None:
         async with asyncio.TaskGroup() as tasks:
@@ -231,10 +269,12 @@ class UpdatesModule(Module):
         """Read the channel's file, and choose again from it: the file, once taken."""
         channel = self.channel
         file = await self._fetch(channel)
+        now = await self._now() if self._holding() else None
         async with self._lock:
             if file is None or channel != self.channel:
                 return None  # a read that fails changes nothing; nor does another channel's
             self.file = file
+            self._count_hold(now)
             self._review()
             self._publish()
             self._consider()
@@ -261,6 +301,15 @@ class UpdatesModule(Module):
             return await self.files.read(channel)
         except Exception:
             self.log.exception("cannot read the %s channel's file", channel)
+            return None
+
+    async def _now(self) -> float | None:
+        """The time, if the robot's clock is synchronized: ``None`` if it is not, or if
+        the system cannot say."""
+        try:
+            return await self.clock.now()
+        except Exception as error:
+            self.log.warning("cannot tell whether the robot's clock is synchronized: %s", error)
             return None
 
     def _reader(self) -> Reader:
@@ -312,10 +361,38 @@ class UpdatesModule(Module):
                 self._queue(required, Origin.REQUIRED)
             elif waiting and self.kept.origin is Origin.OWN:
                 self.kept = dataclasses.replace(self.kept, origin=Origin.REQUIRED)
-        elif free and self.automatic:
+        elif free and self.automatic and not self._holding():
             choice = self._own()
             if choice is not None:
                 self._queue(choice, Origin.OWN)
+
+    def _holding(self) -> bool:
+        """Whether the robot holds back what it would install by itself: while it holds a
+        choice only as its default, from its first start or the loss of its data, until it
+        reads a cloud's hello or the hold's bound passes (A device that lost its data,
+        Before a cloud's hello)."""
+        return self.kept.holding and (self.kept.channel is None or self.kept.automatic is None)
+
+    def _count_hold(self, now: float | None) -> None:
+        """Count the hold, at a check that read the channel's file at ``now``: from the
+        first check that held back a release, and only on a synchronized clock, until
+        ``defaults_hold`` has passed (ADR-0029, decision 8)."""
+        install = self.kept.install
+        free = install is None or install.state is InstallState.FAILED
+        if now is None or not (self._holding() and free and self.automatic):
+            return
+        if self._own() is None:
+            return  # nothing that it would install by itself waits on the hold
+        since = self.kept.holding_since
+        if since is None or since > now:  # the first it holds back; or a clock set ahead
+            self.kept = dataclasses.replace(self.kept, holding_since=now)
+        elif now - since >= self.defaults_hold:
+            self.log.info("no cloud's hello within %g s: the robot updates by itself", now - since)
+            self._end_hold()
+
+    def _end_hold(self) -> None:
+        """The hold ends, for good: it comes back only with another loss of data."""
+        self.kept = dataclasses.replace(self.kept, holding=False, holding_since=None)
 
     def _own(self) -> Release | None:
         """What the robot installs by itself: of what passes and whose phase takes it in,
@@ -495,20 +572,35 @@ class UpdatesModule(Module):
                     self._drop()
                     self.kept = dataclasses.replace(self.kept, skipped=request.version)
             case UpdateAction.CONFIGURE:
-                channel = request.channel
-                if channel is not None and channel not in self.files.channels:
+                if request.channel is not None and request.channel not in self.files.channels:
                     return Refusal.UNKNOWN_CHANNEL
-                if request.automatic is not None:
-                    self.kept = dataclasses.replace(self.kept, automatic=request.automatic)
-                    waiting = install is not None and install.state is InstallState.WAITING
-                    if not request.automatic and waiting and origin is Origin.OWN:
-                        self._drop()
-                if channel is not None:
-                    moved = channel != self.channel
-                    self.kept = dataclasses.replace(self.kept, channel=channel)
-                    if moved:
-                        self._moved()
+                self._configure(request.channel, request.automatic)
+            case UpdateAction.TAKE_BACK:
+                # Of what the cloud's hello gives, each choice that the robot still holds
+                # only as its default; a channel that it cannot follow leaves its own, still
+                # a default (A device that lost its data). The hello ends the hold.
+                channel = request.channel
+                if self.kept.channel is not None or channel not in self.files.channels:
+                    channel = None
+                automatic = request.automatic if self.kept.automatic is None else None
+                self._configure(channel, automatic)
+                self._end_hold()
         return None
+
+    def _configure(self, channel: str | None, automatic: bool | None) -> None:
+        """Take the owner's ``channel`` and ``automatic`` switch, each if given, as
+        ``update.configure`` sets them (Update requests)."""
+        install, origin = self.kept.install, self.kept.origin
+        if automatic is not None:
+            self.kept = dataclasses.replace(self.kept, automatic=automatic)
+            waiting = install is not None and install.state is InstallState.WAITING
+            if not automatic and waiting and origin is Origin.OWN:
+                self._drop()
+        if channel is not None:
+            moved = channel != self.channel
+            self.kept = dataclasses.replace(self.kept, channel=channel)
+            if moved:
+                self._moved()
 
     async def _on_notice(self, message: UpdateNoticed) -> None:
         notice = message.notice
@@ -520,6 +612,8 @@ class UpdatesModule(Module):
 
     async def _on_status(self, message: CloudStatus) -> None:
         async with self._lock:
+            if message.online and self.kept.holding:
+                self._end_hold()  # the robot has read a cloud's hello
             required, self.required = self.required, message.update_required
             if self.required and not required:
                 self.kept = dataclasses.replace(self.kept, skipped=None)
@@ -606,6 +700,7 @@ class UpdatesModule(Module):
             None if offer is None else offer.version,
             install,
             self.files.channels,
+            tuple(name for name in CHOICES if getattr(self.kept, name) is None),
         )
 
     async def _keep(self) -> None:

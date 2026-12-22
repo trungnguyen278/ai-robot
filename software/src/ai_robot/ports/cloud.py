@@ -398,7 +398,9 @@ class Cloud(Port):
         """Wait for the next call from the cloud, or the cancellation of one; or the
         next request of the robot's owner about its updates, or notice of a release on
         its channel (platform/protocols/cloud/README.md, Update requests and Update
-        notices), which only a cloud that speaks them sends."""
+        notices), which only a cloud that speaks them sends; or the owner's choices that
+        the cloud's hello gives back, to take back before the robot sends anything else
+        (``UpdateAction.TAKE_BACK``, A device that lost its data)."""
 
     @abstractmethod
     async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:

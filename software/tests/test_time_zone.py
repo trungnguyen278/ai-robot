@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""The robot's time zone: kept in memory by the simulated adapter, and the system's
-through systemd-timedated, on a private D-Bus with a fake timedated (local_dbus.py)."""
+"""The robot's time zone and its clock: simulated, and the system's through
+systemd-timedated, on a private D-Bus with a fake timedated (local_dbus.py)."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from local_dbus import private_bus
 
+from ai_robot.adapters.sim.clock import SimClock
 from ai_robot.adapters.sim.time_zone import SimTimeZone
 
 
@@ -85,5 +87,50 @@ def test_a_robot_polkit_does_not_allow_cannot_set_it(bus: str) -> None:
             with pytest.raises(OSError, match=r"refused the time zone: .*AccessDenied"):
                 await zone.set("Europe/Paris")
             assert service.zone == "UTC"
+
+    asyncio.run(main())
+
+
+# ---- the clock, which says the time once the system synchronized it ----
+
+
+def test_the_simulated_clock_says_the_time_only_while_synchronized() -> None:
+    async def main() -> None:
+        clock = SimClock(synchronized=False)
+        assert await clock.now() is None
+        clock.synchronized, clock.ahead = True, 3600.0
+        now = await clock.now()
+        assert now is not None and abs(now - 3600.0 - time.time()) < 1.0
+
+    asyncio.run(main())
+
+
+def test_the_simulated_clock_takes_only_true_or_false() -> None:
+    with pytest.raises(ValueError, match="synchronized must be true or false"):
+        SimClock(synchronized=1)  # type: ignore[arg-type]
+
+
+def test_timedated_says_the_time_once_the_clock_is_synchronized(bus: str) -> None:
+    async def main() -> None:
+        from dbus_fast import Variant
+
+        from ai_robot.adapters.timedated.clock import TimedatedClock
+
+        async with started(bus) as (service, _):
+            clock = TimedatedClock(bus=bus)
+            await clock.open()
+            try:
+                assert await clock.now() is None
+                service.synchronized = Variant("b", True)
+                now = await clock.now()
+                assert now is not None and abs(now - time.time()) < 1.0
+                service.synchronized = Variant("s", "yes")
+                with pytest.raises(OSError, match="NTPSynchronized is not true or false"):
+                    await clock.now()
+                await service.stop()  # no timedated on the bus: the system cannot say
+                with pytest.raises(OSError, match=r"Properties\.Get failed"):
+                    await clock.now()
+            finally:
+                await clock.close()
 
     asyncio.run(main())

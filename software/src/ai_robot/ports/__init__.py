@@ -24,6 +24,7 @@ from ai_robot.ports.body import (
     Safety,
 )
 from ai_robot.ports.camera import Camera, Frame
+from ai_robot.ports.clock import Clock
 from ai_robot.ports.cloud import (
     CallCancelled,
     Capability,
@@ -122,6 +123,7 @@ PORT_TYPES: dict[str, type[Port]] = {
     "network": Network,
     "daylight": Daylight,
     "time_zone": TimeZone,
+    "clock": Clock,
     "drive": DriveBase,
     "joints": Joints,
     "range": RangeSensor,
@@ -142,6 +144,7 @@ __all__ = [
     "CallCancelled",
     "Camera",
     "Capability",
+    "Clock",
     "Close",
     "Cloud",
     "CloudPart",

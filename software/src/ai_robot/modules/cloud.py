@@ -146,7 +146,9 @@ class CloudModule(Module):
       (``UpdateRequested``), whose answer the link sends in the order of the changes it
       tells with it; a robot that reports no updates refuses them (``not_supported``),
       and one whose updates module does not answer within ``call_timeout`` answers
-      ``internal``. The cloud's notices of a release go to it too (``UpdateNoticed``).
+      ``internal``. The owner's choices that the cloud's hello gives back go the same way,
+      before the link sends anything else (``UpdateAction.TAKE_BACK``; A device that lost
+      its data). The cloud's notices of a release go to it too (``UpdateNoticed``).
     - ``CloudStatus`` tells the other modules when a session opens and closes, whether
       it has conversations, and whether the cloud requires an update.
     - The robot's ``identity`` proves who it is when the link asks the server for its
