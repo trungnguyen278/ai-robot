@@ -77,6 +77,7 @@ A failing check is a finding; fix it before reading further.
 - A page that drives the robot by touch must not be framed by another site, which would lay it under a decoy (clickjacking): every response of its server says `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, from the response hook, so that a 403 and a file carry them too.
 - A network's name is bytes, and may hold a NUL byte, which no D-Bus string can (dbus-fast raises `InvalidMessageError`) and no text the robot sends may hold. Show it with `ports.network.shown_name`, and send it as bytes or `ssid_hex`.
 - What a receiver holds is bounded by what was announced, before it appends: count bytes, not fragments, and let an empty fragment cost nothing. Fragments also fit the longest attribute value, 512 bytes, at any MTU.
+- An address that a redirect gives expires: a GitHub release asset answers with a signed link of about an hour, and RAUC's streaming kept it for every later request (ADR-0029). A download asks the original address again at each attempt, and resumes with `If-Match` and the strong tag that began the file, never `If-Range`, which GitHub ignored.
 
 ### Python modules (`software/src/ai_robot/`)
 
@@ -145,6 +146,8 @@ A failing check is a finding; fix it before reading further.
 - A unit tied to another follows every way the other one goes: a restart, a stop, and a stop then a start, which is how snapd refreshes a snap. `PartOf=` passes stops and restarts but never a start, and systemd does not restart a unit that a job stopped (`Restart=`), so the other unit must want it (`Wants=`, in a drop-in on its unit).
 - Leaving a group (`gpasswd --delete`) reaches no process already running: a login reads its groups once (initgroups(3)), and its processes, the user's systemd manager among them, keep them until they end. A set-up that removes a group says to end the user's sessions, and its check reads `/proc/*/status`.
 - A design that needs a part in its power-on state at each boot names what resets the part. A restart of the Pi resets its processor, and not by itself a chip on the header: a TPM's platform hierarchy, once turned off, may still be off in the next boot (ADR-0026).
+- A time that the robot keeps across restarts is recorded and compared only on a synchronized clock, `NTPSynchronized` of `org.freedesktop.timedate1`, which chrony sets through the kernel's maximum error: a Pi 5 without an RTC battery boots behind, and a start judged then shortens a bound, or ends it at once. That a bound ended stays recorded, so that a clock that goes back never revives it (ADR-0029).
+- A system daemon's work goes on when only the robot's service restarts: at start, a record of work that began is read against the daemon's own state, as RAUC's `Operation`, then the slot's `status`, before it is taken for a power cut (ADR-0029).
 
 ### Tests
 
