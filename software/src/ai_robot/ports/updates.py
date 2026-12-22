@@ -32,7 +32,8 @@ class InstallState(StrEnum):
 
     WAITING = "waiting"  # told to install, it waits for a state it judges safe (SEC-8)
     DOWNLOADING = "downloading"  # it downloads the update, to install it next
-    INSTALLING = "installing"  # it installs it: the robot streams it, so it starts here
+    # It writes the update, held whole: straight here when the robot holds it already.
+    INSTALLING = "installing"
     RESTARTING = "restarting"  # into the new version, on trial
     FAILED = "failed"  # and its error says why
 
@@ -236,28 +237,63 @@ class InstallFailed(Exception):
 
 
 class Updater(Port):
-    """Installs a release as RAUC does (docs/decisions/0014-updates.md): it streams the
-    release's bundle into the slot that is not running, after checking its signature,
-    that it is for this robot, and that its version is the release's and above the
-    robot's software (platform/protocols/updates/README.md, Trusting an update); the
-    next start then tries that slot.
+    """Installs a release in two steps (docs/decisions/0014-updates.md, as
+    docs/decisions/0029-download-then-install.md amends it):
 
-    RAUC's D-Bus interface starts an install (``InstallBundle``), says how far it is
-    (``Progress``) and when it is done (``Completed``), and has no way to stop one: an
-    install that has started goes on until it is done or fails
+    - **It downloads** the release's bundle whole, into a file of its own, which it checks
+      against the release's size and SHA-256 (platform/protocols/updates/README.md,
+      Trusting an update). It holds one release's download at a time, across pauses and
+      restarts, and keeps beside it what it needs to go on from it (ADR-0029, decisions 2
+      and 4).
+    - **It writes** the file as RAUC installs one, into the slot that is not running,
+      after checking its signature, that it is for this robot, and that its version is
+      the release's and above the robot's software; the next start then tries that slot.
+
+    RAUC's D-Bus interface starts a write (``InstallBundle``), says how far it is
+    (``Progress``) and when it is done (``Completed``), and has no way to stop one: a
+    write that has started goes on until it is done or fails
     (https://rauc.readthedocs.io/en/latest/reference.html, read 2026-12-04). The robot
-    therefore cancels only an install that waits, which has not reached the updater.
-    """
+    therefore pauses only a download, and cancels only an install that waits."""
 
     @abstractmethod
-    async def install(self, release: Release, progress: Callable[[int], None]) -> None:
-        """Install ``release``, telling ``progress`` how far it is, in whole percent, as
-        it changes. Returns once the release is written and will start at the next
-        restart; raises ``InstallFailed`` if it cannot be."""
+    async def held(self, release: Release) -> int:
+        """How much of ``release``'s bundle the robot holds, in whole percent, rounded
+        down: 100 once it is whole and checked, so that its install goes straight to the
+        write; 0 for none, as when the download held is another release's."""
+
+    @abstractmethod
+    async def download(self, release: Release, progress: Callable[[int], None]) -> None:
+        """Download what the robot does not hold yet of ``release``'s bundle, telling
+        ``progress`` how much it holds, in whole percent, as it changes; a download of
+        another release takes the place of the one held. Returns once the bundle is whole
+        and checked; raises ``InstallFailed`` (``download_failed``, ``invalid_update``)
+        if it cannot be. Cancelled, it stops and keeps what it holds: a pause, which the
+        next call goes on from."""
+
+    @abstractmethod
+    async def discard(self) -> None:
+        """Delete the download held, whole or not, if any: no install wants it now."""
+
+    @abstractmethod
+    async def write(self, release: Release, progress: Callable[[int], None]) -> None:
+        """Write ``release``, whose bundle the robot holds whole, telling ``progress`` how
+        far the write is, in whole percent, as it changes. Returns once the release is
+        written and will start at the next restart, its download deleted; raises
+        ``InstallFailed`` (``invalid_update``, ``install_failed``) if it cannot be. A
+        write that has begun goes on, even when the call is cancelled."""
+
+    @abstractmethod
+    async def written(self, version: str, progress: Callable[[int], None]) -> bool:
+        """How the write of ``version``, which began before the robot started, ended
+        (ADR-0029, decision 5): it waits for one that still goes on, as when only the
+        robot's service restarted, telling ``progress`` how far it is; then whether the
+        version is written, to start at the next restart, or ``False`` if a cut, of the
+        power or of the updater, stopped the write. Raises ``InstallFailed``
+        (``install_failed``) for a write that failed."""
 
     @abstractmethod
     async def restart(self) -> None:
-        """Restart the robot into the release just installed, on trial."""
+        """Restart the robot into the release just written, on trial."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +311,10 @@ class Kept:
     gave it (A device that lost its data, Before a cloud's hello; ADR-0029, decision 8).
     And the version that it ran last (``software``), so that a robot that went back to
     the version before sees it (Update required, A fallback): ``None`` if none is known,
-    as after a run from source, whose version SemVer cannot read."""
+    as after a run from source, whose version SemVer cannot read. And the version whose
+    write a cut stopped once (``cut``), which the robot writes again in its next safe
+    state, while that install waits or is under way: a second cut fails it (ADR-0029,
+    decision 5)."""
 
     channel: str | None = None
     automatic: bool | None = None
@@ -285,6 +324,7 @@ class Kept:
     holding: bool = True
     holding_since: float | None = None
     software: str | None = None
+    cut: str | None = None
 
     def __post_init__(self) -> None:
         if self.channel is not None and not CHANNEL.fullmatch(self.channel):
@@ -308,6 +348,8 @@ class Kept:
                 raise ValueError("only a hold that goes on starts, at a time since the epoch")
         if self.software is not None and not is_version(self.software):
             raise ValueError("the version that the robot ran last must be SemVer's")
+        if self.cut is not None and not is_version(self.cut):
+            raise ValueError("the version whose write a cut stopped must be SemVer's")
 
 
 class UpdateRecord(Port):

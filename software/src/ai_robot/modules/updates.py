@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -69,11 +70,18 @@ WAITS = {
 # Under way: an install in these states can no longer be cancelled or replaced.
 UNDER_WAY = frozenset({InstallState.DOWNLOADING, InstallState.INSTALLING, InstallState.RESTARTING})
 
+WHOLE = 100  # percent of a bundle that the robot holds whole
+
 # Failures that the same release would meet again: its bundle is not valid, or it did not
 # start. The robot takes only a newer version by itself after them (ADR-0014).
 LASTING = frozenset({InstallError.INVALID_UPDATE, InstallError.ROLLED_BACK})
 
 M = TypeVar("M", bound=Message)
+
+
+def whole_percent(value: object) -> bool:
+    """Whether what the updater said is a whole percent, from 0 to 100."""
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= WHOLE
 
 
 class UpdatesModule(Module):
@@ -92,6 +100,13 @@ class UpdatesModule(Module):
       (ADR-0014, decision 7). An install that its owner asks for waits only for it to be
       idle; one that the cloud requires installs by itself, whatever the switch, the
       phase or a cancel, idle on its charger.
+    - **It downloads, then writes:** an install downloads the release whole, then writes
+      it, and goes straight to the write when the robot holds it whole already. It pauses
+      a download once the robot leaves the state that it judges safe: the install waits
+      again, and goes on from what the robot holds once back in that state. A write that
+      a cut stopped, it writes again, once (docs/decisions/0029-download-then-install.md,
+      decisions 3 and 5; platform/protocols/cloud/README.md, Updates). ``progress``
+      counts each of the two from 0 to 100.
     - **It answers its owner's requests** at once (``UpdateRequested``), with its
       ``update`` as the request leaves it, or a refusal (``UpdatesChanged``).
     - **It keeps** its owner's choices, an install that waits and the last failed one
@@ -146,11 +161,15 @@ class UpdatesModule(Module):
         self.required = False  # the cloud requires an update
         self.update: UpdateState | None = None  # as the cloud sees it, once said
         self._saved: Kept | None = None  # what the record holds
-        self._checks = 0  # the periodic reads of the channel's file so far
-        self._failed_at = 0  # the periodic reads before the last install failed
+        # The check period that the robot is in, from the first, which begins as it
+        # starts: a failure waits for the next, the start's included, so that one found at
+        # start is not tried again at once (ADR-0029, decision 5: a second cut fails).
+        self._checks = 1
+        self._failed_at = 0  # the check period in which the last install failed
         self._stopping = False
         self._lock = asyncio.Lock()  # one change at a time
         self._installing: asyncio.Task[None] | None = None
+        self._download: str | None = None  # the version whose download the robot may hold
         self._reads: set[asyncio.Task[Any]] = set()
         self._subscriptions: list[Subscription[Any]] = []
         self._requests = self._subscribe(UpdateRequested)
@@ -179,6 +198,9 @@ class UpdatesModule(Module):
     async def start(self) -> None:
         self._saved = await self.record.load()
         self.kept = self._settle(self._saved)
+        self._download = self._wanted()
+        if self._download is None:
+            await self._discard()  # one that no install wants, as one left by a power cut
         await self._keep()
         about = SettingKind.INFO, SettingSection.ABOUT
         self.settings.add(Setting(STATUS_SETTING, *about, "Updates", self._text(self._state())))
@@ -196,14 +218,18 @@ class UpdatesModule(Module):
             and install.state in UNDER_WAY
             and newer(install.version, self.software)
         ):
-            # The robot stopped while it installed, or started again on its old version.
-            error = (
-                InstallError.ROLLED_BACK
-                if install.state is InstallState.RESTARTING
-                else InstallError.INSTALL_FAILED
-            )
-            failed = Install(install.version, InstallState.FAILED, install.progress, error)
-            kept = dataclasses.replace(kept, install=failed, origin=None)
+            if install.state is InstallState.DOWNLOADING:
+                # A restart pauses a download, which goes on from what the robot holds in
+                # its next safe state (ADR-0029, decision 3).
+                waits = Install(install.version, InstallState.WAITING)
+                kept = dataclasses.replace(kept, install=waits)
+            elif install.state is InstallState.RESTARTING:
+                # The robot started again on its old version: the new one did not start.
+                failed = Install(
+                    install.version, InstallState.FAILED, error=InstallError.ROLLED_BACK
+                )
+                kept = dataclasses.replace(kept, install=failed, origin=None)
+            # A write that began: the updater says how it ended (``_written``).
         elif (
             kept.software is not None
             and is_version(self.software)
@@ -223,6 +249,11 @@ class UpdatesModule(Module):
         return dataclasses.replace(kept, software=software)
 
     async def run(self) -> None:
+        install = self.kept.install
+        if install is not None and install.state is InstallState.INSTALLING:
+            self._installing = start_task(
+                self._written(install.version), "settling an update's write", self.log
+            )
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._check())
             tasks.create_task(self._follow(self._requests, self._on_request))
@@ -253,9 +284,9 @@ class UpdatesModule(Module):
 
     async def _check(self) -> None:
         while True:
-            self._checks += 1
             await self._read()
             await asyncio.sleep(self.check_period)
+            self._checks += 1
 
     def _read_soon(self, announced: str | None = None) -> None:
         """Read the channel's file now, without holding up what asked for it: after a
@@ -444,8 +475,8 @@ class UpdatesModule(Module):
             return WaitingFor.CHARGER
         return None
 
-    def _consider(self) -> None:
-        """Start the install that waits, if the robot is in a state to."""
+    def _consider(self) -> bool:
+        """Start the install that waits, if the robot is in a state to: whether it did."""
         install = self.kept.install
         if (
             self._stopping
@@ -456,40 +487,40 @@ class UpdatesModule(Module):
             or self._waiting_for() is not None
             or (self._installing is not None and not self._installing.done())
         ):
-            return
+            return False
         self._installing = start_task(
             self._install(self.release, self.kept.origin), "installing an update", self.log
         )
+        return True
 
     async def _install(self, release: Release, origin: Origin | None) -> None:
         try:
-            if not await self._begin(release, origin):
+            state = await self._begin(release, origin)
+            if state is None:
                 return
+            if state is InstallState.DOWNLOADING and not await self._downloaded(release):
+                return
+            progress = functools.partial(self._progress, InstallState.INSTALLING)
             try:
-                await self.updater.install(release, self._progress)
+                await self.updater.write(release, progress)
             except InstallFailed as error:
-                await self._fail(release, error.error)
+                await self._fail(release.version, error.error)
                 return
             except Exception:
-                self.log.exception("the updater failed to install version %s", release.version)
-                await self._fail(release, InstallError.INSTALL_FAILED)
+                self.log.exception("the updater failed to write version %s", release.version)
+                await self._fail(release.version, InstallError.INSTALL_FAILED)
                 return
-            async with self._lock:
-                self.kept = dataclasses.replace(
-                    self.kept, install=Install(release.version, InstallState.RESTARTING)
-                )
-                self._publish()
-                await self._keep()
-            await self.updater.restart()
+            await self._restart(release.version)
         finally:
-            async with self._lock:
-                self._installing = None
-                self._consider()
+            await self._done()
 
-    async def _begin(self, release: Release, origin: Origin | None) -> bool:
+    async def _begin(self, release: Release, origin: Origin | None) -> InstallState | None:
         """Start the install of ``release``, after reading the file again, but for one
-        that the cloud requires (Reading the file): whether it started."""
+        that the cloud requires (Reading the file): with its download, from what the robot
+        holds of it, or straight with its write, if the robot holds it whole. The state
+        that it started in; ``None`` if it did not start."""
         file = None if origin is Origin.REQUIRED else await self._fetch(self.channel)
+        held = await self._held(release)
         async with self._lock:
             if file is not None and file.channel == self.channel:
                 self.file = file
@@ -503,32 +534,157 @@ class UpdatesModule(Module):
                 and self._known()
                 and self._waiting_for() is None
             )
+            state = None
             if started:
-                installing = Install(release.version, InstallState.INSTALLING, 0)
-                self.kept = dataclasses.replace(self.kept, install=installing)
+                if held == WHOLE:
+                    state, begun = InstallState.INSTALLING, 0
+                else:
+                    state, begun = InstallState.DOWNLOADING, held
+                self.kept = dataclasses.replace(
+                    self.kept, install=Install(release.version, state, begun)
+                )
             self._publish()
             await self._keep()
-            return started
+            return state
 
-    def _progress(self, percent: int) -> None:
-        install = self.kept.install
-        if install is None or install.state is not InstallState.INSTALLING:
+    async def _held(self, release: Release) -> int:
+        """How much of ``release``'s bundle the robot holds, in whole percent: none if the
+        updater cannot say."""
+        try:
+            held = await self.updater.held(release)
+        except Exception:
+            self.log.exception("cannot tell how much of version %s it holds", release.version)
+            return 0
+        if not whole_percent(held):
+            self.log.error("the updater says no whole percent of version %s", release.version)
+            return 0
+        return held
+
+    async def _downloaded(self, release: Release) -> bool:
+        """Download ``release`` whole, then go on to its write: whether it did. A pause
+        cancels it."""
+        progress = functools.partial(self._progress, InstallState.DOWNLOADING)
+        try:
+            await self.updater.download(release, progress)
+        except InstallFailed as error:
+            await self._fail(release.version, error.error)
+            return False
+        except Exception:
+            self.log.exception("the updater failed to download version %s", release.version)
+            await self._fail(release.version, InstallError.DOWNLOAD_FAILED)
+            return False
+        async with self._lock:
+            install = self.kept.install
+            whole = (
+                install is not None
+                and install.state is InstallState.DOWNLOADING
+                and install.version == release.version
+            )
+            if whole:
+                writes = Install(release.version, InstallState.INSTALLING, 0)
+                self.kept = dataclasses.replace(self.kept, install=writes)
+                self._publish()
+                await self._keep()
+            return whole
+
+    async def _written(self, version: str) -> None:
+        """Settle the write of ``version`` that began before the robot started (ADR-0029,
+        decision 5): written, the robot restarts into it; stopped by a cut, it writes it
+        again in its next safe state, once."""
+        try:
+            progress = functools.partial(self._progress, InstallState.INSTALLING)
+            try:
+                written = await self.updater.written(version, progress)
+            except InstallFailed as error:
+                await self._fail(version, error.error)
+                return
+            except Exception:
+                self.log.exception("cannot tell how the write of version %s ended", version)
+                await self._fail(version, InstallError.INSTALL_FAILED)
+                return
+            if written:
+                await self._restart(version)
+            else:
+                await self._cut(version)
+        finally:
+            await self._done()
+
+    async def _cut(self, version: str) -> None:
+        """A cut stopped the write of ``version``: the install waits again, which writes it
+        again from what the robot holds, but fails once a cut stopped it before (Updates,
+        A pause)."""
+        if self.kept.cut == version:
+            self.log.warning("a cut stopped the write of version %s once more", version)
+            await self._fail(version, InstallError.INSTALL_FAILED)
             return
-        if install.progress != percent:
+        async with self._lock:
+            self.log.warning("a cut stopped the write of version %s: it writes it again", version)
+            waits = Install(version, InstallState.WAITING)
+            self.kept = dataclasses.replace(self.kept, install=waits, cut=version)
+            # Its release, from the file read last: a read while the write went on, as the
+            # start's, chose none for an install under way.
+            self._review()
+            self._publish()
+            await self._keep()
+
+    async def _restart(self, version: str) -> None:
+        """``version`` is written: the robot restarts into it, on trial."""
+        async with self._lock:
+            restarts = Install(version, InstallState.RESTARTING)
+            self.kept = dataclasses.replace(self.kept, install=restarts)
+            self._publish()
+            await self._keep()
+        await self.updater.restart()
+
+    async def _done(self) -> None:
+        """The install's task ends: another may start."""
+        async with self._lock:
+            self._installing = None
+            self._consider()
+
+    def _progress(self, state: InstallState, percent: int) -> None:
+        """How far the install is in ``state``, while it is there: told only as it rises,
+        so at most 101 times each time the install enters a state, whatever the updater
+        says (Updates, ``progress``). What is no whole percent is left out, since raising
+        would go into the updater's own code, as a signal's handler."""
+        install = self.kept.install
+        if install is None or install.state is not state:
+            return
+        if not whole_percent(percent):
+            self.log.error("the updater tells no whole percent of how far it is")
+            return
+        if install.progress is None or percent > install.progress:
             self.kept = dataclasses.replace(
                 self.kept, install=dataclasses.replace(install, progress=percent)
             )
             self._publish()
 
-    async def _fail(self, release: Release, error: InstallError) -> None:
+    def _pause(self) -> None:
+        """Pause a download once the robot is no longer in the state that it judges safe:
+        the updater keeps what it holds, and the install waits again, to go on from there
+        (ADR-0029, decision 3; Updates, A pause)."""
+        install = self.kept.install
+        if (
+            install is None
+            or install.state is not InstallState.DOWNLOADING
+            or self._waiting_for() is None
+        ):
+            return
+        if self._installing is not None:
+            self._installing.cancel()
+        self.log.info("the download of version %s pauses", install.version)
+        self.kept = dataclasses.replace(
+            self.kept, install=Install(install.version, InstallState.WAITING)
+        )
+
+    async def _fail(self, version: str, error: InstallError) -> None:
         async with self._lock:
-            install = self.kept.install
-            progress = None if install is None else install.progress
-            failed = Install(release.version, InstallState.FAILED, progress, error)
+            # Its progress counted a state that it has left (Updates, ``progress``).
+            failed = Install(version, InstallState.FAILED, error=error)
             self.release = None
             self.kept = dataclasses.replace(self.kept, install=failed, origin=None)
             self._failed_at = self._checks
-            self.log.warning("version %s did not install: %s", release.version, error)
+            self.log.warning("version %s did not install: %s", version, error)
             self._review()
             self._publish()
             await self._keep()
@@ -638,14 +794,23 @@ class UpdatesModule(Module):
     async def _on_interaction(self, message: InteractionChanged) -> None:
         async with self._lock:
             self.idle = message.state is InteractionState.IDLE
-            self._publish()
-            self._consider()
+            self._changed()
+            await self._keep()
 
     async def _on_battery(self, message: BatteryReport) -> None:
         async with self._lock:
             self.charging = message.status.charging is True
+            self._changed()
+            await self._keep()
+
+    def _changed(self) -> None:
+        """The robot's state changed: a download pauses outside the state that the robot
+        judges safe, and the install that waits starts in it. One that starts says nothing
+        until it has read the file again, and then how it starts, as the cloud link's
+        examples number its reports (platform/protocols/cloud/examples/update.json)."""
+        self._pause()
+        if not self._consider():
             self._publish()
-            self._consider()
 
     async def _on_binding(self, message: BindingChanged) -> None:
         async with self._lock:
@@ -705,18 +870,51 @@ class UpdatesModule(Module):
 
     async def _keep(self) -> None:
         """Keep what the robot keeps of its updates, across restarts, if it changed: but
-        an install's progress, which only the cloud needs."""
-        kept, install = self.kept, self.kept.install
+        an install's progress, which only the cloud needs. Then let go of a download that
+        no install wants."""
+        cut, install = self.kept.cut, self.kept.install
+        if cut is not None and (
+            install is None
+            or install.version != cut
+            or install.state in (InstallState.FAILED, InstallState.RESTARTING)
+        ):
+            self.kept = dataclasses.replace(self.kept, cut=None)  # that install has ended
+        kept = self.kept
         if install is not None and install.state is not InstallState.FAILED:
             kept = dataclasses.replace(kept, install=dataclasses.replace(install, progress=None))
-        if kept == self._saved:
-            return
+        if kept != self._saved:
+            try:
+                await self.record.save(kept)
+            except OSError as error:
+                self.log.error("cannot keep what the robot keeps of its updates: %s", error)
+            else:
+                self._saved = kept
+        wanted = self._wanted()
+        if self._download is not None and wanted != self._download:
+            await self._discard()
+        self._download = wanted
+
+    def _wanted(self) -> str | None:
+        """The version whose download the robot keeps (ADR-0029, decision 4): that of the
+        install that waits or is under way; or of one that failed in a way that the next
+        check may try again, while the robot may install it by itself and the file read
+        last still offers it."""
+        install = self.kept.install
+        if install is None:
+            return None
+        if install.state is not InstallState.FAILED:
+            return install.version
+        if install.error in LASTING or not (self.automatic or self.required):
+            return None
+        if self.file is not None and self._listed(install.version) is None:
+            return None
+        return install.version
+
+    async def _discard(self) -> None:
         try:
-            await self.record.save(kept)
-        except OSError as error:
-            self.log.error("cannot keep what the robot keeps of its updates: %s", error)
-        else:
-            self._saved = kept
+            await self.updater.discard()
+        except Exception:
+            self.log.exception("cannot delete the download that no install wants")
 
     def _show(self) -> None:
         if self.update is not None:
