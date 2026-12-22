@@ -26,6 +26,12 @@ level = "INFO"
 
 [app]
 shutdown_step_timeout = 5.0  # seconds each step of the shutdown may take before it is skipped
+# Seconds before a part that did not open, and that the robot runs without, is tried
+# again: its identity (docs/decisions/0026, decision 7). The first wait is short, since a
+# TPM whose driver loads late comes within seconds of the start. It doubles after each
+# failure up to the longest, at which a part that is broken costs one try a minute.
+reopen_first = 1.0
+reopen_max = 60.0
 
 # `ai-robot provision`: sets the robot up on a developer's own ai-cloud, without Bluetooth,
 # playing the owner's app against the cloud's development sign-in (docs/decisions/0024).
@@ -109,6 +115,10 @@ attempts = 20  # failed attempts with the code after which set-up closes, as in 
 idle = 120.0  # seconds a session may stay silent before it ends
 join_timeout = 60.0  # seconds joining a Wi-Fi network may take
 bind_timeout = 120.0  # seconds after set-up the screen waits for the server to accept the robot
+# Seconds the screen says that the robot cannot be set up, when its owner asks for set-up in
+# the settings and its identity did not open: the longest that Material shows a short
+# message (material-components-web, packages/mdc-snackbar/constants.ts), as [modules.reset] note.
+note = 10.0
 # What the QR code holds: {setup} stands for the set-up string. An address around it,
 # once the app has one, lets a phone's camera open the app.
 link = "{setup}"
@@ -330,6 +340,10 @@ bus = "system"  # the D-Bus systemd is on; tests give another bus's address
 # systemd's factory reset service, which says whether the system can reset now
 # (systemd-factory-reset(8)); tests give another socket.
 varlink = "/run/systemd/io.systemd.FactoryReset"
+# Seconds it may take to answer, before the robot says that it cannot reset now: as long as
+# systemd's own clients wait (v259, src/libsystemd/sd-varlink/sd-varlink.c,
+# VARLINK_DEFAULT_TIMEOUT_USEC).
+varlink_timeout = 45.0
 # The ID the kernel gives each boot (sd_id128_get_boot(3)): the robot keeps the boot in
 # which it asked for the reset, so that it never asks again if the system did not reset.
 boot_id = "/proc/sys/kernel/random/boot_id"

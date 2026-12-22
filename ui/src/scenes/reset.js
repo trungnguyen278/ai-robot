@@ -21,10 +21,10 @@ const WORDS = {
   leaving: 'Leaving your home',
   erasing: 'Erasing',
 };
-// Notes that stand out: what happened or what to do, then a line under it.
+// Notes that stand out: what happened or what to do, then the lines under it.
 const NOTES = {
   not_left: ['Remove me in the app', 'I could not leave your home'],
-  refused: ['I cannot reset now', 'Nothing was changed'],
+  refused: ['I cannot reset now', 'Nothing was changed', 'Try again later'],
 };
 
 const state = (data) => (STATES.includes(data.state) ? data.state : 'erasing');
@@ -37,11 +37,11 @@ export default {
   draw(ctx, t, { alpha, data }) {
     const now = state(data);
     if (Object.hasOwn(NOTES, now)) {
-      const [act, why] = NOTES[now];
+      const [act, ...lines] = NOTES[now];
       ctx.globalAlpha = alpha;
       text(ctx, act, -10, -8, 22, { weight: 600 });
       ctx.globalAlpha = alpha * 0.65;
-      text(ctx, why, -10, 24, 13, { weight: 500 });
+      lines.forEach((line, i) => text(ctx, line, -10, 24 + 20 * i, 13, { weight: 500 }));
       return;
     }
     spinner(ctx, -10, -10, 34, t, alpha);

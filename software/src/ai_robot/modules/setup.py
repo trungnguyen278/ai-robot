@@ -134,9 +134,10 @@ class SetupModule(Module):
       closed: the robot starts again as a new one once erased
       (docs/decisions/0023-factory-reset.md).
     - **No identity.** A robot whose identity did not open, as ``cloud`` says, cannot
-      sign its registration: set-up never opens, and a robot that is not set up says
-      why on its screen, out of service until it restarts
-      (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
+      sign its registration: set-up does not open, and a robot that is not set up says
+      why on its screen, out of service until its identity opens
+      (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7). One that is set up
+      says it for ``note`` seconds when its owner asks for set-up in the settings.
     """
 
     owns = ("setup_link", "network")
@@ -150,6 +151,7 @@ class SetupModule(Module):
         idle: float,
         join_timeout: float,
         bind_timeout: float,
+        note: float,
         link: str,
     ) -> None:
         super().__init__(ctx)
@@ -160,6 +162,7 @@ class SetupModule(Module):
         self.idle = positive("idle", idle)
         self.join_timeout = positive("join_timeout", join_timeout)
         self.bind_timeout = positive("bind_timeout", bind_timeout)
+        self.note = positive("note", note)
         if LINK_PLACEHOLDER not in link:
             raise ValueError(f"link must contain {LINK_PLACEHOLDER}, got {link!r}")
         longest = link.replace(
@@ -200,6 +203,7 @@ class SetupModule(Module):
         self.is_open = False
         self._deadline = 0.0  # when set-up closes, if no session runs
         self._connecting_until: float | None = None  # after a registration, while unbound
+        self._note_until: float | None = None  # while it says that it cannot be set up
         self._registered = False  # a registration was signed during this opening
         self.failures = 0
         self.discriminator = ""
@@ -314,8 +318,8 @@ class SetupModule(Module):
         data: dict[str, Any] | None
         if self._resetting():
             data = None
-        elif self.unidentified and self.bound is False:
-            data = {"state": "unavailable"}  # out of service: no set-up without an identity
+        elif self.unidentified and (self.bound is False or self._note_until is not None):
+            data = {"state": "unavailable"}  # no set-up without an identity
         elif self.is_open and self._session is not None and self._session.stage is Stage.OPEN:
             data = {"state": "connected"}
         elif self.is_open and self._secret is not None:
@@ -351,14 +355,15 @@ class SetupModule(Module):
     async def _watch_binding(self) -> None:
         while True:
             change = await self._bindings.get()
-            was = self.bound
+            # Unbound since before: set-up opened then, if the robot had its identity.
+            unbound = self.bound is False and not self.unidentified
             self.robot_id, self.bound = change.robot, change.bound
             self.unidentified = change.robot is None
             if change.bound:
                 self._connecting_until = None
                 if self.is_open and self._session is None:
                     await self._close()
-            elif was is not False:  # unbound now: set-up opens by itself
+            elif not unbound:  # unbound now, or with its identity now: set-up opens by itself
                 await self._open()
             self._show()
 
@@ -386,7 +391,12 @@ class SetupModule(Module):
             self.settings.update("setup.network", await self._network_text())
 
     async def _start_from_settings(self, _: None) -> None:
-        await self._open()
+        if self.unidentified:
+            self._note_until = self._now() + self.note
+            self._show()
+            self._changed.set()
+        else:
+            await self._open()
 
     async def _network_text(self) -> str:
         """The network the robot is on, as the settings show it."""
@@ -434,7 +444,8 @@ class SetupModule(Module):
                 future.set_result(applied)
 
     async def _watch_time(self) -> None:
-        """Closes set-up when its time is up, and ends the wait for the server."""
+        """Closes set-up when its time is up, and ends the wait for the server, and the
+        note that the robot cannot be set up."""
         while True:
             self._changed.clear()
             now = self._now()
@@ -451,6 +462,12 @@ class SetupModule(Module):
                     self._show()
                     continue
                 timeout = self._connecting_until - now
+            elif self._note_until is not None:
+                if now >= self._note_until:
+                    self._note_until = None
+                    self._show()
+                    continue
+                timeout = self._note_until - now
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(timeout):
                     await self._changed.wait()

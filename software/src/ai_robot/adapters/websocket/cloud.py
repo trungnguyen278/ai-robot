@@ -164,6 +164,7 @@ class WebSocketCloud(Cloud):
         self.room_factory: Any = ConversationRoom  # tests replace it
         self._http: aiohttp.ClientSession | None = None
         self._numbers = itertools.count(1)
+        self._identified = asyncio.Event()
         self._described = asyncio.Event()
         self._offered = asyncio.Event()
         # Events that happened while no connection carried a session: (name, data, when).
@@ -217,6 +218,7 @@ class WebSocketCloud(Cloud):
 
     async def identify(self, identity: Identity) -> None:
         self.identity = identity
+        self._identified.set()
 
     async def serve(self, server: str) -> None:
         self.server = check_url("server", server, ("https", "http"))
@@ -402,6 +404,7 @@ class WebSocketCloud(Cloud):
     async def _run(self) -> None:
         """Connect, hold the session, and connect again after a loss, until ``close``: no
         error ends it, since nothing else would connect the robot again."""
+        await self._identified.wait()  # it may come late, or never (Module.optional)
         await self._described.wait()
         await self._offered.wait()
         while not self._closing:
@@ -480,10 +483,8 @@ class WebSocketCloud(Cloud):
 
     async def _connect(self) -> Ending:
         """One connection: get a token, open the WebSocket, and hold the session on it."""
-        if self.identity is None:
-            raise NoToken("no identity to prove the robot's to the server")
         assert self._http is not None and self._token_schema is not None
-        assert self.schema is not None
+        assert self.schema is not None and self.identity is not None
         token = await access_token(
             self._http, self.server, self.identity, self._token_schema, self.connect_timeout
         )

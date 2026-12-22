@@ -9,6 +9,7 @@ from ai_robot.core.checks import positive
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.messages import (
+    BindingChanged,
     HomeLeft,
     ResetStage,
     Resetting,
@@ -25,6 +26,20 @@ ACTION = "reset.factory"
 SCENE = "reset"  # the screen's scene, which says how the reset goes (protocol/screen)
 REFUSED = "refused"  # its state when the system cannot reset the robot now
 
+# What the owner reads before Erase, on a robot that has its identity, and on one whose
+# identity did not open, which could neither leave its home nor be set up again
+# (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7).
+CONFIRM = (
+    "The robot forgets its Wi-Fi networks, its name and its settings, and leaves your home.",
+    "It then starts as a new robot, to set up again.",
+    "This cannot be undone.",
+)
+CONFIRM_UNIDENTIFIED = (
+    "The robot forgets its Wi-Fi networks, its name and its settings.",
+    "A part inside it is not responding: until it responds, the robot cannot be set up again.",
+    "This cannot be undone.",
+)
+
 
 class ResetModule(Module):
     """Erases the robot when its owner asks, in its settings, and starts it again as a
@@ -32,6 +47,8 @@ class ResetModule(Module):
 
     - **Asking.** The settings' About section ends with "Reset to factory settings". A
       second screen says what goes and that it cannot be undone, with Cancel and Erase.
+      On a robot whose identity did not open, as ``cloud`` says (``BindingChanged``), it
+      also says that the robot cannot be set up again as it is.
     - **Refused.** If the system cannot reset the robot now, nothing changes: the screen
       says so for ``note`` seconds, and the owner may ask again
       (docs/decisions/0028-a-second-reset-goes-on.md).
@@ -54,6 +71,7 @@ class ResetModule(Module):
         self.note = positive("note", note)
         self.reset = self.port("factory_reset", FactoryReset)
         self._left = self.bus.subscribe(HomeLeft)
+        self._bindings = self.bus.subscribe(BindingChanged)
         self.settings = SettingsHost(self)
         self.settings.add(
             Setting(
@@ -63,12 +81,7 @@ class ResetModule(Module):
                 "Reset to factory settings",
                 help="Erases the robot, to give it away or set it up anew",
                 confirm="Reset to factory settings?",
-                confirm_lines=(
-                    "The robot forgets its Wi-Fi networks, its name and its settings, "
-                    "and leaves your home.",
-                    "It then starts as a new robot, to set up again.",
-                    "This cannot be undone.",
-                ),
+                confirm_lines=CONFIRM,
                 confirm_label="Erase",
                 closes=True,
             ),
@@ -89,10 +102,19 @@ class ResetModule(Module):
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.settings.serve())
             tasks.create_task(self._go())
+            tasks.create_task(self._watch_identity())
 
     async def stop(self) -> None:
         self.settings.close()
         self._left.close()
+        self._bindings.close()
+
+    async def _watch_identity(self) -> None:
+        """Say what a reset would leave, before the owner erases the robot."""
+        async for change in self._bindings:
+            if not self._began:  # one cut short is not offered again
+                lines = CONFIRM if change.robot is not None else CONFIRM_UNIDENTIFIED
+                self.settings.change(ACTION, confirm_lines=lines)
 
     async def _on_erase(self, _: None) -> None:
         self._asked.set()

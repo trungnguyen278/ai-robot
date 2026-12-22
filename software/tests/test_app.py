@@ -15,7 +15,7 @@ from ai_robot.adapters import ADAPTERS
 from ai_robot.app import App, ModuleError
 from ai_robot.core.config import ConfigError, load_config
 from ai_robot.core.module import Module, ModuleContext
-from ai_robot.messages import BatteryReport, RestartRequested, SoundLevel
+from ai_robot.messages import BatteryReport, PortOpened, RestartRequested, SoundLevel
 from ai_robot.modules import MODULES
 from ai_robot.ports import Color, Lights
 
@@ -39,10 +39,12 @@ def run_until(app: App, done: Callable[[], bool], timeout: float = 10.0) -> None
 
         async def watch() -> None:
             began = time.monotonic()
-            while not done():
-                assert time.monotonic() - began < timeout, "the robot did not get going"
-                await asyncio.sleep(0.01)
-            stop.set()
+            try:
+                while not done():
+                    assert time.monotonic() - began < timeout, "the robot did not get going"
+                    await asyncio.sleep(0.01)
+            finally:
+                stop.set()  # also on a failure, or the robot runs on and the test hangs
 
         watcher = asyncio.create_task(watch())
         await app.run(stop)
@@ -52,14 +54,19 @@ def run_until(app: App, done: Callable[[], bool], timeout: float = 10.0) -> None
 
 
 class RecordingLights(Lights):
-    def __init__(self, *, events: list[str], fails: bool = False) -> None:
+    def __init__(
+        self, *, events: list[str], fails: bool = False, errors: list[str] | None = None
+    ) -> None:
         self.events = events
         self.fails = fails  # to open, as a part that does not answer
+        self.errors = errors or []  # of the first attempts to open, one each
 
     async def open(self) -> None:
         self.events.append("open lights")
         if self.fails:
             raise OSError("the lights do not answer")
+        if self.errors:
+            raise OSError(self.errors.pop(0))
 
     async def close(self) -> None:
         self.events.append("close lights")
@@ -114,7 +121,17 @@ class LightsOptional(Recorder):
 
     async def start(self) -> None:
         self.events.append("with lights" if self.opened("lights") else "without lights")
+        self.ports_opened = self.bus.subscribe(PortOpened)
         await super().start()
+
+    async def run(self) -> None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._listen())
+            await super().run()
+
+    async def _listen(self) -> None:
+        opened = await self.ports_opened.get()
+        self.events.append(f"{opened.port} opened: {self.opened('lights')}")
 
 
 class Needy(Recorder):
@@ -145,7 +162,7 @@ def config(
     tables = {name: {"events": events, **settings.get(name, {})} for name in enabled}
     return {
         "robot": {"display_name": "Robot", "kind": "robot", "model": "concept-v0"},
-        "app": {"shutdown_step_timeout": timeout},
+        "app": {"shutdown_step_timeout": timeout, "reopen_first": 30.0, "reopen_max": 60.0},
         "modules": {"enabled": enabled, **tables},
         "ports": {"lights": {"adapter": "recording", "events": events}},
     }
@@ -207,6 +224,42 @@ def test_a_port_its_module_runs_without_does_not_stop_the_robot(
     events.clear()
     run(App(config(events, ["first"])), 0.05)
     assert events[:3] == ["open lights", "with lights", "start first"]
+
+
+def test_a_port_its_module_runs_without_is_tried_again_until_it_opens(
+    events: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Ever less often, each failure logged when it says something new; then its module
+    learns that it opened, and it is closed as any other."""
+    waits: list[float] = []
+    sleep = asyncio.sleep
+
+    async def skipped(delay: float, *args: Any) -> None:
+        task = asyncio.current_task()
+        if task is not None and task.get_name() == "opening port lights":
+            waits.append(delay)
+            delay = 0
+        await sleep(delay, *args)
+
+    monkeypatch.setattr(asyncio, "sleep", skipped)
+    monkeypatch.setitem(MODULES, "first", LightsOptional)
+    table = config(events, ["first", "second"])
+    table["app"].update(reopen_first=1.0, reopen_max=5.0)
+    table["ports"]["lights"]["errors"] = ["no answer", *["no driver"] * 3, "busy"]
+    app = App(table)
+    caplog.set_level("INFO")
+    run_until(app, lambda: "lights opened: True" in events)
+    assert waits == [1.0, 2.0, 4.0, 5.0, 5.0]
+    assert events.count("open lights") == 6
+    assert events[-3:] == ["stop second", "stop first", "close lights"]
+    assert app.unopened == set()
+    said = [r.getMessage() for r in caplog.records if "port 'lights'" in r.getMessage()]
+    assert said == [
+        "port 'lights' did not open; its module runs without it: no answer",
+        "port 'lights' still does not open: no driver",
+        "port 'lights' still does not open: busy",
+        "port 'lights' has opened",
+    ]
 
 
 def test_a_port_its_module_needs_stops_the_robot_if_it_does_not_open(
@@ -393,14 +446,18 @@ def test_a_slow_stop_does_not_block_the_shutdown(
     assert "stopping module 'second' took more than" in caplog.text
 
 
-def test_the_robots_name_and_the_shutdown_timeout_are_required(events: list[str]) -> None:
+def test_the_robots_name_and_the_applications_times_are_required(events: list[str]) -> None:
     settings = config(events, ["first"])
     with pytest.raises(ConfigError, match=r"robot\.display_name must be the name shown"):
         App({**settings, "robot": {}}).build()
-    for timeout in (0, -1, "5", True):
-        broken = {**settings, "app": {"shutdown_step_timeout": timeout}}
-        with pytest.raises(ConfigError, match=r"app\.shutdown_step_timeout must be a positive"):
-            App(broken).build()
+    for key in ("shutdown_step_timeout", "reopen_first", "reopen_max"):
+        for value in (0, -1, "5", True, None, float("inf")):
+            broken = {**settings, "app": {**settings["app"], key: value}}
+            with pytest.raises(ConfigError, match=rf"app\.{key} must be a positive"):
+                App(broken).build()
+    shorter = {**settings["app"], "reopen_first": 5.0, "reopen_max": 4.0}
+    with pytest.raises(ConfigError, match=r"app\.reopen_max must be at least"):
+        App({**settings, "app": shorter}).build()
 
 
 def test_errors_while_stopping_are_logged(

@@ -33,6 +33,6 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md), [0026](0026-a-reset-clears-the-tpm.md) and [0028](0028-a-second-reset-goes-on.md) | 2026-11-19 |
 | [0024](0024-provisioning-for-development.md) | Setting the robot up on a developer's own cloud, without Bluetooth: `ai-robot provision` | Accepted | 2026-12-03 |
 | [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; amended by [0026](0026-a-reset-clears-the-tpm.md); revised 2026-12-15 and 2026-12-16 | 2026-12-14 |
-| [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted; amended by [0027](0027-trials-rehearse-the-reset.md); revised 2026-12-16 | 2026-12-15 |
+| [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted; amended by [0027](0027-trials-rehearse-the-reset.md); revised 2026-12-16 and 2026-12-22 | 2026-12-15 |
 | [0027](0027-trials-rehearse-the-reset.md) | An update's trial rehearses the reset and judges the TPM by the boot that installed it; a clear once made is owed no more | Accepted | 2026-12-16 |
-| [0028](0028-a-second-reset-goes-on.md) | A second reset goes on; a reset the system refuses changes nothing, and the screen says so | Accepted | 2026-12-20 |
+| [0028](0028-a-second-reset-goes-on.md) | A second reset goes on; a reset the system refuses changes nothing, and the screen says so | Accepted; revised 2026-12-22 | 2026-12-20 |

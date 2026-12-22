@@ -38,8 +38,9 @@ from ai_robot.messages import (
     SceneRequest,
     ScreenHeld,
     ScreenTouched,
+    SettingOffered,
 )
-from ai_robot.modules.reset import ACTION, REFUSED, SCENE
+from ai_robot.modules.reset import ACTION, CONFIRM, CONFIRM_UNIDENTIFIED, REFUSED, SCENE
 from ai_robot.modules.screen import SLEEP_SETTING
 from ai_robot.modules.settings import PANEL
 from ai_robot.ports.factory_reset import ResetRefused, Restart
@@ -178,6 +179,35 @@ def test_the_owner_resets_the_robot_from_its_settings(shipped_config: Path, tmp_
         assert shown == [(SCENE, {"state": "leaving"}), (SCENE, {"state": "erasing"})]
 
     asyncio.run(seen())
+
+
+def test_a_robot_without_its_identity_says_what_a_reset_would_leave(
+    shipped_config: Path, tmp_path: Path
+) -> None:
+    """Before Erase, it says that it could not be set up again, and it can be erased all
+    the same; once its identity opens, it promises a new robot again."""
+    robot = Robot(shipped_config, tmp_path)
+    keep(robot.state / "binding.json", {"server": SERVER, "bound": True})
+    keep(robot.identity, "damaged")
+    robot.table["app"].update(reopen_first=0.05, reopen_max=0.05)
+    robot.build()
+
+    async def lines() -> tuple[str, ...]:
+        item = (await robot.open_settings()).item(ACTION)
+        assert item is not None
+        return item.confirm_lines
+
+    async def owner(_: asyncio.Event) -> None:
+        while await lines() != CONFIRM_UNIDENTIFIED:
+            pass
+        robot.identity.unlink()  # its part answers now: the next try finds its place free
+        while await lines() != CONFIRM:
+            pass
+        robot.bus.publish(PanelAction(PANEL, ACTION))
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+    assert not any("set up again" in line for line in CONFIRM_UNIDENTIFIED if "cannot" not in line)
 
 
 def test_a_reset_the_system_refuses_is_said_and_changes_nothing(
@@ -319,6 +349,23 @@ def test_a_reset_cut_short_goes_on_at_the_next_start(
         assert all(scene is None for scene, _ in scenes_of(await taken(robot.scenes), "setup"))
 
     asyncio.run(seen())
+
+
+def test_a_reset_cut_short_is_not_offered_again(shipped_config: Path, tmp_path: Path) -> None:
+    """Nor on a robot whose identity did not open, whose reset reads otherwise."""
+    robot = Robot(shipped_config, tmp_path)
+    keep(robot.record, {"resetting": True})
+    keep(robot.identity, "damaged")
+    robot.build()
+    offers = robot.bus.subscribe(SettingOffered)
+
+    async def owner(_: asyncio.Event) -> None:
+        pass  # the robot goes on by itself
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+    offered = {message.setting.name for message in asyncio.run(taken(offers))}
+    assert "cloud.robot" in offered and ACTION not in offered
 
 
 def test_a_value_kept_for_the_reset_does_not_reset(
@@ -673,13 +720,14 @@ async def systemd_on(bus: str, folder: Path) -> AsyncIterator[Any]:
         await manager.stop()
 
 
-def systemd_reset(bus: str, folder: Path) -> Any:
+def systemd_reset(bus: str, folder: Path, *, timeout: float = TIMEOUT) -> Any:
     from ai_robot.adapters.systemd.factory_reset import SystemdFactoryReset
 
     return SystemdFactoryReset(
         record=str(folder / "state" / "resetting.json"),
         bus=bus,
         varlink=str(folder / "varlink"),
+        varlink_timeout=timeout,
         boot_id=str(folder / "boot_id"),
     )
 
@@ -825,6 +873,23 @@ def test_a_factory_reset_service_that_does_not_answer_is_no_yes(
             with pytest.raises(ResetRefused, match=error):
                 await within(reset.erase(), TIMEOUT)
             assert systemd.calls == []
+
+    asyncio.run(main())
+
+
+def test_a_factory_reset_service_that_never_replies_is_refused(bus: str, tmp_path: Path) -> None:
+    """It takes the call, and says nothing more: the robot waits as long as its
+    configuration says, and no longer."""
+
+    async def main() -> None:
+        async with systemd_on(bus, tmp_path) as systemd:
+            systemd.service.reply = b"{"  # no message's end
+            reset = systemd_reset(bus, tmp_path, timeout=0.2)
+            began = asyncio.get_running_loop().time()
+            with pytest.raises(ResetRefused, match=UNREACHED):
+                await within(reset.check(), TIMEOUT)
+            assert 0.1 < asyncio.get_running_loop().time() - began < 5
+            assert systemd.service.calls == ["io.systemd.FactoryReset.GetFactoryResetMode"]
 
     asyncio.run(main())
 

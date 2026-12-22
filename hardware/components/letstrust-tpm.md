@@ -41,6 +41,7 @@
 | 26 | GPIO7, SPI0 CE1 | CS# |
 
 - In `config.txt`: `dtoverlay=tpm-slb9670`. The kernel then offers `/dev/tpm0` and `/dev/tpmrm0`; the robot uses `/dev/tpmrm0`, through the kernel's resource manager.
+- On the kernel's command line (`cmdline.txt`): `systemd.tpm2_wait=1`. systemd then waits for the TPM's device early in the boot (`tpm2.target`), and the robot's service starts after it (`tools/pi/kiosk/ai-robot.service`). systemd waits by itself only for a TPM that the firmware found, and the Pi's firmware looks for none. If the TPM never comes, the boot goes on after systemd's limit for a device, `DefaultDeviceTimeoutSec=`, 90 s unless the image sets another.
 
 ## Notes for this robot
 
@@ -64,5 +65,6 @@
 - [LetsTrust TPM — buyzero (pi3g)](https://buyzero.de/products/letstrust-hardware-tpm-trusted-platform-module)
 - [LetsTrust TPM for Raspberry Pi — The Pi Hut](https://thepihut.com/products/letstrust-tpm-for-raspberry-pi)
 - [OPTIGA TPM SLB 9672 TPM2.0 data sheet, revision 1.1, 2023-04-27 — Infineon (via DigiKey)](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7160/SLB9672XU20FW1612XTMA1.pdf)
+- systemd v259: [systemd-tpm2-generator(8)](https://github.com/systemd/systemd/blob/v259/man/systemd-tpm2-generator.xml) with [its source](https://github.com/systemd/systemd/blob/v259/src/tpm2-setup/tpm2-generator.c), [`tpm2.target`](https://github.com/systemd/systemd/blob/v259/units/tpm2.target), systemd.special(7) and systemd-system.conf(5) — read 2026-12-22.
 - [Overlay README](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/README) and [`tpm-slb9670-overlay.dts`](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/tpm-slb9670-overlay.dts) — raspberrypi/linux, branch rpi-6.12.y
 - [`TPM_reset_with_GPIO.sh` — LetsTrust repository](https://github.com/PaulKissinger/LetsTrust/blob/master/Scripts/TPM_reset_with_GPIO.sh)

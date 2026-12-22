@@ -40,6 +40,7 @@ from ai_robot.messages import (
     ConversationToCloud,
     LocaleChanged,
     MicrophonesChanged,
+    PortOpened,
     RegistrationRequested,
     RegistrationSigned,
     RobotEvent,
@@ -823,6 +824,43 @@ def test_without_its_identity_the_robot_has_no_cloud_and_says_why() -> None:
                 assert (answer.registration, answer.error) == (None, refusal)
                 assert store.binding == Binding(None, bound) and cloud.server is None
                 assert identity.asked == []  # the robot asks nothing of a part that did not open
+
+    asyncio.run(main())
+
+
+def test_once_its_identity_opens_the_robot_has_its_cloud_and_set_up() -> None:
+    """No restart: About shows the identifier, the link has who the robot is, the other
+    modules learn it, and a registration is signed."""
+
+    async def main() -> None:
+        for bound in (True, False):
+            bus, cloud, identity = Bus(), SimCloud(), SimIdentity()
+            cloud.knows_robot = bound
+            bindings = bus.subscribe(BindingChanged)
+            offered = bus.subscribe(SettingOffered)
+            store = SimBindingStore(bound=bound)
+            ports = {"cloud": cloud, "identity": identity, "binding": store}
+            module = CloudModule(
+                context("cloud", bus, ports, unopened={"identity"}),
+                allowed_classes=["informational"],
+                call_timeout=TIMEOUT,
+            )
+            async with running(module):
+                assert await within(bindings.get(), TIMEOUT) == BindingChanged(None, bound)
+                while offered.pending:
+                    await offered.get()
+                bus.publish(PortOpened("lights"))  # another module's
+                await until(lambda module=module: not module.opened_ports.pending)
+                await identity.open()
+                bus.publish(PortOpened("identity"))
+                robot = await identity.robot_id()
+                assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, bound)
+                row = (await within(offered.get(), TIMEOUT)).setting
+                assert (row.name, row.value, row.help) == ("cloud.robot", robot, None)
+                assert cloud.identity is identity
+                if not bound:
+                    answer = await signed(bus, "https://cloud.example")
+                    assert answer.registration is not None and answer.error is None
 
     asyncio.run(main())
 

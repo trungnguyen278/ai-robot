@@ -70,7 +70,11 @@ class SettingsHost:
 
     def update(self, name: str, value: Any) -> None:
         """Tell the settings module a new value, or a line's new text."""
-        setting = dataclasses.replace(self._settings[name], value=value)
+        self.change(name, value=value)
+
+    def change(self, name: str, **fields: Any) -> None:
+        """Tell the settings module what changed of a setting, such as its ``help``."""
+        setting = dataclasses.replace(self._settings[name], **fields)
         if setting != self._settings[name]:
             self._settings[name] = setting
             self._publish(setting)

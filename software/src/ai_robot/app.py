@@ -15,7 +15,7 @@ from ai_robot.core.bus import Bus, Subscription
 from ai_robot.core.config import ConfigError, get_table
 from ai_robot.core.factory import create, import_object
 from ai_robot.core.module import Module, ModuleContext, RobotInfo
-from ai_robot.messages import RestartRequested
+from ai_robot.messages import PortOpened, RestartRequested
 from ai_robot.modules import MODULES
 from ai_robot.ports import Port
 
@@ -43,9 +43,12 @@ class App:
         self.bus = Bus()
         self.robot = RobotInfo(display_name="", kind="", model="")
         self.shutdown_timeout = 0.0  # seconds for each step of the shutdown, once built
+        # Seconds before an optional port that did not open is tried again: the first wait,
+        # which doubles after each failure, and the longest, once built.
+        self.reopen_first = self.reopen_max = 0.0
         self.adapters: dict[str, Port] = {}
         self.modules: list[Module] = []
-        # The optional ports that did not open: their modules run without them.
+        # The optional ports that have not opened: their modules run without them.
         self.unopened: set[str] = set()
         self._optional: set[str] = set()  # the ports whose modules run without them
         self.restart = False  # a module asked to start the robot again
@@ -73,16 +76,11 @@ class App:
         if not isinstance(model, str) or not DEVICE_MODEL.match(model):
             raise ConfigError(f"robot.model must be its model's name, got {model!r}")
         robot = RobotInfo(display_name=name, kind=kind, model=model)
-        timeout = app_table.get("shutdown_step_timeout")
-        if not (
-            isinstance(timeout, int | float)
-            and not isinstance(timeout, bool)
-            and math.isfinite(timeout)
-            and timeout > 0
-        ):
-            raise ConfigError(
-                f"app.shutdown_step_timeout must be a positive number of seconds, got {timeout!r}"
-            )
+        timeout = _seconds(app_table, "shutdown_step_timeout")
+        reopen_first = _seconds(app_table, "reopen_first")
+        reopen_max = _seconds(app_table, "reopen_max")
+        if reopen_max < reopen_first:
+            raise ConfigError("app.reopen_max must be at least app.reopen_first")
 
         enabled = _module_names(modules_table, "enabled")
         # What a profile, or one machine, leaves out, without repeating the whole list.
@@ -131,7 +129,8 @@ class App:
 
         self.robot, self.adapters, self.modules = robot, adapters, modules
         self._optional = {port for cls in classes.values() for port in cls.optional}
-        self.shutdown_timeout = float(timeout)
+        self.shutdown_timeout = timeout
+        self.reopen_first, self.reopen_max = reopen_first, reopen_max
         self._built = True
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -166,6 +165,10 @@ class App:
                 asyncio.create_task(_run_module(module), name=f"module {module.name}")
                 for module in self.modules
             ]
+            tasks += [
+                asyncio.create_task(self._reopen(port, opened), name=f"opening port {port}")
+                for port in sorted(self.unopened)
+            ]
             if await _until_stopped(tasks, halt, timeout):
                 await halt.wait()  # every module has returned: wait until stopped
         finally:
@@ -194,7 +197,8 @@ class App:
         """Open every adapter, then start every module, recording each success. A port
         that does not open stops the robot, unless its module runs without it: then the
         robot starts all the same (docs/decisions/0026-a-reset-clears-the-tpm.md,
-        decision 7), and its adapter, which holds nothing, is never closed."""
+        decision 7), its adapter, which holds nothing, is not closed, and ``run`` tries it
+        again."""
         for port, adapter in self.adapters.items():
             try:
                 await adapter.open()
@@ -211,6 +215,25 @@ class App:
             except Exception as error:
                 raise ModuleError(f"module {module.name!r} failed to start") from error
             started.append(module)
+
+    async def _reopen(self, port: str, opened: list[Port]) -> None:
+        """Try the optional port ``port``, which did not open, until it opens, ever less
+        often, then tell its module. A failure is logged when it says something new."""
+        adapter, wait, logged = self.adapters[port], self.reopen_first, ""
+        while port in self.unopened:
+            await asyncio.sleep(wait)
+            wait = min(2 * wait, self.reopen_max)
+            try:
+                await adapter.open()
+            except Exception as error:
+                if str(error) != logged:
+                    logged = str(error)
+                    log.warning("port %r still does not open: %s", port, error)
+                continue
+            opened.append(adapter)
+            self.unopened.discard(port)
+            log.info("port %r has opened", port)
+            self.bus.publish(PortOpened(port))
 
 
 async def _run_module(module: Module) -> None:
@@ -280,6 +303,19 @@ async def _cleanup(step: Coroutine[Any, Any, None], what: str, timeout: float) -
         log.error("%s took more than %s s; moving on", what, timeout)
     elif not task.cancelled() and task.exception() is not None:
         log.error("error while %s", what, exc_info=task.exception())
+
+
+def _seconds(app_table: Mapping[str, Any], key: str) -> float:
+    """The time at ``app.<key>``."""
+    value = app_table.get(key)
+    if not (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        raise ConfigError(f"app.{key} must be a positive number of seconds, got {value!r}")
+    return float(value)
 
 
 def _module_names(modules_table: Mapping[str, Any], key: str) -> list[str]:
