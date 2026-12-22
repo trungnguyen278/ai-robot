@@ -36,4 +36,4 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted; amended by [0027](0027-trials-rehearse-the-reset.md); revised 2026-12-16 and 2026-12-22 | 2026-12-15 |
 | [0027](0027-trials-rehearse-the-reset.md) | An update's trial rehearses the reset and judges the TPM by the boot that installed it; a clear once made is owed no more | Accepted | 2026-12-16 |
 | [0028](0028-a-second-reset-goes-on.md) | A second reset goes on; a reset the system refuses changes nothing, and the screen says so | Accepted; revised 2026-12-22 | 2026-12-20 |
-| [0029](0029-download-then-install.md) | An update is downloaded whole, then installed; installs held after a loss of data wait 7 days at most | Accepted | 2026-12-22 |
+| [0029](0029-download-then-install.md) | An update is downloaded whole, then installed; installs held after a loss of data wait 7 days at most | Accepted; revised 2026-12-22 | 2026-12-22 |
