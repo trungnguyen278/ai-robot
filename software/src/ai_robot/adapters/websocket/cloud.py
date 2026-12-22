@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import json
 import logging
@@ -31,6 +32,7 @@ import aiohttp
 from ai_robot import software_version
 from ai_robot.adapters.websocket.connection import (
     LEAVE_SINCE,
+    LOST_DATA_SINCE,
     NOT_IN_TIME,
     PROTOCOL,
     REPLACED,
@@ -63,7 +65,13 @@ from ai_robot.ports.cloud import (
     check_url,
 )
 from ai_robot.ports.identity import Identity
-from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
+from ai_robot.ports.updates import (
+    Refusal,
+    UpdateAction,
+    UpdateNotice,
+    UpdateRequest,
+    UpdateState,
+)
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +85,8 @@ TERMS = ("protocol", "device", "conversations", "media")
 # not know: a device.changed carries them only in a session of 3.9 or later (Updates).
 SINCE_REQUESTS = ("channels",)
 INSTALL_SINCE_REQUESTS = ("waiting_for",)
+# The field of update that the cloud of each version before 3.12 does not know (Updates).
+SINCE_LOST_DATA = ("defaults",)
 # Why the robot refuses an owner's update request, in the error's message: for people
 # who read the cloud's logs (Update requests).
 REFUSALS = {
@@ -185,6 +195,10 @@ class WebSocketCloud(Cloud):
         self._leave_refusals = 0  # leaves the cloud failed, for the backoff before the next
         self._asking: asyncio.TimerHandle | None = None  # the next leave, after a refusal
         self._hurry = asyncio.Event()  # the next attempt to connect skips the backoff
+        self._take_backs = itertools.count(1)
+        # While the robot takes back the choices that the cloud's hello gave: the request's
+        # id, and its answer once the updates module gives it (_take_back).
+        self._taking: tuple[str, asyncio.Future[UpdateState | Refusal]] | None = None
 
     async def open(self) -> None:
         self.schema, self.agent_schema, self._token_schema = await asyncio.to_thread(
@@ -253,6 +267,11 @@ class WebSocketCloud(Cloud):
         return await self._requests.get()
 
     async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
+        if request.action is UpdateAction.TAKE_BACK:
+            taking = self._taking
+            if taking is not None and taking[0] == request.id and not taking[1].done():
+                taking[1].set_result(answer)
+            return  # the hello exchange says it (_greet); a late answer, any change
         session = self.session
         seq = None if session is None else session.asked.pop(request.id, None)
         if session is None or seq is None:
@@ -557,17 +576,13 @@ class WebSocketCloud(Cloud):
         if answer["resumed"] and (resuming is None or answer["session"] != resuming.id):
             log.warning("the cloud's hello resumes a session the robot did not name")
             return await connection.end(Ending(greeted=False, reason="no_hello"))
+        received = answer["received"] if answer["resumed"] else 0
         if answer["resumed"]:
             assert resuming is not None
             session = resuming
             session.protocol = version(answer["protocol"])
-            unreceived = session.unreceived(answer["received"])
-            if unreceived is None:
-                log.warning("cannot resume the cloud session %s: too much was lost", session.id)
-                await connection.finish("resume_failed")
-                return Ending(greeted=True, reason="resume_failed")
-            for text in unreceived:
-                connection.write(text)
+            if session.unreceived(received) is None:
+                return await self._unresumable(session, connection)
             log.info("cloud session %s resumed", session.id)
         else:
             await self._forget()
@@ -576,11 +591,20 @@ class WebSocketCloud(Cloud):
             session.protocol = version(answer["protocol"])
             self.session = session
             log.info("cloud session %s open (protocol %s)", session.id, answer["protocol"])
+        took = await self._take_back(session, answer)  # before the robot sends anything else
+        # What the cloud has not received, with what the session numbered meanwhile, such
+        # as an answer or a tool's result: kept, and sent only here (SES-6).
+        unreceived = session.unreceived(received)
+        if unreceived is None:
+            return await self._unresumable(session, connection)
+        for text in unreceived:
+            connection.write(text)
         session.events = frozenset(answer["events"]) & declared
         session.conversations = offered and answer["conversations"]
         session.connection = self.connection = connection
-        session.greeted(hello, answer["received"] if answer["resumed"] else 0)
-        self._correct(session)  # what changed since the hello, after what was sent again
+        session.greeted(hello, received)
+        # What changed since the hello, after what was sent again.
+        self._correct(session, report=took)
         while self._waiting:
             session.emit(*self._waiting.popleft())
         if self.update_required:
@@ -588,12 +612,56 @@ class WebSocketCloud(Cloud):
             self.update_required = False
         return session, answer["ping_interval"]
 
-    def _correct(self, session: Session) -> None:
-        """Tell the cloud each field of the robot that differs from what it holds."""
+    async def _unresumable(self, session: Session, connection: Connection) -> Ending:
+        """End the connection of ``session``, which no longer holds all that the cloud has
+        not received: the next connection opens a new session (Resuming a session)."""
+        log.warning("cannot resume the cloud session %s: too much was lost", session.id)
+        await connection.finish("resume_failed")
+        return Ending(greeted=True, reason="resume_failed")
+
+    def _correct(self, session: Session, *, report: bool = False) -> None:
+        """Tell the cloud each field of the robot that differs from what it holds; and,
+        to ``report`` the choices that the robot took back, its update, changed or not
+        (A device that lost its data)."""
         assert self.device is not None
-        changes = _changes(session.holds(), _changeable(self.device), session.protocol)
+        now = _changeable(self.device)
+        changes = _changes(session.holds(), now, session.protocol)
+        if report and "update" in now:
+            changes["update"] = _within(session.protocol, now["update"])
         if changes:
             session.changed(changes)
+
+    async def _take_back(self, session: Session, answer: Mapping[str, Any]) -> bool:
+        """Have the robot take back the owner's choices that the cloud's ``answer`` gives,
+        as a hello of 3.12 or later does to a robot that names its defaults (A device that
+        lost its data): whether it gave any. The robot goes on after ``hello_timeout``
+        without them; its updates module still takes them, and its update then comes as
+        any change."""
+        choices = answer.get("choices", {}).get("update")
+        if session.protocol < LOST_DATA_SINCE or not choices:
+            return False
+        request = UpdateRequest(
+            f"choices:{next(self._take_backs)}",
+            UpdateAction.TAKE_BACK,
+            automatic=choices.get("automatic"),
+            channel=choices.get("channel"),
+        )
+        taken: asyncio.Future[UpdateState | Refusal] = asyncio.get_running_loop().create_future()
+        self._taking = request.id, taken
+        self._requests.put_nowait(request)
+        try:
+            async with asyncio.timeout(self.hello_timeout):
+                state = await taken
+        except TimeoutError:
+            log.warning(
+                "the robot took back none of its owner's choices within %g s", self.hello_timeout
+            )
+            return True
+        finally:
+            self._taking = None
+        if isinstance(state, UpdateState) and self.device is not None:
+            self.device = dataclasses.replace(self.device, update=state)
+        return True
 
     def _hello(self, device: DeviceInfo, resuming: Session | None) -> dict[str, Any]:
         """The robot's ``hello``: what it is, what its owner chose, what it can say, and
@@ -695,10 +763,12 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
 
 
 def _update(state: UpdateState) -> dict[str, Any]:
-    """The robot's ``update`` (Updates), as 3.9 has it."""
+    """The robot's ``update`` (Updates), as 3.12 has it."""
     update: dict[str, Any] = {"channel": state.channel, "automatic": state.automatic}
     if state.channels:
         update["channels"] = list(state.channels)
+    if state.defaults:
+        update["defaults"] = list(state.defaults)
     if state.available is not None:
         update["available"] = state.available
     install = state.install
@@ -715,12 +785,14 @@ def _update(state: UpdateState) -> dict[str, Any]:
 
 def _within(protocol: tuple[int, int], update: Mapping[str, Any]) -> dict[str, Any]:
     """``update`` as a session of ``protocol`` carries it: without the fields of 3.9
-    before it. The hello carries them all, since it comes before the cloud says its
-    version, and a cloud of 3.8 drops the fields it does not know (Updates)."""
-    if protocol >= REQUESTS_SINCE:
-        return dict(update)
-    within = {name: value for name, value in update.items() if name not in SINCE_REQUESTS}
-    if "install" in within:
+    before it, nor those of 3.12. The hello carries them all, since it comes before the
+    cloud says its version, and an older cloud drops the fields it does not know
+    (Updates)."""
+    late: tuple[str, ...] = SINCE_LOST_DATA if protocol < LOST_DATA_SINCE else ()
+    if protocol < REQUESTS_SINCE:
+        late += SINCE_REQUESTS
+    within = {name: value for name, value in update.items() if name not in late}
+    if protocol < REQUESTS_SINCE and "install" in within:
         within["install"] = {
             name: value
             for name, value in within["install"].items()

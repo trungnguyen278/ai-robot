@@ -14,20 +14,32 @@ from ai_robot.ports.updates import Install, Kept, UpdateRecord
 
 log = logging.getLogger(__name__)
 
-# The fields of the file, each null when nothing is kept of it.
+# The fields that every release writes, each null when nothing is kept of it: a record
+# without one is not the robot's.
 FIELDS = ("channel", "automatic", "skipped", "install", "origin")
-# The fields of its install: a version and a state, with a progress and an error if any.
-INSTALL_FIELDS = frozenset({"version", "state", "progress", "error"})
+# The fields of its install that the robot reads: a version and a state, with a progress
+# and an error if any.
+INSTALL_FIELDS = ("version", "state", "progress", "error")
 
 
 class FileUpdateRecord(UpdateRecord):
     """Keeps what the robot keeps of its updates in the JSON file at ``path`` (``~`` is
     the user's home): an object of its owner's ``channel``, ``automatic`` switch and
     ``skipped`` version, and of its ``install`` (its ``version``, ``state``, ``progress``
-    and ``error``) with its ``origin``, each ``null`` when none is kept.
+    and ``error``) with its ``origin``, each ``null`` when none is kept; whether the hold
+    on its own installs goes on (``holding``) and since when (``holding_since``); and the
+    version that it ran last (``software``).
 
     A file that cannot be read counts as nothing kept, and is logged: the robot then
     starts from its defaults, and the cloud sees no failure until the next one.
+
+    **The release before reads it,** since a fallback runs that release on the same file
+    (docs/decisions/0025-power-loss.md, decision 5). So a record holds every field that
+    an earlier release needs, and the robot reads past the fields that it does not know,
+    as a later release may add them. A record without ``holding`` was written by a
+    release that holds nothing: its hold has ended. Releases before this one read only
+    their exact fields, but no robot can fall back to one: the images that a robot
+    installs and falls back between come with ADR-0025's follow-up.
     """
 
     def __init__(self, *, path: str) -> None:
@@ -52,6 +64,9 @@ class FileUpdateRecord(UpdateRecord):
             "skipped": kept.skipped,
             "install": install,
             "origin": None if kept.origin is None else str(kept.origin),
+            "holding": kept.holding,
+            "holding_since": kept.holding_since,
+            "software": kept.software,
         }
         await asyncio.to_thread(json_file.write, self.path, value)
 
@@ -64,24 +79,22 @@ class FileUpdateRecord(UpdateRecord):
             log.error("cannot read what the robot keeps of its updates in %s: %s", self.path, error)
             return Kept()
         try:
-            if not isinstance(data, dict) or set(data) != set(FIELDS):
+            if not isinstance(data, dict) or not set(FIELDS) <= set(data):
                 raise ValueError("not what the robot keeps")
             install = data["install"]
             if install is not None:
-                if (
-                    not isinstance(install, dict)
-                    or not set(install) <= INSTALL_FIELDS
-                    or not isinstance(install.get("version"), str)
-                ):
+                if not isinstance(install, dict) or not isinstance(install.get("version"), str):
                     raise ValueError("not an install")
-                install = Install(
-                    install["version"],
-                    install.get("state"),
-                    install.get("progress"),
-                    install.get("error"),
-                )
+                install = Install(*(install.get(name) for name in INSTALL_FIELDS))
             return Kept(
-                data["channel"], data["automatic"], data["skipped"], install, data["origin"]
+                data["channel"],
+                data["automatic"],
+                data["skipped"],
+                install,
+                data["origin"],
+                holding=data.get("holding", False),
+                holding_since=data.get("holding_since"),
+                software=data.get("software"),
             )
         except (ValueError, TypeError):
             log.error("what the robot keeps of its updates in %s is not readable", self.path)

@@ -9,6 +9,7 @@ from typing import Any
 
 import jwt
 import pytest
+from examples import unaccounted
 
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, read_json
@@ -31,6 +32,21 @@ def schema(side: str) -> Schema:
 
 EXAMPLE = load("examples/session.json")
 EXAMPLES = sorted(path.name for path in (PROTOCOL / "examples").glob("*.json"))
+
+
+# session.json's exchange replays byte for byte; the others give their messages in the clear,
+# after an exchange whose code, salt and scalars they do not give.
+APART = (
+    "Its messages come after an exchange that it does not give: test_setup.py and "
+    "test_setup_session.py play the same requests and errors through the robot's own "
+    "exchange, and none replays it whole."
+)
+
+
+def test_every_set_up_example_is_replayed() -> None:
+    replayed = {"session.json": "test_setup_protocol.py::test_the_examples_exchange_replays"}
+    left_out = {"errors.json": APART, "wifi-change.json": APART}
+    assert unaccounted("setup", replayed, left_out) == []
 
 
 @pytest.mark.parametrize("name", EXAMPLES)

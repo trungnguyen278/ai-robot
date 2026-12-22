@@ -7,6 +7,7 @@ installs a release, and what the robot keeps of its updates across restarts
 
 from __future__ import annotations
 
+import math
 import re
 from abc import abstractmethod
 from collections.abc import Callable
@@ -21,6 +22,9 @@ from ai_robot.ports.base import Port
 CHANNEL = re.compile(r"[a-z][a-z0-9_]{0,63}")
 MAX_CHANNELS = 16  # the channels that the cloud link carries in ``channels``
 MAX_VERSION = 64  # characters in the longest version the cloud link carries ($defs/semver)
+# The owner's choices that the robot can hold only as its defaults, in the order that
+# ``defaults`` names them (A device that lost its data).
+CHOICES = ("channel", "automatic")
 
 
 class InstallState(StrEnum):
@@ -72,7 +76,7 @@ class Install:
     waiting_for: WaitingFor | None = None
 
     def __post_init__(self) -> None:
-        if not _version(self.version):
+        if not is_version(self.version):
             raise ValueError(
                 f"an install's version must be SemVer's, of {MAX_VERSION} characters at most"
             )
@@ -98,26 +102,33 @@ class UpdateState:
     (``channels``, in its configuration's order); whether it installs updates by itself,
     as its owner allows (``automatic``); the newest version its channel offers, in
     SemVer, once the robot has read the channel's file (``available``); and the
-    ``install`` under way, or the last one, if it failed."""
+    ``install`` under way, or the last one, if it failed; and of its owner's choices,
+    ``channel`` and ``automatic``, those that it holds only as its defaults, because it
+    lost its data or was never given them (``defaults``, in ``CHOICES``' order)."""
 
     channel: str
     automatic: bool
     available: str | None = None
     install: Install | None = None
     channels: tuple[str, ...] = ()
+    defaults: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not CHANNEL.fullmatch(self.channel):
             raise ValueError("a channel's name is a code: small letters, digits and _")
         if not isinstance(self.automatic, bool):
             raise ValueError("automatic must be true or false")
-        if self.available is not None and not _version(self.available):
+        if self.available is not None and not is_version(self.available):
             raise ValueError(
                 f"an available version must be SemVer's, of {MAX_VERSION} characters at most"
             )
         object.__setattr__(self, "channels", channels(self.channels))
         if self.channels and self.channel not in self.channels:
             raise ValueError("the channel followed is one of the channels")
+        defaults = tuple(self.defaults)
+        if defaults != tuple(choice for choice in CHOICES if choice in defaults):
+            raise ValueError(f"defaults names each of {', '.join(CHOICES)} once at most, in order")
+        object.__setattr__(self, "defaults", defaults)
 
 
 def channels(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
@@ -133,7 +144,7 @@ def channels(names: tuple[str, ...] | list[str]) -> tuple[str, ...]:
     return names
 
 
-def _version(text: object) -> bool:
+def is_version(text: object) -> bool:
     """Whether ``text`` is a version that SemVer reads and the cloud link carries: a
     longer one would make the robot's message invalid, and the cloud would end the
     session over it. Anything but text is none, such as a list read from a record."""
@@ -149,13 +160,17 @@ class UpdateAction(StrEnum):
     INSTALL = "install"  # install ``version`` now, in a safe state
     CANCEL = "cancel"  # drop the install of ``version`` while it waits
     CONFIGURE = "configure"  # turn automatic updates on or off, follow another channel
+    # The cloud's hello gives back the owner's choices that the robot holds only as its
+    # defaults: it takes each that it still holds so (A device that lost its data).
+    TAKE_BACK = "take_back"
 
 
 @dataclass(frozen=True, slots=True)
 class UpdateRequest:
     """A request of the robot's owner about its updates, which the cloud relays: ``id``
     is unique among the requests the link has received; ``version``, with ``install``
-    and ``cancel``; ``automatic``, ``channel`` or both, with ``configure``."""
+    and ``cancel``; ``automatic``, ``channel`` or both, with ``configure`` and
+    ``take_back``."""
 
     id: str
     action: UpdateAction
@@ -251,26 +266,48 @@ class Kept:
     which go with its registration (the ``channel`` it follows, its ``automatic``
     switch, and the version whose install its owner cancelled, ``skipped``), each
     ``None`` while the owner has made none; and the ``install`` that waits, is under way
-    or has failed, with who chose it (``origin``), but for a failure."""
+    or has failed, with who chose it (``origin``), but for a failure.
+
+    Whether it still holds back the installs that it would choose by itself while a
+    choice is only its default (``holding``): from its first start or the loss of its
+    data, so ``Kept()``, until it reads a cloud's hello or the hold's bound passes, which
+    counts from ``holding_since``, in seconds since the epoch, once a synchronized clock
+    gave it (A device that lost its data, Before a cloud's hello; ADR-0029, decision 8).
+    And the version that it ran last (``software``), so that a robot that went back to
+    the version before sees it (Update required, A fallback): ``None`` if none is known,
+    as after a run from source, whose version SemVer cannot read."""
 
     channel: str | None = None
     automatic: bool | None = None
     skipped: str | None = None
     install: Install | None = None
     origin: Origin | None = None
+    holding: bool = True
+    holding_since: float | None = None
+    software: str | None = None
 
     def __post_init__(self) -> None:
         if self.channel is not None and not CHANNEL.fullmatch(self.channel):
             raise ValueError("a channel's name is a code: small letters, digits and _")
         if self.automatic is not None and not isinstance(self.automatic, bool):
             raise ValueError("automatic must be true or false")
-        if self.skipped is not None and not _version(self.skipped):
+        if self.skipped is not None and not is_version(self.skipped):
             raise ValueError("a skipped version must be SemVer's")
         if self.origin is not None:
             object.__setattr__(self, "origin", Origin(self.origin))
         failed = self.install is not None and self.install.state is InstallState.FAILED
         if (self.install is None or failed) != (self.origin is None):
             raise ValueError("an install that waits or is under way, and only one, has an origin")
+        if not isinstance(self.holding, bool):
+            raise ValueError("holding must be true or false")
+        since = self.holding_since
+        if since is not None:
+            if isinstance(since, bool) or not isinstance(since, int | float):
+                raise ValueError("a hold's start is a number of seconds")
+            if not (math.isfinite(since) and since >= 0) or not self.holding:
+                raise ValueError("only a hold that goes on starts, at a time since the epoch")
+        if self.software is not None and not is_version(self.software):
+            raise ValueError("the version that the robot ran last must be SemVer's")
 
 
 class UpdateRecord(Port):

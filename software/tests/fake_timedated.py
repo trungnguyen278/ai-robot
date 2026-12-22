@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""systemd-timedated, as the time zone adapter's tests need it (org.freedesktop.timedate1(5)):
-on a private D-Bus, its ``Timezone`` property and its ``SetTimezone`` method. Like
+"""systemd-timedated, as the time zone and clock adapters' tests need it
+(org.freedesktop.timedate1(5)): on a private D-Bus, its ``Timezone`` and
+``NTPSynchronized`` properties and its ``SetTimezone`` method. Like
 timedated, it refuses a zone it does not know with ``InvalidArgs``, and any zone when
 polkit does not allow the caller."""
 
@@ -19,13 +20,14 @@ DENIED = "org.freedesktop.DBus.Error.AccessDenied"
 class FakeTimedated:
     """Owns ``org.freedesktop.timedate1`` on the bus at ``address``, starting at ``zone``.
     ``allowed`` is what polkit decides; ``interactive`` lists what each ``SetTimezone``
-    asked."""
+    asked; ``synchronized`` is the value of ``NTPSynchronized``, a boolean as timedated's."""
 
     def __init__(self, address: str, zone: str = "UTC") -> None:
         self.address = address
         self.zone = zone
         self.allowed = True
         self.interactive: list[bool] = []
+        self.synchronized = Variant("b", False)
         self.bus: MessageBus | None = None
 
     async def start(self) -> None:
@@ -36,15 +38,18 @@ class FakeTimedated:
     async def stop(self) -> None:
         if self.bus is not None:
             self.bus.disconnect()
+            self.bus = None
 
     def _handle(self, message: Message) -> bool | None:
         if message.message_type is not MessageType.METHOD_CALL or message.path != TIMEDATE_PATH:
             return None
         assert self.bus is not None
         if message.interface == PROPERTIES and message.member == "Get":
-            if message.body != [TIMEDATE, "Timezone"]:
+            properties = {"Timezone": Variant("s", self.zone), "NTPSynchronized": self.synchronized}
+            interface, name = message.body
+            if interface != TIMEDATE or name not in properties:
                 return None
-            self.bus.send(Message.new_method_return(message, "v", [Variant("s", self.zone)]))
+            self.bus.send(Message.new_method_return(message, "v", [properties[name]]))
             return True
         if message.interface != TIMEDATE or message.member != "SetTimezone":
             return None

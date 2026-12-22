@@ -85,6 +85,11 @@ night_check = 30.0  # seconds between two looks at the time of day
 channel = "stable"  # the channel it follows, one of [ports.update_channels]' channels
 automatic = true  # whether it installs updates by itself; on as shipped (ADR-0014)
 check_period = 86400.0  # seconds between two reads of its channel's file: a day (ADR-0014)
+# Seconds that a robot holding a choice only as its default, from its first start or the
+# loss of its data, holds back the installs it would choose by itself while no cloud's
+# hello comes: 7 days, counted on a synchronized clock from the first release it held
+# back (docs/decisions/0029-download-then-install.md, decision 8).
+defaults_hold = 604800.0
 
 [modules.cloud]
 # The safety classes of the capabilities the cloud may use: informational (the screen,
@@ -384,6 +389,19 @@ zone = "UTC"  # where the simulated robot starts
 
 # "timedated": the system's time zone, through systemd-timedated on D-Bus.
 [ports.time_zone.timedated]
+bus = "system"  # the D-Bus systemd-timedated is on; tests give another bus's address
+
+# Whether the robot's clock is synchronized, and its time once it is: the hold on its
+# installs counts on it (docs/decisions/0029-download-then-install.md, decision 8).
+[ports.clock]
+adapter = "sim"
+
+# "sim": this computer's time.
+[ports.clock.sim]
+synchronized = true  # false: as a robot whose clock NTP has not set yet
+
+# "timedated": the system's clock, as systemd-timedated says it on D-Bus.
+[ports.clock.timedated]
 bus = "system"  # the D-Bus systemd-timedated is on; tests give another bus's address
 
 [ports.daylight]

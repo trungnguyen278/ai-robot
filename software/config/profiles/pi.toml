@@ -56,6 +56,10 @@ adapter = "file"
 [ports.time_zone]
 adapter = "timedated"
 
+# Its clock: the system's, which chrony synchronizes.
+[ports.clock]
+adapter = "timedated"
+
 # Its screen lit by the kiosk's helper (tools/pi/README.md, docs/decisions/0021).
 [ports.display_power]
 adapter = "helper"

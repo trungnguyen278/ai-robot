@@ -91,6 +91,10 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.time_zone:SimTimeZone",
         "timedated": "ai_robot.adapters.timedated.time_zone:TimedatedTimeZone",
     },
+    "clock": {
+        "sim": "ai_robot.adapters.sim.clock:SimClock",
+        "timedated": "ai_robot.adapters.timedated.clock:TimedatedClock",
+    },
     "update_channels": {"sim": "ai_robot.adapters.sim.updates:SimUpdateChannels"},
     "updater": {"sim": "ai_robot.adapters.sim.updates:SimUpdater"},
     "update_record": {
