@@ -523,6 +523,9 @@ def test_a_file_goes_with_what_a_cut_left_of_it(home: dict[str, Path]) -> None:
         path.write_text("kept", encoding="utf-8")
     asyncio.run(reset_of(home).erase())
     assert sorted(folder.iterdir()) == sorted(kept)
+    never_placed.write_text("a key", encoding="utf-8")  # the first key, cut before its place
+    asyncio.run(reset_of(home).erase())
+    assert sorted(folder.iterdir()) == sorted(kept)
 
 
 def test_an_erase_cut_short_keeps_its_record(

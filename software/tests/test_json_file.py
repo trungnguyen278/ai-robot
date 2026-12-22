@@ -100,6 +100,16 @@ def test_a_cut_after_the_link_leaves_a_second_name_that_is_found(
     assert json_file.leftovers(tmp_path / "missing" / "identity.json") == []
 
 
+def test_a_link_is_never_the_writers(tmp_path: Path) -> None:
+    """Whatever its name: what it points to is not the robot's to erase."""
+    (tmp_path / "photo.jpg").write_bytes(b"photo")
+    try:
+        (tmp_path / ".identity.json.photo").symlink_to(tmp_path / "photo.jpg")
+    except OSError:
+        pytest.skip("this system makes no symbolic links for this user")
+    assert json_file.leftovers(tmp_path / "identity.json") == []
+
+
 @pytest.mark.parametrize("step", STEPS)
 @pytest.mark.parametrize(
     ("writer", "old"), [("write", {"name": "Robot"}), ("write", None), ("create", None)]
@@ -200,19 +210,38 @@ WRITING_METHODS = {"write_text", "write_bytes", "touch"}
 
 
 def writes(tree: ast.AST) -> Iterator[tuple[str, int]]:
-    """Each write to a file in ``tree``: the function that makes it, and its line."""
+    """Each reference to what writes a file in ``tree``, called there or handed to another
+    function: the function that holds it, and its line."""
     imported = _imports(tree)
+    calls = _calls(tree)
 
     def visit(node: ast.AST, scope: str) -> Iterator[tuple[str, int]]:
+        annotations = (getattr(node, "annotation", None), getattr(node, "returns", None))
         for child in ast.iter_child_nodes(node):
+            if child in annotations:
+                continue  # a type is only named there
             if isinstance(child, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
                 yield from visit(child, f"{scope}.{child.name}".lstrip("."))
                 continue
-            if isinstance(child, ast.Call) and _writes(child, imported):
+            named = isinstance(child, ast.Name | ast.Attribute) and isinstance(child.ctx, ast.Load)
+            if named and _writes(child, calls.get(child), imported):
                 yield scope, child.lineno
             yield from visit(child, scope)
 
     yield from visit(tree, "")
+
+
+def _calls(tree: ast.AST) -> dict[ast.expr, ast.Call]:
+    """How each function that ``tree`` names is called: by its own call, or by the function
+    that it is handed to, with the arguments after it, as ``asyncio.to_thread``,
+    ``functools.partial`` and ``run_in_executor`` do."""
+    calls: dict[ast.expr, ast.Call] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            calls[node.func] = node
+            for i, handed in enumerate(node.args, 1):
+                calls[handed] = ast.Call(handed, node.args[i:], node.keywords)
+    return calls
 
 
 def _imports(tree: ast.AST) -> dict[str, str]:
@@ -245,8 +274,9 @@ def _qualified(node: ast.expr, imported: dict[str, str]) -> str | None:
     return None
 
 
-def _writes(call: ast.Call, imported: dict[str, str]) -> bool:
-    function = call.func
+def _writes(function: ast.expr, call: ast.Call | None, imported: dict[str, str]) -> bool:
+    """Whether ``function`` writes a file, called as in ``call``; ``None`` if ``tree`` does
+    not show how it is called, and then what may write counts as a write."""
     if isinstance(function, ast.Attribute) and function.attr in WRITING_METHODS:
         return True
     name = _qualified(function, imported)
@@ -255,14 +285,16 @@ def _writes(call: ast.Call, imported: dict[str, str]) -> bool:
     if name is None:
         # A method of an object. ``open`` is taken for Path's, whose mode comes first,
         # only with a mode written out: other objects open too, an AEAD for one.
-        if not (isinstance(function, ast.Attribute) and function.attr == "open"):
+        if call is None or not (isinstance(function, ast.Attribute) and function.attr == "open"):
             return False
         mode = _argument(call, 0, "mode")
         return isinstance(mode, ast.Constant) and _writing_mode(mode)
-    if name == "os.open":
-        return not _read_flags(_argument(call, 1, "flags"))
     if name in WRITERS_OF_FILES:
         return True
+    if call is None:
+        return name == "os.open" or name in OPENERS
+    if name == "os.open":
+        return not _read_flags(_argument(call, 1, "flags"))
     if name in OPENERS:
         mode = _argument(call, 1, "mode")
         return mode is not None and (not isinstance(mode, ast.Constant) or _writing_mode(mode))
@@ -270,11 +302,12 @@ def _writes(call: ast.Call, imported: dict[str, str]) -> bool:
 
 
 def _argument(call: ast.Call, position: int, keyword: str) -> ast.expr | None:
-    """The argument at ``position``, or by ``keyword``; ``None`` if there is none."""
-    found = next((word.value for word in call.keywords if word.arg == keyword), None)
-    if found is None and len(call.args) > position:
-        found = call.args[position]
-    return found
+    """The argument at ``position``, or by ``keyword``; ``None`` if there is none. One that
+    ``*arguments`` or ``**options`` may hold is that whole expression."""
+    for i, argument in enumerate(call.args[: position + 1]):
+        if i == position or isinstance(argument, ast.Starred):
+            return argument
+    return next((word.value for word in call.keywords if word.arg in (keyword, None)), None)
 
 
 def _writing_mode(mode: ast.Constant) -> bool:
@@ -296,7 +329,8 @@ def _read_flags(flags: ast.expr | None) -> bool:
 
 def test_only_the_writer_writes_files() -> None:
     """A write to a file outside ``json_file`` may be cut half done: every write of the
-    robot's goes through it, as the review checklist asks."""
+    robot's goes through it, as the review checklist asks. What ``writes`` does not see is
+    in that checklist too."""
     package = Path(ai_robot.__file__).parent
     found: dict[tuple[str, str], int] = {}
     for module in sorted(package.rglob("*.py")):
@@ -311,7 +345,8 @@ def test_only_the_writer_writes_files() -> None:
 
 # Each line of ``writes`` writes a file; no line of ``reads`` does.
 SAMPLE = """
-import gzip, io, os, shutil, tarfile, tempfile, webbrowser, zipfile
+import asyncio, functools, gzip, io, os, shutil, tarfile, tempfile, threading
+import webbrowser, zipfile
 import os as _os
 from io import FileIO
 from os import O_CREAT, O_RDONLY, O_WRONLY
@@ -353,6 +388,21 @@ def writes(path, handle, flags, mode):
     os.truncate(path, 0)
     Path(path).open("w")
     Path.open(path, "a")
+    open(*arguments)
+    open(path, **options)
+    asyncio.to_thread(path.write_text, text)
+    asyncio.to_thread(shutil.move, path, path)
+    asyncio.to_thread(open, path, "w")
+    asyncio.to_thread(open, path, mode=mode)
+    asyncio.to_thread(path.open, "w")
+    asyncio.to_thread(os.open, path, flags)
+    functools.partial(os_open, path)
+    loop.run_in_executor(None, path.open, "w")
+    thread(path.touch)
+    threading.Thread(target=open, args=(path, "w"))
+    save = path.write_bytes
+    make = os.open
+    return {"copy": shutil.copy}
 def reads(path, handle):
     open(path)
     open(path, "rb")
@@ -374,6 +424,15 @@ def reads(path, handle):
     io.FileIO(path, mode="rb")
     shutil.rmtree(path)
     Path.open(path)
+    open(path, encoding="utf-8")
+    asyncio.to_thread(path.read_text)
+    asyncio.to_thread(path.open)
+    asyncio.to_thread(open, path, "rb")
+    asyncio.to_thread(os.open, path, os.O_RDONLY)
+    start = link.open
+    archive: zipfile.ZipFile = found
+    panel.touch = None
+def names(archive: zipfile.ZipFile) -> io.FileIO: ...
 """
 
 
@@ -382,4 +441,4 @@ def test_the_check_finds_each_kind_of_write() -> None:
     functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     found = [line for scope, line in writes(tree) if scope == "writes"]
     assert found == [statement.lineno for statement in functions["writes"].body]
-    assert [line for scope, line in writes(tree) if scope == "reads"] == []
+    assert [line for scope, line in writes(tree) if scope != "writes"] == []
