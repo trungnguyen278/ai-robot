@@ -1,6 +1,6 @@
 # LetsTrust TPM (Infineon OPTIGA TPM SLB 9672)
 
-> Component note, created with the `hardware-change` checklist. Last updated: 2026-12-16. The TPM is required by [ADR-0010](../../docs/decisions/0010-device-identity.md); this module is proposed.
+> Component note, created with the `hardware-change` checklist. Last updated: 2026-12-22. The TPM is required by [ADR-0010](../../docs/decisions/0010-device-identity.md); this module is proposed.
 
 - **Role in the robot:** it holds the robot's identity key, which never leaves the chip, and signs the assertions that get the robot its tokens (ADR-0010). It also seals the robot's other secrets.
 - **Exact model / variant:** LetsTrust TPM by pi3g, with Infineon's OPTIGA TPM SLB 9672, a TPM 2.0. Retailers give firmware 15.23 or later; the values below come from the datasheet for firmware 16.x, so check the delivered part (`tpm2_getcap properties-fixed`).
@@ -41,7 +41,10 @@
 | 26 | GPIO7, SPI0 CE1 | CS# |
 
 - In `config.txt`: `dtoverlay=tpm-slb9670`. The kernel then offers `/dev/tpm0` and `/dev/tpmrm0`; the robot uses `/dev/tpmrm0`, through the kernel's resource manager.
-- On the kernel's command line (`cmdline.txt`): `systemd.tpm2_wait=1`. systemd then waits for the TPM's device early in the boot (`tpm2.target`), and the robot's service starts after it (`tools/pi/kiosk/ai-robot.service`). systemd waits by itself only for a TPM that the firmware found, and the Pi's firmware looks for none. If the TPM never comes, the boot goes on after systemd's limit for a device, `DefaultDeviceTimeoutSec=`, 90 s unless the image sets another.
+- On the kernel's command line (`cmdline.txt`): `rd.systemd.tpm2_wait=1` ([ADR-0030](../../docs/decisions/0030-the-boot-waits-for-the-tpm-in-the-initrd.md)). systemd then waits for the TPM's device in the initrd (`tpm2.target`), where early boot's TPM step needs it ([ADR-0026](../../docs/decisions/0026-a-reset-clears-the-tpm.md)), and the running system does not wait again. systemd waits by itself only for a TPM that the firmware found, and the Pi's firmware looks for none.
+- The wait lasts `tpm_wait`, 30 s, at most: a drop-in on `dev-tpm0.device` and `dev-tpmrm0.device` sets their jobs' timeouts, from the image's configuration. Without it, systemd would wait `DefaultDeviceTimeoutSec=`, 90 s.
+- **What a broken or missing TPM costs at boot:** `tpm_wait`, once, in the initrd, with the screen dark, at each boot. The robot then starts, says that a part inside it is not responding, and tries again to open its identity. Its service starts after `tpm2.target` (`tools/pi/kiosk/ai-robot.service`), which orders it after a TPM that udev found, and pulls nothing in.
+- The kernel's driver, `tpm_tis_spi`, is built into Ubuntu's kernel for the Pi. The Pi 5's SPI controller, RP1's, needs the module `spi-dw-mmio`, which the initrd must hold.
 
 ## Notes for this robot
 
@@ -53,6 +56,12 @@
   - its identifier, in the owner's NV index 0x01800100, written once and then locked;
   - while a reset is under way, the reset's index, 0x01800101, of one byte and never written, which only the TPM's clear removes (ADR-0026).
 - The user who runs the robot needs access to `/dev/tpmrm0`, through the `tss` group.
+
+## To check on the Pi, once the module is fitted
+
+- The initrd holds the wait: `lsinitrd` lists `systemd-tpm2-generator`, `tpm2.target`, `spi-dw-mmio` and the drop-ins, and `/proc/cmdline` has `rd.systemd.tpm2_wait=1`.
+- How long the TPM takes to come, from the kernel's start: `dev-tpmrm0.device` in `journalctl -b -o short-monotonic`, over many boots, from a power-on and from a `reboot`. The slowest stays under a third of `tpm_wait`; otherwise `tpm_wait` grows, and `health_deadline` with it.
+- With the module removed: the boot waits `tpm_wait` once, in the initrd, and its device's job times out; the running system does not wait (`systemd-analyze critical-chain`); the robot says that a part inside it is not responding; and the boot stays within `health_deadline` ([ADR-0025](../../docs/decisions/0025-power-loss.md)).
 
 ## Open questions
 
@@ -66,5 +75,6 @@
 - [LetsTrust TPM for Raspberry Pi — The Pi Hut](https://thepihut.com/products/letstrust-tpm-for-raspberry-pi)
 - [OPTIGA TPM SLB 9672 TPM2.0 data sheet, revision 1.1, 2023-04-27 — Infineon (via DigiKey)](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7160/SLB9672XU20FW1612XTMA1.pdf)
 - systemd v259: [systemd-tpm2-generator(8)](https://github.com/systemd/systemd/blob/v259/man/systemd-tpm2-generator.xml) with [its source](https://github.com/systemd/systemd/blob/v259/src/tpm2-setup/tpm2-generator.c), [`tpm2.target`](https://github.com/systemd/systemd/blob/v259/units/tpm2.target), systemd.special(7) and systemd-system.conf(5) — read 2026-12-22.
+- How long the kernel takes to start the TPM, and the drivers in Ubuntu's kernel: Linux v7.0, Ubuntu's kernel for the Pi and raspberrypi/linux's `rp1.dtsi`, in [ADR-0030](../../docs/decisions/0030-the-boot-waits-for-the-tpm-in-the-initrd.md)'s references — read 2026-12-22.
 - [Overlay README](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/README) and [`tpm-slb9670-overlay.dts`](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/tpm-slb9670-overlay.dts) — raspberrypi/linux, branch rpi-6.12.y
 - [`TPM_reset_with_GPIO.sh` — LetsTrust repository](https://github.com/PaulKissinger/LetsTrust/blob/master/Scripts/TPM_reset_with_GPIO.sh)
