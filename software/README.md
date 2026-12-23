@@ -10,7 +10,7 @@ Python 3.11 or later (asyncio), with an optional C++ extension. Runtime dependen
 - [jsonschema](https://python-jsonschema.readthedocs.io/), to check data against the protocols' JSON Schemas;
 - [cryptography](https://cryptography.io/), for the robot's key kept in software on a development computer, and set-up's encryption;
 - [PyCryptodome](https://www.pycryptodome.org/), for set-up's SPAKE2+, which needs arithmetic on P-256 points that `cryptography` does not offer ([ADR-0015](../docs/decisions/0015-set-up.md));
-- [dbus-fast](https://github.com/bluetooth-devices/dbus-fast), on Linux only, to reach BlueZ (Bluetooth LE), NetworkManager (Wi-Fi), systemd-timedated (the time zone and the clock) and systemd (the factory reset) over D-Bus;
+- [dbus-fast](https://github.com/bluetooth-devices/dbus-fast), on Linux only, to reach BlueZ (Bluetooth LE), NetworkManager (Wi-Fi), systemd-timedated (the time zone and the clock), systemd (the factory reset) and logind (the power button and the shutdown) over D-Bus;
 - [pymicro-wakeword](https://github.com/OHF-Voice/pymicro-wakeword), for wake words, and [pysilero-vad](https://github.com/rhasspy/pysilero-vad), for voice ([ADR-0013](../docs/decisions/0013-listening-on-the-robot.md));
 - [sounddevice](https://python-sounddevice.readthedocs.io/), for the microphones and the speaker, through PortAudio: `libportaudio2` on Debian and Raspberry Pi OS;
 - [tpm2-pytss](https://github.com/tpm2-software/tpm2-pytss), the `tpm` extra, for the robot's key in its TPM. It builds against the TCG software stack's libraries: `libtss2-dev` on Debian and Raspberry Pi OS.
@@ -23,6 +23,7 @@ modules    system · settings · motion · voice · vision · screen · setup ·
              │  each one owns some ports
 ports      audio_in · audio_out · wake_word · voice_activity · camera · screen · display_power
            setup_link · network · cloud · identity · binding · settings · factory_reset
+           buttons · shutdown
            daylight · time_zone · clock · update_channels · updater · update_record
            drive · joints · range · power · lights · safety
              │  implemented by
@@ -31,7 +32,7 @@ adapters   sim (any computer, CI)  |  real (on the robot), chosen per profile
 
 | Module | Owns ports | Responsibility (planned) |
 |---|---|---|
-| `system` | `power`, `lights`, `time_zone` | Battery reports, with whether the battery is low; status light; the charging scene when plugged in; the robot's languages, a setting, and its time zone, the system's, both of which set-up can give; planned: clean shutdown on low battery |
+| `system` | `power`, `lights`, `time_zone`, `buttons`, `shutdown` | Battery reports, with whether the battery is low; status light; the charging scene when plugged in; the robot's languages, a setting, and its time zone, the system's, both of which set-up can give; the power button: two presses open set-up, one shuts the robot down ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)); planned: clean shutdown on low battery |
 | `motion` | `drive`, `joints`, `range`, `safety` | Tracks, neck and arms; obstacle and emergency-stop checks |
 | `voice` | `audio_in`, `audio_out`, `wake_word`, `voice_activity` | Conversations with the cloud: the wake word opens them, the robot streams what it hears and plays the answers, barge-in, the limits that end them; where the conversation is (the interaction state). Any microphone and speaker that PipeWire offers; PipeWire's canceller, the device's own or none clears the echo, as the configuration says ([ADR-0011](../docs/decisions/0011-audio-voice-processor.md), [ADR-0013](../docs/decisions/0013-listening-on-the-robot.md), [ADR-0018](../docs/decisions/0018-conversations.md), [ADR-0032](../docs/decisions/0032-echo.md)) |
 | `vision` | `camera` | People and object detection, face tracking |
@@ -95,7 +96,7 @@ On the Raspberry Pi, use `--profile pi` or set `AI_ROBOT_PROFILE=pi`. It keeps t
 - PortAudio, for the microphones and the speaker: `sudo apt install libportaudio2`;
 - PipeWire's echo canceller as PipeWire's default input and output, in front of the microphone and the speaker, so that everything the robot plays reaches it: `tools/pi/audio.sh install pi`, as the robot's user ([tools/pi](../tools/pi/README.md#pipewires-echo-canceller)). With a device that cancels its own echo, such as the XVF3800, put `echo_canceller = "device"` under `[ports.audio_in]` in `config/local.toml`, run `audio.sh` again, and make that device the default input and output instead: find its two nodes with `wpctl status`, then `wpctl set-default <id>` for each;
 - access to `/dev/tpmrm0` for the user who runs the robot, through the `tss` group: `sudo usermod -aG tss "$USER"`, then log in again;
-- for set-up, the Wi-Fi through NetworkManager, and the time zone through systemd-timedated. NetworkManager's polkit policy lets a user in a desktop session scan and join networks, and Debian's own rule lets the `netdev` and `sudo` groups save them; timedated asks an administrator before it sets the time zone (`org.freedesktop.timedate1.set-timezone`). A robot run from SSH, or as a service, needs a rule of its own for the user who runs it, which this writes:
+- for set-up, the Wi-Fi through NetworkManager, and the time zone through systemd-timedated. NetworkManager's polkit policy lets a user in a desktop session scan and join networks, and Debian's own rule lets the `netdev` and `sudo` groups save them; timedated asks an administrator before it sets the time zone (`org.freedesktop.timedate1.set-timezone`). For the power button, logind lets a process take the power key from it only from a local session (`org.freedesktop.login1.inhibit-handle-power-key`), and shut the system down when someone else is logged in (`power-off-multiple-sessions`) ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)). A robot run from SSH, or as a service, needs a rule of its own for the user who runs it, which this writes:
 
   ```sh
   sudo tee /etc/polkit-1/rules.d/50-ai-robot.rules > /dev/null <<EOF
@@ -104,16 +105,21 @@ On the Raspberry Pi, use `--profile pi` or set `AI_ROBOT_PROFILE=pi`. It keeps t
               action.id == "org.freedesktop.NetworkManager.network-control" ||
               action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
               action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
-              action.id == "org.freedesktop.timedate1.set-timezone")) {
+              action.id == "org.freedesktop.timedate1.set-timezone" ||
+              action.id == "org.freedesktop.login1.inhibit-handle-power-key" ||
+              action.id == "org.freedesktop.login1.power-off" ||
+              action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
           return polkit.Result.YES;
       }
   });
   EOF
   ```
 
-  BlueZ's D-Bus policy lets any user offer the set-up service. These are the policies of Debian Trixie's `network-manager` 1.52.1 and `bluez` 5.82 packages, and of Ubuntu 26.04's 1.54.3 and 5.85 (checked 2026-10-27), and systemd's own for timedated (checked 2026-10-28); the robot's image will carry its own rule ([ADR-0014](../docs/decisions/0014-updates.md)).
+  BlueZ's D-Bus policy lets any user offer the set-up service. These are the policies of Debian Trixie's `network-manager` 1.52.1 and `bluez` 5.82 packages, and of Ubuntu 26.04's 1.54.3 and 5.85 (checked 2026-10-27), and systemd's own for timedated (checked 2026-10-28) and logind (v259, checked 2026-12-24); the robot's image will carry its own rule ([ADR-0014](../docs/decisions/0014-updates.md)).
 
   The robot follows BlueZ and NetworkManager on the bus, and acts only on the signals they sent. When `bluetoothd` restarts, as installing or upgrading `bluez` makes it do, set-up's apps are dropped, and the robot registers its service and advertisement again once BlueZ offers the controller's managers: it need not be restarted. When Bluetooth is switched off (`bluetoothctl power off`), the app's session ends, and set-up advertises again once it is on. When NetworkManager restarts, a scan, a join or a factory reset under way fails, and the next one asks the new NetworkManager, which numbers the device and the networks it keeps anew; the robot takes up a reset it began as it starts again.
+
+- read access to the power button's input device, through a group of its own and a udev rule that gives it that device alone ([tools/pi](../tools/pi/README.md#the-power-button)).
 
 On a Pi without its TPM, select the `file` identity in `config/local.toml` (see `local.example.toml`).
 

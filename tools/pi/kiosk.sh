@@ -27,6 +27,9 @@ readonly UINPUT_GROUP=uinput
 # The group that may read the touch screens, which only the helper has: it lights the dark
 # screen when one is touched.
 readonly TOUCH_GROUP=touchscreen
+# The group that may read the power button, which only the robot's service has: two presses
+# open set-up, one shuts the robot down (docs/decisions/0033-set-up-from-the-power-button.md).
+readonly BUTTONS_GROUP=ai-robot-buttons
 # Groups the robot's user must not be in: either lets it type into the kiosk's Chromium,
 # which runs as root. uinput creates input devices; input writes events into existing
 # ones, such as the touch screen's (drivers/input/evdev.c, evdev_write).
@@ -36,7 +39,7 @@ readonly -a OWN_UNITS=(ai-robot-wake.socket ai-robot-wake.service ai-robot.servi
 readonly -a SNAP_UNITS=("snap.$FRAME.daemon.service" "snap.$CHROMIUM.daemon.service")
 
 # What the robot's configuration says, one value a line: the screen's adapter, the display
-# power's adapter, the helper's socket and the screen's port.
+# power's adapter, the helper's socket, the screen's port and the power button's device name.
 readonly READ_CONFIG='
 import sys
 from pathlib import Path
@@ -48,6 +51,7 @@ print(ports["screen"]["adapter"])
 print(ports["display_power"]["adapter"])
 print(ports["display_power"]["helper"]["path"])
 print(ports["screen"]["web"]["port"])
+print(ports["buttons"]["evdev"]["power"])
 '
 
 usage() {
@@ -83,16 +87,16 @@ prepare() {
     local values screen adapter port
     values=$("$PYTHON" -I -c "$READ_CONFIG" "$profile" "$CONFIG_DIR") ||
         fail "cannot read the robot's configuration for this profile"
-    { read -r screen && read -r adapter && read -r socket && read -r port; } <<<"$values" ||
+    { read -r screen && read -r adapter && read -r socket && read -r port && read -r power; } <<<"$values" ||
         fail "the robot's configuration for this profile lacks a value kiosk.sh needs"
     [[ $screen == web ]] || fail 'the profile does not serve the screen to the kiosk: [ports.screen] adapter must be "web"'
     [[ $adapter == helper ]] ||
         fail 'the profile does not light the screen through the helper: set [ports.display_power] adapter = "helper", in software/config/local.toml (tools/pi/README.md)'
     url=http://127.0.0.1:$port/
     local value
-    for value in "$user" "$group" "$TREE" "$profile" "$socket" "$url"; do
+    for value in "$user" "$group" "$TREE" "$profile" "$socket" "$url" "$power"; do
         [[ $value =~ ^[A-Za-z0-9._/:-]+$ ]] ||
-            fail "the robot's user, group, tree, profile, helper socket or port holds a character the units cannot take"
+            fail "the robot's user, group, tree, profile, helper socket, port or power button holds a character the units cannot take"
     done
 }
 
@@ -101,6 +105,7 @@ files() {
     printf '%s %s\n' \
         70-ai-robot-uinput.rules etc/udev/rules.d/70-ai-robot-uinput.rules \
         70-ai-robot-touchscreen.rules etc/udev/rules.d/70-ai-robot-touchscreen.rules \
+        70-ai-robot-buttons.rules etc/udev/rules.d/70-ai-robot-buttons.rules \
         ai-robot-wake.socket "$UNITS/ai-robot-wake.socket" \
         ai-robot-wake.service "$UNITS/ai-robot-wake.service" \
         ai-robot.service "$UNITS/ai-robot.service" \
@@ -111,7 +116,8 @@ files() {
 # File $1 of tools/pi/kiosk/, with this robot's values.
 render() {
     sed -e "s|@USER@|$user|g" -e "s|@GROUP@|$group|g" -e "s|@TREE@|$TREE|g" \
-        -e "s|@PROFILE@|$profile|g" -e "s|@SOCKET@|$socket|g" -e "s|@URL@|$url|g" "$KIOSK/$1"
+        -e "s|@PROFILE@|$profile|g" -e "s|@SOCKET@|$socket|g" -e "s|@URL@|$url|g" \
+        -e "s|@POWER@|$power|g" "$KIOSK/$1"
 }
 
 # Frame's config option: the lines of frame.config that are not comments.
@@ -129,8 +135,19 @@ touchscreens() {
     return 0
 }
 
+# The device nodes of the input devices that have the power button's name, one a line.
+power_buttons() {
+    local entry
+    for entry in /sys/class/input/event*; do
+        [[ $(cat "$entry/device/name" 2>/dev/null) == "$power" ]] &&
+            printf '/dev/input/%s\n' "${entry##*/}"
+    done
+    return 0
+}
+
 in_group() {
-    id -nG "$user" | tr ' ' '\n' | grep -qx -- "$1"
+    # Not a pipe into grep -q: under pipefail, tr may die of the pipe grep closed (SC2337).
+    grep -qx -- "$1" < <(id -nG "$user" | tr ' ' '\n')
 }
 
 # Whether a process of the robot's user still holds group $1. A login reads the user's groups
@@ -183,15 +200,24 @@ install_kiosk() {
     as_root() { printf '  %s\n' "$*"; }
     as_root "getent group $UINPUT_GROUP >/dev/null || groupadd --system $UINPUT_GROUP"
     as_root "getent group $TOUCH_GROUP >/dev/null || groupadd --system $TOUCH_GROUP"
+    as_root "getent group $BUTTONS_GROUP >/dev/null || groupadd --system $BUTTONS_GROUP"
     while read -r template destination; do
         as_root "install -D -m 0644 $dir/$destination /$destination"
     done < <(files)
     as_root "install -D -m 0644 $dir/$HELPER /$HELPER"
-    # The rules apply to /dev/uinput and the touch screens now, and from boot on.
+    # The rules apply to /dev/uinput, the touch screens and the power button now, and from
+    # boot on.
     as_root "udevadm control --reload"
     as_root "modprobe uinput"
     as_root "udevadm trigger --settle --action=change --subsystem-match=misc --sysname-match=uinput"
     as_root "udevadm trigger --settle --action=change --subsystem-match=input --property-match=ID_INPUT_TOUCHSCREEN=1"
+    # The power button's rule matches the name of its event device's parent, which
+    # --attr-match does not look at: its node is triggered (udevadm(8), systemd v259).
+    local buttons
+    buttons=$(power_buttons | tr '\n' ' ')
+    if [[ -n $buttons ]]; then
+        as_root "udevadm trigger --settle --action=change ${buttons% }"
+    fi
     local name held=0
     for name in "${FORBIDDEN_GROUPS[@]}"; do
         if in_group "$name"; then
@@ -207,7 +233,7 @@ install_kiosk() {
     as_root "systemctl stop ai-robot-wake.service"
     as_root "systemctl restart ai-robot-wake.socket"
     as_root "systemctl start ai-robot-wake.service"
-    # Without the groups it left, and with this tree's code.
+    # Without the groups it left, with the power button's, and with this tree's code.
     as_root "systemctl restart ai-robot.service"
     # Frame restarts when its config changes, and Chromium with it.
     as_root "snap set $FRAME daemon=true config=\"\$(cat $dir/$FRAME.config)\""
@@ -258,6 +284,13 @@ check_kiosk() {
         [[ $(stat -c '%U %G %a' "$node" 2>/dev/null) == "root $TOUCH_GROUP 640" ]] ||
             problem "$node, a touch screen, is not for root, and the $TOUCH_GROUP group to read"
     done < <(touchscreens)
+    local buttons=0
+    while read -r node; do
+        buttons=1
+        [[ $(stat -c '%U %G %a' "$node" 2>/dev/null) == "root $BUTTONS_GROUP 640" ]] ||
+            problem "$node, the power button, is not for root, and the $BUTTONS_GROUP group to read"
+    done < <(power_buttons)
+    ((buttons)) || problem "no input device has the power button's name, [ports.buttons.evdev] power"
 
     local name
     for name in "${FORBIDDEN_GROUPS[@]}"; do

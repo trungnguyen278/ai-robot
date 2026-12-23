@@ -49,6 +49,7 @@ class WakeReason(StrEnum):
     PRESENCE = "presence"  # someone came near, as a camera sees
     EVENT = "event"  # its own: a timer, an alarm, a reminder, set-up opening
     APP = "app"  # its owner, from the app
+    BUTTON = "button"  # a press of one of its buttons
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +379,13 @@ class BindingChanged(Message):
     # set-up then, and no cloud (docs/decisions/0026, decision 7).
     robot: str | None
     bound: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SetupRequested(Message):
+    """The owner asked on the robot to open set-up, other than on its settings panel:
+    two presses of its power button (docs/decisions/0033-set-up-from-the-power-button.md).
+    Published by system, read by setup, which opens it as the panel's action does."""
 
 
 @dataclass(frozen=True, slots=True)

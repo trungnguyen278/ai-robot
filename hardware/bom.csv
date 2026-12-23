@@ -20,3 +20,4 @@ id,item,qty,block,interface,supply,status,notes
 19,"Accessories (standoffs, screws, cables)",1,misc,-,-,planned,
 20,LetsTrust TPM (Infineon OPTIGA TPM SLB 9672),1,compute,SPI0 CE1 (header pins 17-26),Pi 5 3.3V (header pin 17),planned,"ADR-0010: the robot's identity key; needs SPI0 free (ADR-0011)"
 21,2x5 stacking header (2.54 mm) for the TPM,1,compute,-,-,planned,Clearance over the Active Cooler (LetsTrust)
+22,Momentary push button (normally open) on the Pi 5's J2 pads,1,compute,Pi 5 J2 pads (the power button),-,planned,"ADR-0033: two presses open set-up, one shuts down; only if the shell hides the board's button; model and ratings unverified"

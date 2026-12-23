@@ -85,11 +85,12 @@ The robot's screen is a kiosk: Ubuntu Frame (the `ubuntu-frame` snap) shows Chro
 | `frame.config` | Frame's `config` option | no pointer; the screen off after 15 s without input or a wake lock; the idle-inhibit protocol, which the wake lock needs and Mir does not offer by default |
 | `chromium.conf` | a drop-in for `snap.chromium.daemon.service` | Chromium starts after Frame and the robot, once the robot serves its page; it stops and restarts with Frame, and starts again whenever it exits on its own |
 | `frame-daemon.conf` | a drop-in for `snap.ubuntu-frame.daemon.service` | Chromium starts whenever Frame starts, as when snapd stops and starts Frame to refresh it: systemd passes a stop or a restart on to Chromium, never a start |
-| `ai-robot.service` | `/etc/systemd/system/` | the robot's software, as its user, from this tree, with the profile given |
+| `ai-robot.service` | `/etc/systemd/system/` | the robot's software, as its user with the `ai-robot-buttons` group added, from this tree, with the profile given |
 | `ai-robot-wake.socket` | `/etc/systemd/system/` | the helper's socket, at the robot's `[ports.display_power.helper] path`, for root and the robot's group only |
 | `ai-robot-wake.service` | `/etc/systemd/system/` | the helper, as a dynamic user with the `uinput` and `touchscreen` groups only, allowed to write to no device but `/dev/uinput` and to read none but the input devices; its program is copied to `/usr/local/libexec/ai-robot-wake`, where only root may change it |
 | `70-ai-robot-uinput.rules` | `/etc/udev/rules.d/` | `/dev/uinput` for root and the `uinput` group |
 | `70-ai-robot-touchscreen.rules` | `/etc/udev/rules.d/` | the touch screens for root, and for the `touchscreen` group to read |
+| `70-ai-robot-buttons.rules` | `/etc/udev/rules.d/` | the power button for root, and for the `ai-robot-buttons` group to read ([The power button](#the-power-button)) |
 
 The robot's own user leaves the `uinput` and `input` groups, if it was in them: with either, it could type into the kiosk's Chromium, which runs as root without its sandbox.
 
@@ -117,7 +118,7 @@ tools/pi/kiosk.sh install pi ~/kiosk
 It asks for no root:
 - it reads the screen's port and the helper's socket from the profile's configuration;
 - it writes the files above into the folder, laid out as they go on the machine (`etc/`, `usr/`), and Frame's config option beside them;
-- it prints the root commands that create the helper's groups, install the files, apply the udev rules, remove the robot's user from `uinput` and `input`, and restart the helper, the robot, Frame and Chromium;
+- it prints the root commands that create the helper's groups and the power button's, install the files, apply the udev rules, remove the robot's user from `uinput` and `input`, and restart the helper, the robot, Frame and Chromium;
 - when the robot's user was in either group, or a process of it still holds one, it prints a last step: end that user's sessions, with `loginctl terminate-user`, or reboot.
 
 Run those commands as root, in their order. Changing Frame's config restarts Frame (its configure hook), and Chromium with it.
@@ -133,10 +134,32 @@ tools/pi/kiosk.sh check pi
 It says what differs from what `install` sets up, and exits with status 1 if anything does:
 - Frame's config, as Frame's own config file holds it, and the page that Chromium shows, from its command line;
 - each installed file, and the helper's copy, against this tree's;
-- the groups of the robot's user, and whether any of its processes still holds one; the owner and mode of `/dev/uinput` and of each touch screen;
+- the groups of the robot's user, and whether any of its processes still holds one; the owner and mode of `/dev/uinput`, of each touch screen and of the power button;
 - whether the units run and start at boot.
 
 Run it again after pulling a change to `tools/pi/kiosk/` or to the helper, and `install` again if it reports one. It needs no root either.
+
+## The power button
+
+Two presses of the Pi 5's power button open set-up, and one shuts the robot down cleanly ([ADR-0033](../../docs/decisions/0033-set-up-from-the-power-button.md)). The button is the one on the board, or a switch on its J2 pads; the kernel offers it as the `pwr_button` input device, which sends `KEY_POWER`. The robot reads it, and takes it from logind with a `handle-power-key` inhibitor lock, which it holds while it runs: once the robot stops, or can no longer read the button, logind shuts the Pi down on a press again, as `HandlePowerKey=` says (logind.conf(5), systemd v259, read 2026-12-24).
+
+It needs:
+- read access to the button's device. `kiosk.sh install` sets it up: the `ai-robot-buttons` group, the udev rule that gives the device to it, and the group added to the robot's service alone. udev's default rule gives every input device to the `input` group (`50-udev-default.rules`), which may also write events into them and so type into the kiosk; the robot's user stays out of it;
+- logind's permission to take the lock, and to shut down from a service: the polkit rule in [`software/README.md`](../../software/README.md). logind lets a process take the lock only from a local session (`org.freedesktop.login1.inhibit-handle-power-key`), and a service has none.
+
+To run the robot by hand, as from SSH, with the kiosk installed, add its user to the group, then log in again:
+
+```sh
+sudo usermod -aG ai-robot-buttons "$USER"
+```
+
+Check that the robot holds the lock while it runs:
+
+```sh
+systemd-inhibit --list
+```
+
+lists `ai-robot` for `handle-power-key`. A press then leaves the Pi on, and the robot's log says what it did.
 
 ## PipeWire's echo canceller
 

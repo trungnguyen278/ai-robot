@@ -10,6 +10,9 @@ After=tpm2.target
 
 [Service]
 User=@USER@
+# The power button's device, which udev gives this group to read (70-ai-robot-buttons.rules),
+# for this service alone: a login of the robot's user does not have it.
+SupplementaryGroups=ai-robot-buttons
 WorkingDirectory=@TREE@/software
 ExecStart=@TREE@/software/.venv/bin/ai-robot --profile @PROFILE@
 Restart=on-failure

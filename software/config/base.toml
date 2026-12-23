@@ -70,6 +70,18 @@ language_names = { vi = "Vietnamese", en = "English" }
 # As shipped; the owner changes them in the settings (docs/decisions/0016), or the app at
 # set-up. In order: the robot shows the first, and understands each.
 languages = ["vi"]
+# Two presses of the power button open set-up when the second goes down within this many
+# seconds of the first; one alone shuts the robot down this many seconds after its
+# release (docs/decisions/0033-set-up-from-the-power-button.md). Android's: its
+# SingleKeyGestureDetector counts a key's presses from one press to the next with
+# ViewConfiguration's DEFAULT_MULTI_PRESS_TIMEOUT, 300 ms, and the double press of its
+# power button is 300 ms from one press to the next too (GestureLauncherService,
+# CAMERA_POWER_DOUBLE_TAP_MAX_TIME_MS; frameworks/base at 1cdfff5, read 2026-12-24).
+double_press = 0.3
+# The face when the system refuses the shutdown a press asked for: the robot's cue,
+# without words, as voice's offline_expression is.
+refused_expression = "confused"
+refused_seconds = 2.0  # how long it shows
 
 [modules.behavior]
 idle_minutes = 5.0  # with no tap or conversation for this long, the screen shows the clock
@@ -459,6 +471,33 @@ synchronized = true  # false: as a robot whose clock NTP has not set yet
 # "timedated": the system's clock, as systemd-timedated says it on D-Bus.
 [ports.clock.timedated]
 bus = "system"  # the D-Bus systemd-timedated is on; tests give another bus's address
+
+# The robot's buttons: its power button (docs/decisions/0033-set-up-from-the-power-button.md).
+# Optional: the robot runs without them. "sim": pressed by tests.
+[ports.buttons]
+adapter = "sim"
+
+# "evdev": the power button's input device, read in logind's place. The robot holds
+# logind's lock on the power key while it reads it (org.freedesktop.login1(5)), and its
+# user must be allowed to take it, and to read the device (tools/pi/README.md).
+[ports.buttons.evdev]
+power = "pwr_button"  # the device's name: the Pi 5's power button, in its device tree
+sysfs = "/sys/class/input"  # where the input devices' names are; tests give another folder
+devices = "/dev/input"  # where their device nodes are; tests give another folder
+bus = "system"  # the D-Bus logind is on; tests give another bus's address
+# Seconds logind may take to grant its lock: as long as systemd's own D-Bus clients wait
+# for a reply (v259, src/libsystemd/sd-bus/bus-internal.h, BUS_DEFAULT_TIMEOUT).
+timeout = 25.0
+
+# How the robot shuts itself down. "sim": it goes on.
+[ports.shutdown]
+adapter = "sim"
+
+# "logind": the system shuts down, as logind starts it (org.freedesktop.login1(5),
+# PowerOff); the robot's user must be allowed to (software/README.md).
+[ports.shutdown.logind]
+bus = "system"  # the D-Bus logind is on; tests give another bus's address
+timeout = 25.0  # seconds logind may take to answer: sd-bus's BUS_DEFAULT_TIMEOUT, as above
 
 [ports.daylight]
 adapter = "fixed"
