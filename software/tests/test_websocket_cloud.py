@@ -27,8 +27,10 @@ from ai_robot.adapters.websocket import cloud as link_module
 from ai_robot.adapters.websocket import mcp as mcp_module
 from ai_robot.adapters.websocket.cloud import REFUSALS, WebSocketCloud
 from ai_robot.adapters.websocket.connection import (
+    DROP_IN_SINCE,
     MAX_BYE,
     PROTOCOL,
+    REQUESTS_SINCE,
     Connection,
     Ending,
     version,
@@ -44,6 +46,8 @@ from ai_robot.ports import (
     ConversationEnd,
     ConversationRequest,
     DeviceInfo,
+    DropIn,
+    DropInRequest,
     EventKind,
     Install,
     InstallError,
@@ -819,6 +823,56 @@ def test_a_notice_reaches_the_robot() -> None:
             assert side.pending() == []  # a notice has no answer
 
     run(main)
+
+
+# ---- a message of a later version than the session's (Messages, Unknown content) ----
+
+
+LATER = [
+    (
+        {"type": "update.notice", "channel": "beta", "version": "0.9.0"},
+        REQUESTS_SINCE,
+        UpdateNotice,
+    ),
+    ({"type": "update.install", "version": "0.9.0"}, REQUESTS_SINCE, UpdateRequest),
+    ({"type": "update.cancel", "version": "0.9.0"}, REQUESTS_SINCE, UpdateRequest),
+    ({"type": "update.configure", "automatic": False}, REQUESTS_SINCE, UpdateRequest),
+    ({"type": "drop_in.configure", "on": True}, DROP_IN_SINCE, DropInRequest),
+]
+
+
+@pytest.mark.parametrize(
+    ("message", "since", "kind"), LATER, ids=[message["type"] for message, _, _ in LATER]
+)
+@pytest.mark.parametrize("back", [1, 0], ids=["before", "since"])
+def test_a_session_ignores_the_messages_of_a_later_version(
+    message: dict[str, Any],
+    since: tuple[int, int],
+    kind: type,
+    back: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A session of a version before the message's ignores it as one of a type it does not
+    know, though the robot speaks a later one; one of its version takes it."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            await link.describe(dataclasses.replace(DEVICE, drop_in=DropIn()))
+            await link.offer([LAMP], [])
+            side = await cloud.connection()
+            await side.next("hello")
+            major, minor = since
+            await side.hello(protocol=f"{major}.{minor - back}")
+            await until(lambda: link.connection is not None)
+            await side.send(message)
+            if back:
+                ignoring = f"ignoring {message['type']} messages from the cloud"
+                await until(lambda: ignoring in caplog.messages)
+            else:
+                assert isinstance(await request(link), kind)
+
+    with caplog.at_level(logging.INFO, logger="ai_robot"):
+        run(main)
 
 
 # ---- a robot that lost its data (A device that lost its data, since 3.12) ----
@@ -1799,6 +1853,23 @@ def test_a_hello_that_resumes_a_session_the_robot_did_not_name_gets_a_bye() -> N
             side, said = await reconnection(cloud, side)
             assert said["resume"]["session"] == SESSION
             await side.hello(OTHER_SESSION, resumed=True, received=0)
+            assert await side.next("bye") == {"type": "bye", "reason": "no_hello"}
+            side = await cloud.connection()
+            assert "resume" not in await side.next("hello")  # the bye ended the session
+
+    run(main)
+
+
+def test_a_hello_that_resumes_the_session_in_another_version_gets_a_bye() -> None:
+    """A resumed session keeps its version; a cloud that no longer speaks it opens a new
+    session (Resuming a session, A changed term)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            side, _ = await reconnection(cloud, side)
+            major, minor = version(PROTOCOL)
+            await side.hello(SESSION, resumed=True, received=0, protocol=f"{major}.{minor - 1}")
             assert await side.next("bye") == {"type": "bye", "reason": "no_hello"}
             side = await cloud.connection()
             assert "resume" not in await side.next("hello")  # the bye ended the session

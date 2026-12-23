@@ -12,13 +12,15 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType
 
-from ai_robot.adapters.websocket.session import Session
 from ai_robot.core.data import Schema, encode, read_json, write_json
+
+if TYPE_CHECKING:  # the session reads the versions below
+    from ai_robot.adapters.websocket.session import Session
 
 log = logging.getLogger(__name__)
 
