@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Mapping
 from typing import Any
 
 import sounddevice
 
+from ai_robot.adapters.portaudio.pipewire import Canceller, in_place
 from ai_robot.core.checks import positive
-from ai_robot.ports.audio import AudioFormat, AudioIn, AudioOut
+from ai_robot.ports.audio import AudioFormat, AudioIn, AudioOut, EchoCanceller
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +33,14 @@ def _device(device: str) -> str | None:
 
 
 class PortAudioIn(AudioIn):
-    """Microphones: the input ``device``, in chunks of ``chunk_ms`` milliseconds."""
+    """Microphones: the input ``device``, in chunks of ``chunk_ms`` milliseconds.
+
+    ``echo_canceller`` says what clears them of what the robot plays: ``"device"`` is
+    believed; ``"pipewire"``, the canceller that ``pipewire`` describes, counts only once
+    PipeWire's default input and output are found to be its own, each time they open,
+    and only for a speaker on PortAudio's default device, which plays into PipeWire's
+    default output: another plays past the canceller.
+    """
 
     def __init__(
         self,
@@ -40,11 +49,23 @@ class PortAudioIn(AudioIn):
         sample_rate: int,
         channels: int,
         chunk_ms: int,
-        echo_cancelled: bool,
+        echo_canceller: str,
+        pipewire: Mapping[str, Any],
     ) -> None:
         self.device = _device(device)
         self._format = AudioFormat(sample_rate, channels)
-        self._echo_cancelled = echo_cancelled
+        canceller = EchoCanceller.named(echo_canceller)
+        # PipeWire's canceller, when it is the one: the set-up writes its configuration.
+        self.canceller: Canceller | None = None
+        if canceller is EchoCanceller.PIPEWIRE:
+            if self.device is not None:
+                raise ValueError(
+                    "echo_canceller 'pipewire' hears through PipeWire's default input: "
+                    "device must be 'default'"
+                )
+            self.canceller = Canceller.from_settings(pipewire)
+        self._echo_cancelled = canceller is EchoCanceller.DEVICE
+        self._told_of_speaker = False  # whether the log said the speaker passes it by
         self._frames = sample_rate * positive("chunk_ms", chunk_ms) // 1000
         if self._frames < 1:
             raise ValueError(f"chunk_ms is shorter than a frame at {sample_rate} Hz")
@@ -59,12 +80,24 @@ class PortAudioIn(AudioIn):
     def format(self) -> AudioFormat:
         return self._format
 
-    @property
-    def echo_cancelled(self) -> bool:
-        return self._echo_cancelled
+    def cancels_echo_of(self, speaker: AudioOut) -> bool:
+        if self.canceller is None or not self._echo_cancelled:
+            return self._echo_cancelled
+        if isinstance(speaker, PortAudioOut) and speaker.device is None:
+            return True  # it plays into PipeWire's default output, the canceller's sink
+        if not self._told_of_speaker:  # asked at each chunk: said once
+            self._told_of_speaker = True
+            log.error(
+                "the speaker does not play through PortAudio's default device, so PipeWire's "
+                "echo canceller does not hear it, and the robot streams nothing while it "
+                'plays: [ports.audio_out.portaudio] device must be "default"'
+            )
+        return False
 
     async def open(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if self.canceller is not None:
+            self._echo_cancelled = await in_place(self.canceller)
         self._stream = await asyncio.to_thread(self._start)
 
     async def close(self) -> None:

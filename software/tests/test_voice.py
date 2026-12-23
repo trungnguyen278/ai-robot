@@ -98,9 +98,13 @@ SETTINGS = {
     "drop_in_attack": 0.001,
     "drop_in_level": 0.5,
     "drop_in_least_volume": 50,
+    "echo_db": -50.0,
+    "echo_tail": 0.1,  # 5 chunks
 }
 DROP_IN = "01a18086-9160-765a-a90f-9dd0604d45f3"  # a Drop In the cloud opens
 CHIME = chime(FORMAT, [659.26, 987.77], 0.01, 0.001, 0.5)
+LOUD = array.array("h", [1000] * 320).tobytes()  # 20 ms at -30 dB of full scale: it echoes
+QUIET = b"\x07\x00" * 320  # 20 ms at -73 dB: it does not
 TIMEOUT = 2.0
 ENGINES_TIMEOUT = 30.0  # for the real engines on a whole recording, however slow the computer
 REMINDER = "01a18086-9160-765a-a90f-9dd0604d45f2"  # a conversation the cloud opens
@@ -117,15 +121,15 @@ class Microphones(AudioIn):
     def __init__(self, echo_cancelled: bool) -> None:
         self.chunks: asyncio.Queue[bytes] = asyncio.Queue()
         self.waiting = asyncio.Event()
-        self._echo_cancelled = echo_cancelled
+        self.cancelling = echo_cancelled
+        self.speaker: AudioOut | None = None  # the one whose echo they cancel
 
     @property
     def format(self) -> AudioFormat:
         return FORMAT
 
-    @property
-    def echo_cancelled(self) -> bool:
-        return self._echo_cancelled
+    def cancels_echo_of(self, speaker: AudioOut) -> bool:
+        return self.cancelling and speaker is self.speaker
 
     async def read(self) -> bytes:
         if self.chunks.empty():
@@ -147,12 +151,15 @@ class Speaker(AudioOut):
         self.drops = 0
         self.playing = asyncio.Event()  # cleared to hold drain() back
         self.playing.set()
+        self.taking = asyncio.Event()  # cleared to hold write() back, as when it holds enough
+        self.taking.set()
 
     @property
     def format(self) -> AudioFormat:
         return FORMAT
 
     async def write(self, pcm: bytes) -> None:
+        await self.taking.wait()
         self.played.extend(pcm)
 
     async def drain(self) -> None:
@@ -199,6 +206,7 @@ class Robot:
         self.bus = Bus()
         self.microphones = Microphones(echo_cancelled)
         self.speaker = speaker or Speaker()
+        self.microphones.speaker = self.speaker
         self.spotter = Spotter()
         ports = {
             "audio_in": self.microphones,
@@ -464,6 +472,46 @@ def test_without_echo_cancelling_it_streams_nothing_while_it_speaks() -> None:
     asyncio.run(main())
 
 
+def test_without_echo_cancelling_it_hears_nothing_until_its_voice_dies_away() -> None:
+    async def main() -> None:
+        async with running(Robot(echo_cancelled=False)) as robot:
+            conversation = await in_a_conversation(robot)
+            await answering(robot, conversation)
+            await robot.cloud_says(Voice(conversation, LOUD), ResponseEnd(conversation, "a1"))
+            await robot.microphones.heard(*chunks(0.1, VOICE))  # echo_tail: its echo, perhaps
+            assert await robot.sent() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(conversation, VOICE)]
+
+    asyncio.run(main())
+
+
+def test_what_it_plays_too_quietly_to_echo_holds_nothing_back() -> None:
+    async def main() -> None:
+        # At 5 %, LOUD plays at -56 dB of full scale: below echo_db.
+        async with running(Robot(echo_cancelled=False, volume=5)) as robot:
+            conversation = await in_a_conversation(robot)
+            await answering(robot, conversation)
+            await robot.cloud_says(Voice(conversation, LOUD), ResponseEnd(conversation, "a1"))
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(conversation, VOICE)]
+
+    asyncio.run(main())
+
+
+def test_whether_the_echo_is_cancelled_is_asked_of_the_microphones_each_time() -> None:
+    async def main() -> None:
+        robot = Robot(echo_cancelled=True)
+        robot.microphones.cancelling = False  # as found when they open, after the module
+        async with running(robot):
+            conversation = await in_a_conversation(robot)
+            await answering(robot, conversation)
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == []
+
+    asyncio.run(main())
+
+
 def test_barge_in_stops_the_answer_and_tells_the_cloud() -> None:
     async def main() -> None:
         async with running(Robot()) as robot:
@@ -669,6 +717,9 @@ def test_a_conversation_lost_on_its_way_gets_the_robots_cue() -> None:
         ("idle", 35),
         ("idle_least", 0),
         ("idle_most", 4),  # below idle_least
+        ("echo_db", 3.0),  # above full scale
+        ("echo_db", float("-inf")),
+        ("echo_tail", 0.0),
     ],
 )
 def test_settings_are_checked(setting: str, value: Any) -> None:
@@ -904,6 +955,59 @@ def test_a_drop_in_shows_its_sign_and_chimes_before_anything_goes_out() -> None:
             await robot.cloud_says(Voice(DROP_IN, b"\x07\x00"))
             assert await robot.sent() == [Speech(DROP_IN, VOICE)]
             assert bytes(robot.speaker.played) == CHIME + b"\x07\x00"
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_with_echo_cancelling_streams_while_the_person_speaks() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot)
+            await robot.cloud_says(Voice(DROP_IN, LOUD))
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [DropInAnnounced(DROP_IN), Speech(DROP_IN, VOICE)]
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_without_echo_cancelling_takes_turns_with_the_person() -> None:
+    async def main() -> None:
+        async with running(Robot(echo_cancelled=False)) as robot:
+            await dropped_in(robot)
+            assert await robot.sent() == [DropInAnnounced(DROP_IN)]
+            await robot.microphones.heard(*chunks(0.1, VOICE))  # the chime dies away
+            assert await robot.sent() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)]
+            await robot.cloud_says(Voice(DROP_IN, LOUD))  # the person speaks
+            await robot.microphones.heard(*chunks(0.1, VOICE))
+            assert await robot.sent() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)]
+            await robot.cloud_says(Voice(DROP_IN, QUIET))  # the person is silent
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)]
+            assert bytes(robot.speaker.played) == CHIME + LOUD + QUIET
+
+    asyncio.run(main())
+
+
+def test_the_echo_of_what_it_plays_lasts_from_when_the_speaker_takes_it() -> None:
+    async def main() -> None:
+        async with running(Robot(echo_cancelled=False)) as robot:
+            await dropped_in(robot)
+            await robot.microphones.heard(*chunks(0.1, SILENCE))  # the chime dies away
+            await robot.sent()
+            robot.speaker.taking.clear()  # it holds all it takes, playing what came before
+            await robot.cloud_says(Voice(DROP_IN, LOUD))
+            await robot.microphones.heard(*chunks(0.1, VOICE))
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)] * 5
+            robot.speaker.taking.set()
+            await settle()
+            await robot.microphones.heard(*chunks(0.1, VOICE))
+            assert await robot.sent() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)]
 
     asyncio.run(main())
 

@@ -5,6 +5,9 @@ PortAudio's: they call back from a thread of their own, as it does."""
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -12,11 +15,29 @@ from typing import Any
 import pytest
 from waiting import within
 
-from ai_robot.adapters.portaudio import audio
+from ai_robot.adapters.portaudio import audio, pipewire
 from ai_robot.adapters.portaudio.audio import BACKLOG_SECONDS, PortAudioIn, PortAudioOut
+from ai_robot.adapters.sim.audio import SimAudioOut
 
 CHUNK = 640  # 20 ms of 16 kHz mono
 TIMEOUT = 2.0
+PIPEWIRE = {
+    "source": "robot-source",
+    "sink": "robot-sink",
+    "microphones": "",
+    "speaker": "",
+    "position": ["MONO"],
+    "webrtc": {},
+    "dump_timeout": 10.0,  # a Python started as pw-dump, however slow the computer
+}
+MICROPHONES = {
+    "device": "default",
+    "sample_rate": 16000,
+    "channels": 1,
+    "chunk_ms": 20,
+    "echo_canceller": "none",
+    "pipewire": PIPEWIRE,
+}
 
 
 class FakeInput:
@@ -78,16 +99,7 @@ def microphones(
         return streams[-1]
 
     monkeypatch.setattr(audio.sounddevice, "RawInputStream", stream)
-    adapter = PortAudioIn(
-        **{
-            "device": "default",
-            "sample_rate": 16000,
-            "channels": 1,
-            "chunk_ms": 20,
-            "echo_cancelled": False,
-            **settings,
-        }
-    )
+    adapter = PortAudioIn(**{**MICROPHONES, **settings})
     adapter.streams = streams  # type: ignore[attr-defined]
     return adapter
 
@@ -103,6 +115,11 @@ def speaker(monkeypatch: pytest.MonkeyPatch, buffer_ms: float = 20.0) -> PortAud
     adapter = PortAudioOut(device="default", sample_rate=16000, channels=1, buffer_ms=buffer_ms)
     adapter.streams = streams  # type: ignore[attr-defined]
     return adapter
+
+
+def playing_through(device: str) -> PortAudioOut:
+    """A speaker on ``device``, never opened: what plays where is known from its settings."""
+    return PortAudioOut(device=device, sample_rate=16000, channels=1, buffer_ms=200.0)
 
 
 async def settle() -> None:
@@ -164,17 +181,115 @@ def test_a_reader_that_falls_behind_loses_the_oldest_audio(
     asyncio.run(main())
 
 
-@pytest.mark.parametrize(("setting", "value"), [("device", ""), ("chunk_ms", 0)])
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("device", ""),
+        ("chunk_ms", 0),
+        ("echo_canceller", "xvf3800"),
+        ("pipewire", {**PIPEWIRE, "sink": "robot-source"}),
+    ],
+)
 def test_microphone_settings_are_checked(setting: str, value: Any) -> None:
-    settings = {
-        "device": "default",
-        "sample_rate": 16000,
-        "channels": 1,
-        "chunk_ms": 20,
-        "echo_cancelled": False,
-    }
     with pytest.raises(ValueError, match=setting):
-        PortAudioIn(**{**settings, setting: value})
+        PortAudioIn(**{**MICROPHONES, "echo_canceller": "pipewire", setting: value})
+
+
+def test_pipewire_s_canceller_hears_through_pipewire_s_default_input() -> None:
+    with pytest.raises(ValueError, match="device must be 'default'"):
+        PortAudioIn(**{**MICROPHONES, "echo_canceller": "pipewire", "device": "hw:1"})
+
+
+def dump(monkeypatch: pytest.MonkeyPatch, source: str, sink: str) -> None:
+    """pw-dump stands in for PipeWire, with ``source`` and ``sink`` as its defaults."""
+    defaults = {
+        "id": 31,
+        "type": "PipeWire:Interface:Metadata",
+        "props": {"metadata.name": "default"},
+        "metadata": [
+            {"subject": 0, "key": "default.audio.source", "value": {"name": source}},
+            {"subject": 0, "key": "default.audio.sink", "value": {"name": sink}},
+        ],
+    }
+    script = "import sys; print(sys.argv[1])"
+    monkeypatch.setattr(pipewire, "DUMP", (sys.executable, "-c", script, json.dumps([defaults])))
+
+
+@pytest.mark.parametrize(
+    ("canceller", "cancelled"), [("none", False), ("device", True), ("pipewire", True)]
+)
+def test_the_configured_canceller_says_whether_the_echo_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch, canceller: str, cancelled: bool
+) -> None:
+    dump(monkeypatch, "robot-source", "robot-sink")
+
+    async def main() -> None:
+        adapter = microphones(monkeypatch, [], echo_canceller=canceller)
+        speaker = playing_through("default")
+        # PipeWire's: not yet found
+        assert adapter.cancels_echo_of(speaker) is (canceller == "device")
+        assert (adapter.canceller is not None) is (canceller == "pipewire")
+        await adapter.open()
+        await adapter.close()
+        assert adapter.cancels_echo_of(speaker) is cancelled
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("source", "sink"),
+    [
+        ("microphones", "robot-sink"),  # the input side: the robot hears past the canceller
+        ("robot-source", "speakers"),  # the output side: what plays goes past it
+    ],
+)
+def test_pipewire_s_canceller_out_of_place_cancels_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, source: str, sink: str
+) -> None:
+    dump(monkeypatch, source, sink)
+
+    async def main() -> None:
+        adapter = microphones(monkeypatch, [], echo_canceller="pipewire")
+        with caplog.at_level(logging.ERROR):
+            await adapter.open()
+        await adapter.close()
+        assert not adapter.cancels_echo_of(playing_through("default"))
+        assert adapter.streams  # type: ignore[attr-defined]  # it hears all the same
+
+    asyncio.run(main())
+    assert "tools/pi/audio.sh" in caplog.text
+    assert source not in caplog.text and sink not in caplog.text
+
+
+def test_a_speaker_on_another_device_plays_past_pipewire_s_canceller(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    dump(monkeypatch, "robot-source", "robot-sink")  # in place
+
+    async def main() -> None:
+        adapter = microphones(monkeypatch, [], echo_canceller="pipewire")
+        await adapter.open()
+        await adapter.close()
+        assert adapter.cancels_echo_of(playing_through("default"))
+        elsewhere = playing_through("hw:2")  # past PipeWire's default output
+        with caplog.at_level(logging.ERROR):
+            assert not adapter.cancels_echo_of(elsewhere)
+            assert not adapter.cancels_echo_of(elsewhere)  # asked at each chunk
+            assert not adapter.cancels_echo_of(
+                SimAudioOut(sample_rate=16000, channels=1, buffer_ms=200.0)
+            )  # nor through PortAudio at all
+
+    asyncio.run(main())
+    [record] = [r for r in caplog.records if r.name == audio.__name__]  # said once
+    assert "[ports.audio_out.portaudio] device" in record.getMessage()
+    assert "hw:2" not in caplog.text  # the log names no value
+
+
+def test_a_device_that_cancels_its_own_echo_is_believed_whatever_plays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = microphones(monkeypatch, [], echo_canceller="device")
+    assert adapter.cancels_echo_of(playing_through("hw:2"))  # the configuration says so
 
 
 def test_queued_audio_reaches_the_device_then_silence(monkeypatch: pytest.MonkeyPatch) -> None:

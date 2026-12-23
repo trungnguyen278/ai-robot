@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-28
+- **Amended by:** [ADR-0032](0032-echo.md): the audio port cancels the echo as the configuration says, PipeWire's canceller once found in place; without a canceller, the robot also holds the microphone back while what it played still echoes, in a Drop In too (decision 5)
 - **Amends:** [ADR-0012](0012-end-of-speech.md), whose fallbacks give way to the conversation's own limits, and [ADR-0013](0013-listening-on-the-robot.md), whose wake word now opens a conversation
 
 ## Context

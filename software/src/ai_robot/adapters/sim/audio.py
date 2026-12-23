@@ -8,18 +8,22 @@ import contextlib
 
 from ai_robot.adapters.sim.pacing import Pacer
 from ai_robot.core.checks import positive
-from ai_robot.ports.audio import AudioFormat, AudioIn, AudioOut
+from ai_robot.ports.audio import AudioFormat, AudioIn, AudioOut, EchoCanceller
 
 
 class SimAudioIn(AudioIn):
-    """Microphones that hear silence, delivered in real time. ``echo_cancelled`` says
-    what they claim."""
+    """Microphones that hear silence, delivered in real time. With ``echo_canceller``
+    ``"device"``, they claim to cancel the robot's echo; PipeWire's canceller needs the
+    ``portaudio`` adapter."""
 
     def __init__(
-        self, *, sample_rate: int, channels: int, chunk_ms: int, echo_cancelled: bool
+        self, *, sample_rate: int, channels: int, chunk_ms: int, echo_canceller: str
     ) -> None:
         self._format = AudioFormat(sample_rate, channels)
-        self._echo_cancelled = echo_cancelled
+        canceller = EchoCanceller.named(echo_canceller)
+        if canceller is EchoCanceller.PIPEWIRE:
+            raise ValueError("echo_canceller 'pipewire' needs the portaudio adapter")
+        self._echo_cancelled = canceller is EchoCanceller.DEVICE
         frames = sample_rate * positive("chunk_ms", chunk_ms) // 1000
         self._chunk = bytes(frames * self._format.frame_bytes)
         self._pacer = Pacer(chunk_ms / 1000)
@@ -28,8 +32,7 @@ class SimAudioIn(AudioIn):
     def format(self) -> AudioFormat:
         return self._format
 
-    @property
-    def echo_cancelled(self) -> bool:
+    def cancels_echo_of(self, speaker: AudioOut) -> bool:
         return self._echo_cancelled
 
     async def read(self) -> bytes:

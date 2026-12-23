@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
+from enum import StrEnum
 
 from ai_robot.ports.base import Port
 
@@ -32,6 +33,24 @@ class AudioFormat:
         return self.sample_rate * self.frame_bytes
 
 
+class EchoCanceller(StrEnum):
+    """What clears what the microphones hear of what the robot plays, its echo, chosen in
+    the configuration (docs/decisions/0032-echo.md)."""
+
+    NONE = "none"  # nothing: the robot streams nothing while it plays
+    DEVICE = "device"  # the microphones themselves: a voice processor's, or headphones
+    PIPEWIRE = "pipewire"  # PipeWire's echo canceller, its default input and output
+
+    @classmethod
+    def named(cls, name: str) -> EchoCanceller:
+        """The canceller called ``name`` in the configuration."""
+        try:
+            return cls(name)
+        except ValueError:
+            choices = ", ".join(repr(choice.value) for choice in cls)
+            raise ValueError(f"echo_canceller must be one of {choices}") from None
+
+
 class AudioIn(Port):
     """Microphones."""
 
@@ -40,11 +59,11 @@ class AudioIn(Port):
     def format(self) -> AudioFormat:
         """Format of the audio returned by ``read``."""
 
-    @property
     @abstractmethod
-    def echo_cancelled(self) -> bool:
-        """Whether what they hear is cleared of what the robot plays, as a voice
-        processor's echo canceller does (docs/decisions/0011)."""
+    def cancels_echo_of(self, speaker: AudioOut) -> bool:
+        """Whether what they hear is cleared of what ``speaker`` plays, its echo: by the
+        echo canceller of the configuration, once found working, and only if what
+        ``speaker`` plays reaches it (docs/decisions/0032-echo.md)."""
 
     @abstractmethod
     async def read(self) -> bytes:

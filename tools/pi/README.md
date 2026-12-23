@@ -137,3 +137,20 @@ It says what differs from what `install` sets up, and exits with status 1 if any
 - whether the units run and start at boot.
 
 Run it again after pulling a change to `tools/pi/kiosk/` or to the helper, and `install` again if it reports one. It needs no root either.
+
+## PipeWire's echo canceller
+
+Without a microphone that cancels its own echo, the robot hears itself: its answers, its chime, and the person's voice in a Drop In. PipeWire's echo canceller, WebRTC's, clears it from whichever microphone and speaker PipeWire offers, and the `pi` profile selects it (`echo_canceller` of `[ports.audio_in]`, [ADR-0032](../../docs/decisions/0032-echo.md)). The canceller must sit in front of both: everything the robot plays goes through its sink, and the robot hears through its source.
+
+As the robot's user, in its tree:
+
+```sh
+tools/pi/audio.sh install pi
+```
+
+It asks for no root:
+- it writes the canceller's PipeWire configuration from `[ports.audio_in.portaudio.pipewire]` of the profile's configuration, into a drop-in of that user's PipeWire (`~/.config/pipewire/pipewire.conf.d/50-ai-robot-echo-cancel.conf`), and restarts that user's PipeWire and WirePlumber;
+- it makes the canceller's source and sink PipeWire's default input and output, by name, which WirePlumber remembers;
+- when the profile selects no canceller, as with `echo_canceller = "device"` in `software/config/local.toml`, it removes the drop-in instead.
+
+Restart the robot afterwards. Each time its microphones open, the robot asks PipeWire whether the defaults are still the canceller's; when they are not, or when its speaker plays through another device than `"default"` (`[ports.audio_out.portaudio]`), past the canceller, it says so in its log and takes turns with its own voice, as without a canceller. Run `install` again after changing those settings, or after choosing another microphone or speaker in them (`microphones` and `speaker`, PipeWire's node names, which `wpctl status` and `pw-dump` list; empty for PipeWire's choice).

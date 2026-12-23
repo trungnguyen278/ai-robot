@@ -2,7 +2,9 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-23
-- **Amended by:** [ADR-0018](0018-conversations.md): the wake word opens a conversation of many turns, not a single turn
+- **Amended by:**
+  - [ADR-0018](0018-conversations.md): the wake word opens a conversation of many turns, not a single turn;
+  - [ADR-0032](0032-echo.md): PipeWire's default input and output are its echo canceller's source and sink, or a device that cancels its own echo (decision 3)
 
 ## Context
 

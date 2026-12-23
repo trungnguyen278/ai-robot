@@ -46,10 +46,12 @@
 # [ports.binding]
 # adapter = "file"
 
-# Talk to the robot with this computer's microphone and speaker. Use headphones:
-# without the robot's voice processor, nothing cancels its own voice.
+# Talk to the robot with this computer's microphone and speaker. Nothing cancels its
+# own voice there, so it takes turns with you; with headphones, which carry no echo,
+# "device" lets you talk over it (docs/decisions/0032-echo.md).
 # [ports.audio_in]
 # adapter = "portaudio"
+# echo_canceller = "device"  # with headphones only
 # [ports.audio_out]
 # adapter = "portaudio"
 # [ports.wake_word]

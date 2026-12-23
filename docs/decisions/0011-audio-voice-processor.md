@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-22
+- **Amended by:** [ADR-0032](0032-echo.md): the XVF3800 is one option among the microphones and speakers that PipeWire offers, chosen in the configuration, and PipeWire's own echo canceller, which needs no delay set by hand, cancels the echo of the others
 
 ## Context
 

@@ -28,7 +28,7 @@
 
 - The chime, the sign's words and its look are the owner's to change: in `base.toml`, the catalogs and the scene file, with no code changed.
 - The Vietnamese words ("Ghé thăm" for Drop In) are the developer's, and wait for a native speaker.
-- The robot has no echo cancellation yet, so the person may hear their own voice back.
+- The echo is handled as [ADR-0032](0032-echo.md) decides. With PipeWire's canceller in place (the `pi` profile's), or a device that cancels its own echo, the robot streams its microphone while it plays the person's voice. Without one, the two sides take turns, as a speakerphone without a canceller does: the robot streams nothing while the person's voice plays and dies away, so the person does not hear themselves back, nor anyone who speaks over them at the robot.
 - The Pi checks owed: the chime's loudness on the robot's speaker, and the sign on the 7" display.
 - No `physical` or `privacy` capability exists yet, and the link refuses those calls when they arrive during a Drop In. When the first one lands, a Drop In's start must also stop those queued or running, and the guard must apply when a call starts, not only when it arrives.
 

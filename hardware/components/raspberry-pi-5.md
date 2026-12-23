@@ -5,7 +5,7 @@
 - **Role in the robot:** the brain — audio, vision, face, networking, AI.
 - **Exact model / variant:** Raspberry Pi 5, 8 GB RAM.
 - **Quantity:** 1
-- **Connected to:** 5 V DC-DC through the header; display (DSI), camera (CSI), XVF3800 microphone array (USB), TPM (SPI0 on the header), ESP32-S3 (UART).
+- **Connected to:** 5 V DC-DC through the header; display (DSI), camera (CSI), microphones and speaker (USB; the XVF3800 array is one option), TPM (SPI0 on the header), ESP32-S3 (UART).
 
 ## Key specifications
 
