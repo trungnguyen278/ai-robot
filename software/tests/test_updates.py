@@ -71,7 +71,7 @@ ROBOT = RobotInfo(display_name="Robot", kind="robot", model="concept-v0")
 WAITING, INSTALLING = InstallState.WAITING, InstallState.INSTALLING
 DOWNLOADING = InstallState.DOWNLOADING
 RESTARTING, FAILED = InstallState.RESTARTING, InstallState.FAILED
-ROLLED_BACK = Install(NEWER, FAILED, 40, InstallError.ROLLED_BACK)
+ROLLED_BACK = Install(NEWER, FAILED, error=InstallError.ROLLED_BACK)
 CHARGING = BatteryReport(BatteryStatus(12.0, charging=True))
 UNPLUGGED = BatteryReport(BatteryStatus(12.0, charging=False))
 BUSY = InteractionChanged(InteractionState.LISTENING)
@@ -116,6 +116,10 @@ def updater(fails: str = "", steps: int = 10) -> SimUpdater:
         {"progress": -1},
         {"progress": 42.0},
         {"progress": True},
+        # Of a state that it does not measure (Updates, progress, said so since 3.14).
+        {"progress": 0, "state": WAITING},
+        {"progress": 100, "state": RESTARTING},
+        {"progress": 40, "state": FAILED, "error": InstallError.ROLLED_BACK},
         {"version": "1.0.0-" + "a" * (MAX_VERSION - 5)},  # SemVer's, but past the link's
         {"waiting_for": WaitingFor.IDLE},  # but it does not wait
         {"waiting_for": "lost", "state": WAITING},
@@ -133,7 +137,7 @@ def test_a_copy_goes_stale_in_seconds_from_now(stale_in: float) -> None:
 
 
 def test_an_install_takes_the_protocols_codes() -> None:
-    install = Install("1.0.0", "failed", 0, "rolled_back")  # type: ignore[arg-type]
+    install = Install("1.0.0", "failed", error="rolled_back")  # type: ignore[arg-type]
     assert install.state is FAILED and install.error is InstallError.ROLLED_BACK
     assert Install("1.0.0", InstallState.DOWNLOADING, 100).progress == 100
     install = Install("1.0.0", "waiting", waiting_for="charger")  # type: ignore[arg-type]
@@ -346,6 +350,22 @@ def test_what_the_robot_keeps_survives_a_restart(tmp_path: Path) -> None:
     asyncio.run(main())
 
 
+def test_the_record_keeps_no_progress(tmp_path: Path) -> None:
+    """Only the cloud needs how far an install is: the record keeps an install under way
+    without it."""
+
+    async def main() -> None:
+        path = tmp_path / "update.json"
+        downloads = Install(NEWER, DOWNLOADING, 40)
+        await FileUpdateRecord(path=str(path)).save(Kept(install=downloads, origin=Origin.OWN))
+        said = json.loads(path.read_text(encoding="utf-8"))["install"]
+        assert said == {"version": NEWER, "state": "downloading"}
+        kept = await FileUpdateRecord(path=str(path)).load()
+        assert kept == Kept(install=Install(NEWER, DOWNLOADING), origin=Origin.OWN)
+
+    asyncio.run(main())
+
+
 def test_no_record_is_nothing_kept(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger="ai_robot"):
         assert asyncio.run(FileUpdateRecord(path=str(tmp_path / "none.json")).load()) == Kept()
@@ -381,7 +401,6 @@ def nothing_but(**fields: Any) -> str:
         nothing_but(install=[NEWER, "waiting"], origin="own"),
         nothing_but(install={**WAITS, "version": 1}, origin="own"),
         nothing_but(install={**WAITS, "state": "lost"}, origin="own"),
-        nothing_but(install={**WAITS, "progress": 101}, origin="own"),
         nothing_but(install=WAITS, origin="lost"),
         nothing_but(holding="yes"),
         nothing_but(holding=True, holding_since=-1),
@@ -413,6 +432,21 @@ def test_a_record_that_cannot_be_read_is_nothing_kept(
         (
             {"install": {**WAITS, "eta": 60}, "origin": "own", "holding": True, "more": [1]},
             Kept(install=Install(NEWER, WAITING), origin=Origin.OWN),
+        ),
+        (  # by a release before the cloud link 3.13, which kept a failure's progress
+            {
+                "channel": "beta",
+                "automatic": False,
+                "skipped": "1.2.3",
+                "install": {
+                    "version": NEWER,
+                    "state": "failed",
+                    "progress": 40,
+                    "error": "rolled_back",
+                },
+                "holding": True,
+            },
+            Kept("beta", False, "1.2.3", ROLLED_BACK),
         ),
     ],
 )

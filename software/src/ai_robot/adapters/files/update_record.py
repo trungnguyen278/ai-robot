@@ -17,16 +17,18 @@ log = logging.getLogger(__name__)
 # The fields that every release writes, each null when nothing is kept of it: a record
 # without one is not the robot's.
 FIELDS = ("channel", "automatic", "skipped", "install", "origin")
-# The fields of its install that the robot reads: a version and a state, with a progress
-# and an error if any.
-INSTALL_FIELDS = ("version", "state", "progress", "error")
+# The fields of its install that the robot reads: a version and a state, with an error if
+# any. It keeps no progress, which only the cloud needs, and reads past one: a release
+# before the cloud link 3.13 kept a failure's, as 3.12 counted it, which no install that
+# fails carries since (Updates, progress).
+INSTALL_FIELDS = ("version", "state", "error")
 
 
 class FileUpdateRecord(UpdateRecord):
     """Keeps what the robot keeps of its updates in the JSON file at ``path`` (``~`` is
     the user's home): an object of its owner's ``channel``, ``automatic`` switch and
-    ``skipped`` version, and of its ``install`` (its ``version``, ``state``, ``progress``
-    and ``error``) with its ``origin``, each ``null`` when none is kept; whether the hold
+    ``skipped`` version, and of its ``install`` (its ``version``, ``state`` and ``error``)
+    with its ``origin``, each ``null`` when none is kept; whether the hold
     on its own installs goes on (``holding``) and since when (``holding_since``); the
     version that it ran last (``software``); and the version whose write a cut stopped
     once (``cut``).
@@ -55,8 +57,6 @@ class FileUpdateRecord(UpdateRecord):
         install: dict[str, Any] | None = None
         if kept.install is not None:
             install = {"version": kept.install.version, "state": str(kept.install.state)}
-            if kept.install.progress is not None:
-                install["progress"] = kept.install.progress
             if kept.install.error is not None:
                 install["error"] = str(kept.install.error)
         value = {
@@ -87,7 +87,7 @@ class FileUpdateRecord(UpdateRecord):
             if install is not None:
                 if not isinstance(install, dict) or not isinstance(install.get("version"), str):
                     raise ValueError("not an install")
-                install = Install(*(install.get(name) for name in INSTALL_FIELDS))
+                install = Install(**{name: install.get(name) for name in INSTALL_FIELDS})
             return Kept(
                 data["channel"],
                 data["automatic"],

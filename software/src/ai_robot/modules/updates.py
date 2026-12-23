@@ -880,7 +880,7 @@ class UpdatesModule(Module):
         ):
             self.kept = dataclasses.replace(self.kept, cut=None)  # that install has ended
         kept = self.kept
-        if install is not None and install.state is not InstallState.FAILED:
+        if install is not None:
             kept = dataclasses.replace(kept, install=dataclasses.replace(install, progress=None))
         if kept != self._saved:
             try:
