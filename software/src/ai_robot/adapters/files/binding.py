@@ -29,7 +29,9 @@ class FileBindingStore(BindingStore):
         return await asyncio.to_thread(self._load)
 
     async def save(self, binding: Binding) -> None:
-        value = {"server": binding.server, "bound": binding.bound}
+        value: dict[str, object] = {"server": binding.server, "bound": binding.bound}
+        if binding.drop_in is not None:  # unset: the file stays as before Drop In
+            value["drop_in"] = binding.drop_in
         await asyncio.to_thread(json_file.write, self.path, value)
 
     def _load(self) -> Binding:
@@ -45,4 +47,10 @@ class FileBindingStore(BindingStore):
         if not (server is None or isinstance(server, str)) or not isinstance(bound, bool):
             log.error("the robot's binding in %s is not one", self.path)
             return Binding()
-        return Binding(server, bound)
+        drop_in = data.get("drop_in")  # none in a file of before Drop In: the default
+        if not (drop_in is None or isinstance(drop_in, bool)):
+            log.error(
+                "the Drop In setting in %s is not one: the robot holds its default", self.path
+            )
+            drop_in = None
+        return Binding(server, bound, drop_in)

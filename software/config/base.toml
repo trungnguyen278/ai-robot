@@ -112,6 +112,13 @@ microphones = true  # whether the robot listens: off, it hears nothing (PRIV-1)
 idle = 10  # seconds in which nobody speaks that end a conversation, by steps of 5...
 idle_least = 5  # ...from this...
 idle_most = 30  # ...to this (docs/decisions/0018)
+# The chime of a Drop In, which plays before the robot's microphone goes out (ADR-0027 of
+# ai-platform, decision 3.1; docs/decisions/0031): a rising fifth, the robot's own.
+drop_in_notes = [659.26, 987.77]  # Hz, one after the other: E5, then B5
+drop_in_note = 0.3  # seconds each note sounds, fading to silence...
+drop_in_attack = 0.005  # ...after rising this long, which keeps it from clicking
+drop_in_level = 0.5  # of full scale, at full volume
+drop_in_least_volume = 50  # percent: however low the volume, the chime is heard
 
 [modules.setup]
 # Set-up from the app, over Bluetooth LE (platform/protocols/setup/README.md; docs/decisions/0015).

@@ -31,6 +31,7 @@ import aiohttp
 
 from ai_robot import software_version
 from ai_robot.adapters.websocket.connection import (
+    DROP_IN_SINCE,
     LEAVE_SINCE,
     LOST_DATA_SINCE,
     NOT_IN_TIME,
@@ -59,9 +60,13 @@ from ai_robot.ports.cloud import (
     CloudPart,
     ConversationAudio,
     DeviceInfo,
+    DropIn,
+    DropInRequest,
     EventKind,
     LinkStatus,
+    Request,
     RobotPart,
+    SafetyClass,
     ToolCall,
     check_url,
 )
@@ -109,6 +114,19 @@ REFUSALS = {
     Refusal.NOT_SUPPORTED: "the robot does not update itself",
     Refusal.INTERNAL: "the robot could not answer",
 }
+
+
+# Why the robot refuses a drop_in.configure, in the error's message (Drop In).
+DROP_IN_REFUSALS = {
+    Refusal.NOT_SUPPORTED: "the robot takes no Drop In",
+    Refusal.INTERNAL: "the robot could not answer",
+}
+# The calls that the robot refuses while a Drop In lasts, and why, in the tool error:
+# nothing moves for a Drop In, and no image leaves during one (Capabilities, Drop In;
+# since 3.15); nor does anything cover its sign, so neither does a call whose
+# capability ``covers_screen`` (docs/decisions/0031), refused with the same error.
+REFUSED_IN_DROP_IN = frozenset({SafetyClass.PHYSICAL, SafetyClass.PRIVACY})
+DROP_IN_CALL = "the robot takes no such call during a Drop In"
 
 
 class Refused(Exception):
@@ -194,9 +212,7 @@ class WebSocketCloud(Cloud):
         self._waiting: deque[tuple[str, Mapping[str, Any], float]] = deque(
             maxlen=_count("waiting_events", waiting_events)
         )
-        self._requests: asyncio.Queue[ToolCall | CallCancelled | UpdateRequest | UpdateNotice] = (
-            asyncio.Queue()
-        )
+        self._requests: asyncio.Queue[Request] = asyncio.Queue()
         self._statuses: asyncio.Queue[LinkStatus] = asyncio.Queue()
         self._heard: asyncio.Queue[CloudPart] = asyncio.Queue()
         self._reported: LinkStatus | None = None
@@ -209,9 +225,9 @@ class WebSocketCloud(Cloud):
         self._asking: asyncio.TimerHandle | None = None  # the next leave, after a refusal
         self._hurry = asyncio.Event()  # the next attempt to connect skips the backoff
         self._take_backs = itertools.count(1)
-        # While the robot takes back the choices that the cloud's hello gave: the request's
-        # id, and its answer once the updates module gives it (_take_back).
-        self._taking: tuple[str, asyncio.Future[UpdateState | Refusal]] | None = None
+        # While the robot takes back the choices that the cloud's hello gave: each
+        # request's answer, by its id, once its module gives it (_take_back).
+        self._taking: dict[str, asyncio.Future[UpdateState | DropIn | Refusal]] = {}
 
     async def open(self) -> None:
         self.schema, self.agent_schema, self._token_schema = await asyncio.to_thread(
@@ -264,6 +280,9 @@ class WebSocketCloud(Cloud):
         if self.session is not None and self.connection is not None:
             self._correct(self.session)
         # Otherwise the next hello says it.
+        if self.conversations.dropping_in and not device.takes_drop_in:
+            log.info("the Drop In ends: the robot no longer takes one")
+            await self.conversations.end("not_allowed")
 
     async def listening(self, allowed: bool) -> None:
         self.may_listen = allowed
@@ -284,24 +303,30 @@ class WebSocketCloud(Cloud):
         if changed and self.session is not None:
             self.session.mcp.catalogue_changed()
 
-    async def request(self) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
+    async def request(self) -> Request:
         return await self._requests.get()
 
-    async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
-        if request.action is UpdateAction.TAKE_BACK:
-            taking = self._taking
-            if taking is not None and taking[0] == request.id and not taking[1].done():
-                taking[1].set_result(answer)
+    async def answer(
+        self, request: UpdateRequest | DropInRequest, answer: UpdateState | DropIn | Refusal
+    ) -> None:
+        if _taken_back(request):
+            taken = self._taking.get(request.id)
+            if taken is not None and not taken.done():
+                taken.set_result(answer)
             return  # the hello exchange says it (_greet); a late answer, any change
         session = self.session
         seq = None if session is None else session.asked.pop(request.id, None)
         if session is None or seq is None:
-            log.info("an update request's answer comes after its session: dropped")
+            log.info("a request's answer comes after its session: dropped")
             return
         if isinstance(answer, Refusal):
-            session.error(seq, str(answer), REFUSALS[answer])
-            return
-        session.changed({"update": _within(session.protocol, _update(answer))}, reply_to=seq)
+            refusals = DROP_IN_REFUSALS if isinstance(request, DropInRequest) else REFUSALS
+            session.error(seq, str(answer), refusals[answer])
+        elif isinstance(answer, DropIn):
+            session.changed({"drop_in": _drop_in(answer)}, reply_to=seq)
+        else:
+            changed = {"update": _within(session.protocol, _update(answer))}
+            session.changed(changed, reply_to=seq)
 
     async def reply(
         self,
@@ -355,12 +380,20 @@ class WebSocketCloud(Cloud):
     # ---- what the session tells the link ----
 
     def called(self, call: ToolCall) -> None:
+        capability = self.capabilities.get(call.name)
+        refused = capability is not None and (
+            capability.safety in REFUSED_IN_DROP_IN or capability.covers_screen
+        )
+        if refused and self.conversations.dropping_in and self.session is not None:
+            log.info("refusing a call of %s during a Drop In", call.name)
+            self.session.mcp.reply(call, None, DROP_IN_CALL)
+            return
         self._requests.put_nowait(call)
 
     def cancelled(self, call: str) -> None:
         self._requests.put_nowait(CallCancelled(call))
 
-    def asked(self, request: UpdateRequest) -> None:
+    def asked(self, request: UpdateRequest | DropInRequest) -> None:
         self._requests.put_nowait(request)
 
     def noticed(self, notice: UpdateNotice) -> None:
@@ -654,34 +687,53 @@ class WebSocketCloud(Cloud):
 
     async def _take_back(self, session: Session, answer: Mapping[str, Any]) -> bool:
         """Have the robot take back the owner's choices that the cloud's ``answer`` gives,
-        as a hello of 3.12 or later does to a robot that names its defaults (A device that
-        lost its data): whether it gave any. The robot goes on after ``hello_timeout``
-        without them; its updates module still takes them, and its update then comes as
-        any change."""
-        choices = answer.get("choices", {}).get("update")
-        if session.protocol < LOST_DATA_SINCE or not choices:
+        as a hello of 3.12 or later does to a robot that names its defaults, its update
+        choices, and one of 3.15 or later its Drop In setting (A device that lost its
+        data, Drop In): whether it gave any. The robot goes on after ``hello_timeout``
+        without those not taken yet; their modules still take them, and they then come
+        as any change."""
+        choices = answer.get("choices", {})
+        requests: list[UpdateRequest | DropInRequest] = []
+        update = choices.get("update")
+        if session.protocol >= LOST_DATA_SINCE and update:
+            requests.append(
+                UpdateRequest(
+                    f"choices:{next(self._take_backs)}",
+                    UpdateAction.TAKE_BACK,
+                    automatic=update.get("automatic"),
+                    channel=update.get("channel"),
+                )
+            )
+        drop_in = choices.get("drop_in")
+        if session.protocol >= DROP_IN_SINCE and drop_in is not None:
+            number = next(self._take_backs)
+            requests.append(DropInRequest(f"choices:{number}", drop_in["on"], take_back=True))
+        if not requests:
             return False
-        request = UpdateRequest(
-            f"choices:{next(self._take_backs)}",
-            UpdateAction.TAKE_BACK,
-            automatic=choices.get("automatic"),
-            channel=choices.get("channel"),
-        )
-        taken: asyncio.Future[UpdateState | Refusal] = asyncio.get_running_loop().create_future()
-        self._taking = request.id, taken
-        self._requests.put_nowait(request)
+        loop = asyncio.get_running_loop()
+        taking = self._taking = {request.id: loop.create_future() for request in requests}
+        for request in requests:
+            self._requests.put_nowait(request)
         try:
             async with asyncio.timeout(self.hello_timeout):
-                state = await taken
+                for taken in taking.values():
+                    await asyncio.shield(taken)  # a timeout must not cancel what is not taken
         except TimeoutError:
             log.warning(
-                "the robot took back none of its owner's choices within %g s", self.hello_timeout
+                "the robot took back %s of its owner's choices within %g s",
+                "some" if any(taken.done() for taken in taking.values()) else "none",
+                self.hello_timeout,
             )
-            return True
         finally:
-            self._taking = None
-        if isinstance(state, UpdateState) and self.device is not None:
-            self.device = dataclasses.replace(self.device, update=state)
+            self._taking = {}
+        for taken in taking.values():
+            state = taken.result() if taken.done() else None
+            if self.device is None or isinstance(state, Refusal | None):
+                continue
+            if isinstance(state, UpdateState):
+                self.device = dataclasses.replace(self.device, update=state)
+            else:
+                self.device = dataclasses.replace(self.device, drop_in=state)
         return True
 
     def _hello(self, device: DeviceInfo, resuming: Session | None) -> dict[str, Any]:
@@ -783,7 +835,22 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
     }
     if device.update is not None:
         fields["update"] = _update(device.update)
+    if device.drop_in is not None:
+        fields["drop_in"] = _drop_in(device.drop_in)
     return fields
+
+
+def _drop_in(setting: DropIn) -> dict[str, Any]:
+    """The robot's ``drop_in`` (Drop In): its setting, and whether it holds it only as
+    its default."""
+    return {"on": setting.on, "default": True} if setting.default else {"on": setting.on}
+
+
+def _taken_back(request: UpdateRequest | DropInRequest) -> bool:
+    """Whether ``request`` takes back a choice that the cloud's hello gave."""
+    if isinstance(request, DropInRequest):
+        return request.take_back
+    return request.action is UpdateAction.TAKE_BACK
 
 
 def _update(state: UpdateState) -> dict[str, Any]:
@@ -846,7 +913,8 @@ def _changes(
 ) -> dict[str, Any]:
     """What ``device.changed`` says: the fields of ``now`` that differ from what the cloud
     ``held``. It carries ``update`` only in a session of 3.8 or later, and the fields of
-    3.9 in it only in one of 3.9 or later, which it compares without them."""
+    3.9 in it only in one of 3.9 or later, which it compares without them; and
+    ``drop_in`` only in one of 3.15 or later (Drop In)."""
     held, now = dict(held), dict(now)
     for fields in (held, now):
         if "update" in fields:
@@ -854,4 +922,6 @@ def _changes(
     changes = {name: value for name, value in now.items() if held.get(name) != value}
     if protocol < UPDATE_SINCE:
         changes.pop("update", None)
+    if protocol < DROP_IN_SINCE:
+        changes.pop("drop_in", None)
     return changes

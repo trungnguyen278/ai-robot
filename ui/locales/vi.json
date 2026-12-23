@@ -1,5 +1,9 @@
 {
   "clock.date": "{$now :date fields=month-day-weekday}",
   "clock.time": "{$now :time}",
+  "drop_in.from": "Từ {$name}",
+  "drop_in.hang_up": "Đang nghe. Chạm vào màn hình để kết thúc",
+  "drop_in.someone": "Từ một người trong nhà",
+  "drop_in.title": "Ghé thăm",
   "status.time": "{$now :time}"
 }

@@ -62,7 +62,10 @@ class Capability:
     ``name`` starts with the owning module's name (``screen.show_scene``). The schemas
     are JSON Schema 2020-12, kept as deep, read-only copies: ``input_schema`` describes
     the arguments, an object; ``output_schema``, if any, the result's data. ``version``
-    changes when the meaning does (EXT-7).
+    changes when the meaning does (EXT-7). ``covers_screen``, the robot's own and never
+    sent, says that the tool shows something over the whole screen, as the settings
+    panel does: the robot refuses it while a Drop In lasts, since nothing may cover the
+    Drop In's sign (docs/decisions/0031).
     """
 
     name: str
@@ -72,6 +75,7 @@ class Capability:
     version: int = 1
     output_schema: Mapping[str, Any] | None = None
     title: str | None = None
+    covers_screen: bool = False
 
     def __post_init__(self) -> None:
         _name("capability", self.name)
@@ -171,10 +175,52 @@ class ConversationRequest:
 class ConversationStart:
     """A conversation starts: the one the robot asked for, or one the cloud opens and
     the link accepted. With ``listen``, the robot streams what it hears; without, it
-    only plays the cloud's voice."""
+    only plays the cloud's voice.
+
+    ``drop_in``, in a Drop In only, is the name in the home of the person who drops in,
+    for the robot's sign (platform/protocols/cloud/README.md, Drop In). A Drop In
+    listens, has no turns, and plays that person's voice; the robot announces it
+    (``DropInAnnounced``) before anything it hears leaves. Never logged (PRIV-5)."""
 
     conversation: str
     listen: bool
+    drop_in: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class DropInAnnounced:
+    """The robot played its chime and shows its sign for the Drop In ``conversation``:
+    the link may publish its microphone now, and not before (platform/protocols/cloud/
+    README.md, Drop In, A chime first)."""
+
+    conversation: str
+
+
+@dataclass(frozen=True, slots=True)
+class DropIn:
+    """The robot's Drop In setting (platform/protocols/cloud/README.md, Drop In): ``on``
+    while people of its home may drop in on it, which only its owner turns on, in the
+    app; ``default`` while the robot holds it only as its default, off, because it lost
+    its data or was never given it."""
+
+    on: bool = False
+    default: bool = True
+
+    def __post_init__(self) -> None:
+        if self.default and self.on:
+            raise ValueError("the Drop In setting's default is off")
+
+
+@dataclass(frozen=True, slots=True)
+class DropInRequest:
+    """The owner's choice of the robot's Drop In setting, which the cloud relays
+    (``drop_in.configure``), or which its hello gives back to a robot that holds only
+    its default (``take_back``; A device that lost its data). ``id`` is unique among
+    the requests the link has received."""
+
+    id: str
+    on: bool
+    take_back: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,7 +321,7 @@ class Interrupted:
 
 
 # The robot's part of a conversation, and the cloud's, each in the order it happens.
-RobotPart = ConversationRequest | Speech | Interrupted | ConversationEnd
+RobotPart = ConversationRequest | Speech | Interrupted | DropInAnnounced | ConversationEnd
 CloudPart = (
     ConversationStart
     | ConversationEnd
@@ -294,8 +340,9 @@ CloudPart = (
 class DeviceInfo:
     """What the robot tells the cloud of itself (platform/protocols/cloud/README.md,
     ``hello``): its kind and model, its languages in its owner's order, its time zone (an
-    IANA name), the safety classes its owner allows (SEC-9), and its updates, once its
-    updater has said them (``update``, Updates)."""
+    IANA name), the safety classes its owner allows (SEC-9), its updates, once its
+    updater has said them (``update``, Updates), and its Drop In setting, if it takes
+    Drop Ins (``drop_in``, Drop In)."""
 
     kind: str
     model: str
@@ -303,6 +350,7 @@ class DeviceInfo:
     time_zone: str
     allowed_classes: frozenset[SafetyClass]
     update: UpdateState | None = None
+    drop_in: DropIn | None = None
 
     def __post_init__(self) -> None:
         if not self.languages:
@@ -310,6 +358,17 @@ class DeviceInfo:
         object.__setattr__(self, "languages", tuple(self.languages))
         allowed = frozenset(SafetyClass(name) for name in self.allowed_classes)
         object.__setattr__(self, "allowed_classes", allowed)
+
+    @property
+    def takes_drop_in(self) -> bool:
+        """Whether the robot takes a Drop In now, as far as its owner's choices go: its
+        setting and its ``privacy`` class allow one (Drop In, Its setting). Its mute, the
+        voice module's, refuses one too."""
+        return (
+            self.drop_in is not None
+            and self.drop_in.on
+            and SafetyClass.PRIVACY in self.allowed_classes
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,6 +390,10 @@ class LinkStatus:
     conversations: bool = False
     bound: bool | None = None
     update_required: bool = False
+
+
+# What the cloud asks of the robot, besides its part of a conversation.
+Request = ToolCall | CallCancelled | UpdateRequest | UpdateNotice | DropInRequest
 
 
 class Cloud(Port):
@@ -394,20 +457,27 @@ class Cloud(Port):
         at once; a change of ``events`` or ``conversation``, at the next session."""
 
     @abstractmethod
-    async def request(self) -> ToolCall | CallCancelled | UpdateRequest | UpdateNotice:
+    async def request(self) -> Request:
         """Wait for the next call from the cloud, or the cancellation of one; or the
         next request of the robot's owner about its updates, or notice of a release on
         its channel (platform/protocols/cloud/README.md, Update requests and Update
         notices), which only a cloud that speaks them sends; or the owner's choices that
         the cloud's hello gives back, to take back before the robot sends anything else
-        (``UpdateAction.TAKE_BACK``, A device that lost its data)."""
+        (``UpdateAction.TAKE_BACK``, A device that lost its data); or the owner's choice
+        of the robot's Drop In setting, relayed or given back (``DropInRequest``, Drop
+        In), which only reaches a robot that takes Drop Ins."""
 
     @abstractmethod
-    async def answer(self, request: UpdateRequest, answer: UpdateState | Refusal) -> None:
-        """Answer ``request`` with the robot's updates as the request leaves them, which
-        the cloud then holds as any change of them, or with why the robot refuses it. An
-        answer after the session ended is dropped: the cloud learns of the change as of
-        any other."""
+    async def answer(
+        self,
+        request: UpdateRequest | DropInRequest,
+        answer: UpdateState | DropIn | Refusal,
+    ) -> None:
+        """Answer ``request`` with the robot's updates, or its Drop In setting, as the
+        request leaves them, which the cloud then holds as any change of them, or with
+        why the robot refuses it. An answer after the session ended is dropped: the cloud
+        learns of the change as of any other. An answer to what a hello gives back ends
+        the robot's taking it back, and goes as any change."""
 
     @abstractmethod
     async def reply(

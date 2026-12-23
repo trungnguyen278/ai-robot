@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import math
+from array import array
 from collections import deque
+from collections.abc import Sequence
 
 from ai_robot import native
 from ai_robot.core.checks import positive, within
@@ -17,10 +20,14 @@ from ai_robot.messages import (
     ConversationFromCloud,
     ConversationOffered,
     ConversationToCloud,
+    DropInChanged,
     ExpressionRequest,
     InteractionChanged,
     InteractionState,
     MicrophonesChanged,
+    SceneRequest,
+    ScreenPriority,
+    ScreenTouched,
     Setting,
     SettingKind,
     SettingSection,
@@ -29,12 +36,14 @@ from ai_robot.messages import (
     WakeUp,
 )
 from ai_robot.ports import (
+    AudioFormat,
     AudioIn,
     AudioOut,
     ConversationAudio,
     ConversationEnd,
     ConversationRequest,
     ConversationStart,
+    DropInAnnounced,
     Interrupted,
     ResponseEnd,
     ResponseStart,
@@ -53,12 +62,18 @@ from ai_robot.ports import (
 # Fixed by the protocol (platform/protocols/cloud/README.md, Ending): the reasons a
 # conversation ends as it should. After any other, the robot gives its cue.
 ENDED_WELL = frozenset({"done", "user", "idle", "longest", "muted"})
+# And those of a Drop In, whose person did not come or left, or which its setting or
+# its privacy class no longer allows (Drop In, Its end).
+DROP_IN_ENDED_WELL = ENDED_WELL | {"no_person", "not_allowed"}
+# Fixed by the screen protocol (protocol/screen/vocabulary.json): a Drop In's sign.
+DROP_IN_SCENE = "drop_in"
 
 # How this implementation works, which nobody needs to tune.
 FROM_CLOUD_BACKLOG = 1000  # unread parts of the cloud's conversation kept: far more than pile up
 VOLUME_STEP = 5  # percent between two volumes the settings offer
 IDLE_STEP = 5  # seconds between two silences the settings offer
 ENDED_KEPT = 16  # conversations remembered once over, so that a late start opens none
+INT16_MOST = 32767  # the loudest 16-bit sample
 
 
 class VoiceModule(Module):
@@ -83,6 +98,17 @@ class VoiceModule(Module):
       nobody speaks to it and it does not speak; after ``longest`` seconds; and when its
       microphones go off. Speech the cloud drops as not meant for the robot counts as
       silence.
+    - **Drop In.** The cloud may open one for a person of the home
+      (platform/protocols/cloud/README.md, Drop In): the robot says that one lasts
+      (``DropInChanged``), shows its sign, the screen protocol's ``drop_in`` scene, above
+      every other request (``ScreenPriority.PRIVACY``), and plays its chime, then streams
+      what it hears and plays the person's voice. The chime (docs/decisions/0031) is
+      ``drop_in_notes``, in Hz, one after the other, each ``drop_in_note`` seconds long,
+      rising over ``drop_in_attack`` seconds and then fading to silence, at
+      ``drop_in_level`` of full scale and at no less than ``drop_in_least_volume``
+      percent. A touch on the screen ends it, and so do the mute and ``longest``, but no
+      silence; one that comes while the microphones are off ends at once, ``muted``, and
+      one whose chime cannot play, ``error``.
     - **Voice** is a window whose probability of voice reaches ``voice_threshold``.
       Durations are measured in the audio heard, to the byte, not on a clock.
 
@@ -112,6 +138,11 @@ class VoiceModule(Module):
         idle: int,
         idle_least: int,
         idle_most: int,
+        drop_in_notes: Sequence[float],
+        drop_in_note: float,
+        drop_in_attack: float,
+        drop_in_level: float,
+        drop_in_least_volume: int,
     ) -> None:
         super().__init__(ctx)
         self.microphones = self.port("audio_in", AudioIn)
@@ -180,6 +211,10 @@ class VoiceModule(Module):
                     f"the microphones give {self.microphones.format}, "
                     f"but {type(port).__name__} takes {port.format}"
                 )
+        self._chime = chime(
+            self.speaker.format, drop_in_notes, drop_in_note, drop_in_attack, drop_in_level
+        )
+        self.drop_in_least_volume = within("drop_in_least_volume", drop_in_least_volume, 0, 100)
         self.echo_cancelled = self.microphones.echo_cancelled
         self.rate = self.microphones.format.bytes_per_second
         # The durations, in bytes of audio heard, which add up exactly.
@@ -189,6 +224,7 @@ class VoiceModule(Module):
         self._idle = self._bytes(idle)
         self.status = self.bus.subscribe(CloudStatus)
         self.from_cloud = self.bus.subscribe(ConversationFromCloud, maxsize=FROM_CLOUD_BACKLOG)
+        self.touches = self.bus.subscribe(ScreenTouched)
         self.conversations = False  # whether the cloud takes conversations now
         self.state = InteractionState.IDLE
         # The conversation, while there is one.
@@ -199,6 +235,9 @@ class VoiceModule(Module):
         self.thinking = False  # the user has finished speaking: an answer is coming
         self.response: str | None = None  # the answer playing
         self._muted = False  # drop the cloud's voice: its answer was stopped or interrupted
+        self.dropping_in = False  # the conversation is a Drop In
+        self.announced = False  # its chime played: what the robot hears may go out
+        self._announcing: asyncio.Task[None] | None = None  # plays the chime
         self._finishing: asyncio.Task[None] | None = None  # plays out an answer that ended
         self._ended: deque[str] = deque(maxlen=ENDED_KEPT)
         # What was heard in it, in bytes of audio.
@@ -212,7 +251,7 @@ class VoiceModule(Module):
 
     async def start(self) -> None:
         audio = ConversationAudio(self.microphones.format, self.speaker.format)
-        self.bus.publish(ConversationOffered(self.name, audio))
+        self.bus.publish(ConversationOffered(self.name, audio, drop_in=True))
         self.bus.publish(InteractionChanged(self.state))
         self.settings.offer()
 
@@ -224,13 +263,16 @@ class VoiceModule(Module):
             tasks.create_task(self._listen())
             tasks.create_task(self._hear_the_cloud())
             tasks.create_task(self._follow_status())
+            tasks.create_task(self._follow_touches())
             tasks.create_task(self.settings.serve())
 
     async def stop(self) -> None:
         self.status.close()
         self.from_cloud.close()
+        self.touches.close()
         self.settings.close()
         self._cancel_finishing()
+        self._cancel_announcing()
         await self.speaker.drop()
 
     # ---- what the microphones hear ----
@@ -260,7 +302,7 @@ class VoiceModule(Module):
         size = len(chunk)
         self._heard += size
         speaking = self._speaking()
-        if self.listen:
+        if self.listen and (self.announced or not self.dropping_in):
             self._voiced = self._voiced or voiced
             if self.echo_cancelled or not speaking:
                 self._send(Speech(self.conversation, chunk))
@@ -276,6 +318,8 @@ class VoiceModule(Module):
             self._quiet += size
         if self._heard >= self._longest:
             await self._end("longest")
+        elif self.dropping_in:
+            return  # a call between people has its silences (Drop In, Its end)
         elif self.listen and not self._voiced and self._heard >= self._nothing_heard:
             self.log.info("nothing heard in conversation %s", self.conversation)
             await self._end("idle")
@@ -324,6 +368,11 @@ class VoiceModule(Module):
             return  # the robot ended it before it started
         if self.conversation is not None:
             self.log.warning("conversation %s starts while another is open", part.conversation)
+            if part.drop_in is not None:  # it can show no sign: it ends
+                self._send(ConversationEnd(part.conversation, "error"))
+            return
+        if part.drop_in is not None:
+            self._drop_in(part.conversation, part.drop_in)
             return
         purpose = "to listen" if part.listen else "to talk"
         self.log.info("the cloud opens conversation %s %s", part.conversation, purpose)
@@ -333,21 +382,75 @@ class VoiceModule(Module):
         self._reset()
         self._set_state(self._at_rest())
 
+    def _drop_in(self, conversation: str, name: str) -> None:
+        """A person of the home, ``name``, drops in: the sign shows and the chime plays,
+        before anything heard goes out (Drop In, What the device plays and shows). The
+        face shows that the robot listens, which wakes it."""
+        self.log.info("the cloud opens Drop In %s", conversation)  # no name (PRIV-5)
+        if not self.microphones_on:  # muted before the link heard of it (Drop In, Its end)
+            self.log.info("ending Drop In %s at once: the microphones are off", conversation)
+            self._send(ConversationEnd(conversation, "muted"))
+            return
+        self.conversation = conversation
+        self.started = True
+        self.listen = True
+        self.dropping_in = True
+        self.announced = False
+        self._reset()
+        self.bus.publish(DropInChanged(live=True))  # first: a panel open closes with it
+        sign = SceneRequest(self.name, DROP_IN_SCENE, {"name": name}, ScreenPriority.PRIVACY)
+        self.bus.publish(sign)
+        self._set_state(InteractionState.ATTENTIVE)
+        self._announcing = start_task(
+            self._announce(conversation), "playing the chime of a Drop In", self.log
+        )
+
+    async def _announce(self, conversation: str) -> None:
+        volume = max(self.volume, self.drop_in_least_volume)
+        chime = self._chime if volume == 100 else native.scale_int16(self._chime, volume / 100)
+        try:
+            await self.speaker.write(chime)
+            await self.speaker.drain()
+        except Exception:  # the speaker failed: nobody near was warned, so it ends
+            # Still this Drop In, since its end cancels this task; forgotten first, so
+            # that the end it makes now does not cancel it.
+            self._announcing = None
+            self.log.exception("the chime of Drop In %s could not play", conversation)
+            await self._end("error")
+            return
+        self._announcing = None
+        if self.conversation == conversation:
+            self.announced = True
+            self._send(DropInAnnounced(conversation))
+
+    async def _follow_touches(self) -> None:
+        while True:
+            await self.touches.get()
+            if self.dropping_in:  # a touch hangs up (Drop In, Its end)
+                await self._end("user")
+
     async def _end(self, reason: str) -> None:
         """The robot ends the conversation."""
         assert self.conversation is not None
         self.log.info("ending conversation %s: %s", self.conversation, reason)
         self._send(ConversationEnd(self.conversation, reason))
+        dropped_in = self.dropping_in
         self._forget()
+        if dropped_in:  # nothing of the person, nor of the chime, plays on
+            await self.speaker.drop()
         await self._stop_answer()
         self._set_state(InteractionState.IDLE)
 
-    def _on_end(self, part: ConversationEnd) -> None:
+    async def _on_end(self, part: ConversationEnd) -> None:
         """The conversation ended, or could not start. What is left of an answer plays
-        out."""
+        out, but nothing of a Drop In."""
         self.log.info("conversation %s ended: %s", part.conversation, part.reason)
-        cue = not self.started or part.reason not in ENDED_WELL
+        dropped_in = self.dropping_in
+        well = DROP_IN_ENDED_WELL if dropped_in else ENDED_WELL
+        cue = not self.started or part.reason not in well
         self._forget()
+        if dropped_in:
+            await self.speaker.drop()
         if self.response is not None and self._finishing is None:
             self._finish_once_played()  # its end will not come
         if self._finishing is None:
@@ -363,6 +466,12 @@ class VoiceModule(Module):
         self.listen = False
         self.turn = None
         self.thinking = False
+        if self.dropping_in:
+            self.dropping_in = False
+            self.announced = False
+            self._cancel_announcing()
+            self.bus.publish(SceneRequest(self.name, None))  # the sign goes
+            self.bus.publish(DropInChanged(live=False))
 
     def _reset(self) -> None:
         """What a new conversation has heard: nothing yet."""
@@ -390,7 +499,7 @@ class VoiceModule(Module):
             elif part.conversation != self.conversation:
                 continue  # it crossed the end of its conversation
             elif isinstance(part, Voice):
-                if not self._muted:
+                if not self._muted and (self.announced or not self.dropping_in):
                     await self.speaker.write(self._at_volume(part.pcm))
             elif isinstance(part, TurnStart):
                 self.turn = part.turn
@@ -420,7 +529,7 @@ class VoiceModule(Module):
                     await self._stop_answer()
                     self._set_state(self._at_rest())
             elif isinstance(part, ConversationEnd):
-                self._on_end(part)
+                await self._on_end(part)
 
     def _on_response(self, part: ResponseStart) -> None:
         self._cancel_finishing()  # a new answer ends the one before
@@ -517,7 +626,41 @@ class VoiceModule(Module):
             self.state = state
             self.bus.publish(InteractionChanged(state))
 
+    def _cancel_announcing(self) -> None:
+        if self._announcing is not None:
+            self._announcing.cancel()
+            self._announcing = None
+
     def _cancel_finishing(self) -> None:
         if self._finishing is not None:
             self._finishing.cancel()
             self._finishing = None
+
+
+def chime(
+    audio: AudioFormat, notes: Sequence[float], note: float, attack: float, level: float
+) -> bytes:
+    """A Drop In's chime in ``audio``'s format, 16-bit samples in the machine's order as
+    the speaker takes them: each of ``notes``, in Hz, one after the other, ``note``
+    seconds long, rising over ``attack`` seconds, then fading to silence, at ``level`` of
+    full scale. The robot makes it, so that no vendor's sound is used (docs/decisions/0031)."""
+    rate = audio.sample_rate
+    if not notes:
+        raise ValueError("drop_in_notes must name at least one note")
+    for pitch in notes:
+        if not (math.isfinite(pitch) and 0 < pitch < rate / 2):
+            raise ValueError(f"drop_in_notes: {pitch} Hz is not between 0 and {rate / 2:g} Hz")
+    if not 0 < attack <= positive("drop_in_note", note):
+        raise ValueError(f"drop_in_attack must be above 0 and at most drop_in_note, got {attack}")
+    if within("drop_in_level", level, 0, 1) == 0:
+        raise ValueError(f"drop_in_level must be above 0, got {level}")
+    length = round(note * rate)
+    rise = max(1, round(attack * rate))
+    full = level * INT16_MOST
+    samples = array("h")
+    for pitch in notes:
+        for n in range(length):
+            envelope = min(1.0, n / rise) * (1 - n / length) ** 2
+            value = round(full * envelope * math.sin(2 * math.pi * pitch * n / rate))
+            samples.extend([value] * audio.channels)
+    return samples.tobytes()

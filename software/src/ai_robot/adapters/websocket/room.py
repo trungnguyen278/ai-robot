@@ -5,6 +5,10 @@ The robot joins with the token the cloud gave for the conversation. If it listen
 publishes its microphone, which only agents may hear, and sends what it heard before
 an agent listened as LiveKit's pre-connect audio. It plays only agents' voices, and
 takes the conversation's messages only from agents.
+
+A Drop In's room (Drop In, Its room) names one person instead: only they may hear the
+microphone, which the robot publishes once its chime played, and only their voice
+plays, whatever their kind. It carries no messages, and nothing heard before.
 """
 
 from __future__ import annotations
@@ -56,6 +60,10 @@ class ConversationRoom:
     ``run`` holds the room until the robot leaves it (``leave``), or returns why it was
     lost: ``no_agent`` when no agent came within ``agent_timeout`` seconds, or left and
     none came back; ``media_lost`` when the room could not be joined or kept.
+
+    In a Drop In, ``person`` is the identity of the one participant who hears the robot
+    and whom it plays. It publishes its microphone once ``announced``, drops what it
+    hears until the person listens, and ends ``no_person`` as it would ``no_agent``.
     """
 
     def __init__(
@@ -75,6 +83,7 @@ class ConversationRoom:
         rate: float,
         burst: int,
         backlog: int,
+        person: str | None = None,
     ) -> None:
         self.conversation = conversation
         self.url = url
@@ -86,9 +95,12 @@ class ConversationRoom:
         self.agent_timeout = agent_timeout
         self.connect_timeout = connect_timeout
         self.most_kept = most_kept
-        self.kept = bytearray(kept)  # heard before an agent listens
+        self.person = person  # in a Drop In, who alone hears the robot
+        self.kept = bytearray(kept if person is None else b"")  # heard before an agent
         self.live = False  # an agent listens: what the robot hears goes to its track
-        self.agents: set[str] = set()  # the agents in the room
+        # Who in the room hears the robot, and whom it plays: the agents, or the person.
+        self.agents: set[str] = set()
+        self._announced = asyncio.Event()  # a Drop In's chime played, its sign shows
         self.room = rtc.Room()
         self.source: rtc.AudioSource | None = None
         self._streams: asyncio.Queue[tuple[rtc.TextStreamReader, str]] = asyncio.Queue(
@@ -125,6 +137,10 @@ class ConversationRoom:
                 with contextlib.suppress(Exception):
                     await self.room.disconnect()
                 return None
+            if self.listen and not await self._chimed():
+                with contextlib.suppress(Exception):
+                    await self.room.disconnect()
+                return self._ended.result()
             if self.listen:
                 await self._publish()
         except Exception as error:  # the room is out of reach, or refuses the token
@@ -164,6 +180,23 @@ class ConversationRoom:
         if not self._ended.done():
             self._ended.set_result(reason)
 
+    async def announced(self) -> None:
+        """A Drop In's chime played, and its sign shows: the microphone may go out
+        (Drop In, What the device plays and shows)."""
+        self._announced.set()
+
+    async def _chimed(self) -> bool:
+        """Wait, in a Drop In, until the robot ``announced`` it: whether it did before
+        the room ended. Any other conversation goes on at once."""
+        if self.person is None:
+            return True
+        announced = asyncio.ensure_future(self._announced.wait())
+        try:
+            await asyncio.wait({announced, self._ended}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            announced.cancel()
+        return not self._ended.done()
+
     # ---- what the robot hears ----
 
     async def _publish(self) -> None:
@@ -171,13 +204,16 @@ class ConversationRoom:
         self.source = rtc.AudioSource(speech.sample_rate, speech.channels)
         track = rtc.LocalAudioTrack.create_audio_track(MICROPHONE, self.source)
         self._allow()  # before the track exists, so that nobody may ever take it
-        options = rtc.TrackPublishOptions(
-            source=rtc.TrackSource.SOURCE_MICROPHONE, preconnect_buffer=True
+        options = rtc.TrackPublishOptions(  # a Drop In sends nothing heard before
+            source=rtc.TrackSource.SOURCE_MICROPHONE, preconnect_buffer=self.person is None
         )
         await self.room.local_participant.publish_track(track, options)
 
     async def hear(self, pcm: bytes) -> None:
-        """What the robot hears: kept until an agent listens, then streamed live."""
+        """What the robot hears: kept until an agent listens, then streamed live. A Drop
+        In drops it until its person listens."""
+        if not self.live and self.person is not None:
+            return
         if not self.live:
             self.kept.extend(pcm)
             excess = len(self.kept) - self.most_kept
@@ -222,7 +258,8 @@ class ConversationRoom:
             await writer.aclose()
 
     def _allow(self) -> None:
-        """Let only the agents subscribe to the robot's microphone (PRIV-1).
+        """Let only the agents subscribe to the robot's microphone (PRIV-1), or the
+        person of a Drop In.
 
         The SDK sends each change from a task of its own (livekit-ffi's
         ``set_track_subscription_permissions``), so two changes close together may reach
@@ -250,8 +287,11 @@ class ConversationRoom:
     # ---- agents ----
 
     def _on_joined(self, participant: rtc.RemoteParticipant) -> None:
-        if participant.kind != AGENT:
-            identity = participant.identity
+        identity = participant.identity
+        if self.person is not None and identity != self.person:
+            self._once(identity, "ignoring %s in the room: not the Drop In's person", identity)
+            return
+        if self.person is None and participant.kind != AGENT:
             self._once(identity, "ignoring %s in the room: not an agent", identity)
             return
         self.agents.add(participant.identity)
@@ -263,7 +303,10 @@ class ConversationRoom:
     def _on_left(self, participant: rtc.RemoteParticipant) -> None:
         if participant.identity not in self.agents:
             return
-        log.info("the agent %s left the conversation's room", participant.identity)
+        if self.person is not None:
+            log.info("the person left the Drop In's room")
+        else:
+            log.info("the agent %s left the conversation's room", participant.identity)
         self.agents.discard(participant.identity)
         self._allow()
         if not self.agents:
@@ -278,6 +321,10 @@ class ConversationRoom:
 
     def _check_for_an_agent(self) -> None:
         if self.agents and (self.live or not self.listen):
+            return
+        if self.person is not None:
+            log.info("no person in the Drop In's room within %g s", self.agent_timeout)
+            self._end("no_person")
             return
         log.warning("no agent in the conversation's room within %g s", self.agent_timeout)
         self._end("no_agent")
@@ -317,7 +364,8 @@ class ConversationRoom:
             task.cancel()
 
     async def _voice(self, track: rtc.Track) -> None:
-        """Hand an agent's voice to the robot as it plays, in the robot's format."""
+        """Hand an agent's voice, or a Drop In's person's, to the robot as it plays, in
+        the robot's format."""
         voice = self.audio.voice
         stream = rtc.AudioStream.from_track(
             track=track,
@@ -347,6 +395,9 @@ class ConversationRoom:
                 text = await _read(reader)
             except Exception as error:  # a stream cut off on its way; the next may be whole
                 log.warning("a message from %s was cut off: %s", identity, error)
+                continue
+            if self.person is not None:  # a Drop In has no messages
+                self._once("drop_in", "ignoring messages in a Drop In's room")
                 continue
             if identity not in self.agents:
                 self._once(identity, "ignoring messages from %s: not an agent", identity)
@@ -394,7 +445,7 @@ class ConversationRoom:
 
     async def interrupted(self, response: str) -> None:
         """The user spoke over ``response``: the robot stopped playing it."""
-        if not self.agents or self._left:
+        if not self.agents or self._left or self.person is not None:
             return
         message = encode({"type": "response.interrupted", "response": response})
         with self._guard("tell the agent of an interruption"):

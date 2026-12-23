@@ -25,6 +25,13 @@
       "description": "The present time on a dial and in digits, with the date",
       "data": {}
     },
+    "drop_in": {
+      "description": "A person of the home drops in on the robot, which hears them and is heard by them alone (ai-platform's cloud link, Drop In): that a Drop In is live, the person's name, and that the robot listens, for as long as it lasts; a tap on the screen ends it",
+      "robot_only": true,
+      "data": {
+        "name": {"type": "string", "max_length": 100, "description": "The person's name in the home, a name of ai-platform's app API (optional)"}
+      }
+    },
     "reset": {
       "description": "The factory reset the owner asked for in the settings, until the robot starts again as a new one, or the system's refusal (docs/decisions/0023-factory-reset.md, docs/decisions/0028-a-second-reset-goes-on.md)",
       "robot_only": true,

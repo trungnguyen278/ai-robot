@@ -396,6 +396,42 @@ def test_the_latest_panel_asked_for_shows_over_the_face() -> None:
     asyncio.run(main())
 
 
+def test_the_sign_of_a_drop_in_shows_alone_above_everything() -> None:
+    """Nothing covers a Drop In's sign: no panel, from the state that first shows it,
+    nor set-up's screen however it changes, and a touch on it still reaches the robot
+    (docs/decisions/0031)."""
+
+    async def main() -> None:
+        bus, screen, module = make()
+        taps = bus.subscribe(ScreenTouched)
+        async with running(module):
+            connecting = {"state": "connecting"}
+            bus.publish(SceneRequest("setup", "setup", connecting, ScreenPriority.ALERT))
+            bus.publish(PanelRequest("settings", panel("settings")))
+            await settle()
+            assert (screen.state.scene, screen.state.panel) == ("setup", panel("settings"))
+            shown = screen.updates
+            sign = SceneRequest("voice", "drop_in", {"name": "Linh"}, ScreenPriority.PRIVACY)
+            bus.publish(sign)
+            await settle()
+            assert screen.updates == shown + 1  # one state: the sign, with no panel over it
+            assert (screen.state.scene, screen.state.panel) == ("drop_in", None)
+            code = {"state": "code", "code": "12345678", "discriminator": 1234}
+            bus.publish(SceneRequest("setup", "setup", code, ScreenPriority.ALERT))  # newer
+            bus.publish(PanelRequest("help", panel("help")))
+            await settle()
+            assert (screen.state.scene, screen.state.panel) == ("drop_in", None)
+            screen.tap(0.5, 0.5)
+            await settle()
+            assert await taps.get() == ScreenTouched(0.5, 0.5)
+            bus.publish(SceneRequest("voice", None))
+            await settle()
+            assert (screen.state.scene, dict(screen.state.scene_data)) == ("setup", code)
+            assert screen.state.panel == panel("help")
+
+    asyncio.run(main())
+
+
 def test_a_panel_asked_for_again_is_sent_again() -> None:
     # The renderer shows a change at once; the same panel sent again puts back one
     # the robot refused.

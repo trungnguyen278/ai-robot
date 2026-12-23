@@ -22,6 +22,7 @@ from ai_robot.core.settings import SettingsHost
 from ai_robot.messages import (
     CapabilityCall,
     CapabilityResult,
+    DropInChanged,
     PanelAction,
     PanelClosed,
     PanelRequest,
@@ -322,6 +323,30 @@ def test_a_factory_reset_closes_the_panel_and_keeps_it_closed() -> None:
             robot.bus.publish(ScreenHeld(0.5, 0.5))
             await asyncio.sleep(0.05)
             assert robot.panels.pending == 0
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_closes_the_panel_and_keeps_it_closed_until_it_ends() -> None:
+    """Nothing covers a Drop In's sign: not the panel open as it came, nor one that a
+    press held or the cloud would open while it lasts (docs/decisions/0031)."""
+
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            results = robot.bus.subscribe(CapabilityResult)
+            robot.bus.publish(ScreenHeld(0.5, 0.5))
+            await robot.panel()
+            await within(robot.opened.get(), TIMEOUT)
+            robot.bus.publish(DropInChanged(live=True))
+            assert await robot.panel() is None
+            robot.bus.publish(ScreenHeld(0.5, 0.5))
+            robot.bus.publish(CapabilityCall("c1", "settings.open", {}))
+            result = await within(results.get(), TIMEOUT)
+            assert (result.call, dict(result.data), result.error) == ("c1", {"open": False}, None)
+            assert (robot.panels.pending, robot.opened.pending) == (0, 0)
+            robot.bus.publish(DropInChanged(live=False))
+            robot.bus.publish(ScreenHeld(0.5, 0.5))
+            assert await robot.panel() is not None
 
     asyncio.run(main())
 

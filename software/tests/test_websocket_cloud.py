@@ -199,7 +199,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.14"
+            assert said["protocol"] == "3.15"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -522,7 +522,7 @@ def test_the_hello_says_how_the_robots_updates_go(
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.14"
+            assert hello["protocol"] == "3.15"
             assert hello["update"] == said
             await side.hello()
             if reported is not None:  # what the hello left out
@@ -590,7 +590,7 @@ def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: s
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14", "3.15"])
 def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str) -> None:
     """The robot downloads first, so it cannot tell how far a whole install is, as 3.12
     counts it: a session below 3.13 gets no progress, nor a device.changed for a change
@@ -616,7 +616,7 @@ def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14", "3.15"])
 @pytest.mark.parametrize(
     "install",
     [
@@ -807,7 +807,7 @@ def test_an_answer_after_its_session_is_dropped(caplog: pytest.LogCaptureFixture
 
     with caplog.at_level(logging.INFO, logger="ai_robot"):
         run(main)
-    assert "an update request's answer comes after its session" in caplog.text
+    assert "a request's answer comes after its session" in caplog.text
 
 
 def test_a_notice_reaches_the_robot() -> None:
@@ -933,7 +933,7 @@ def test_the_robot_reports_its_update_after_its_hello_even_unchanged() -> None:
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14", "3.15"])
 def test_the_report_of_what_was_taken_back_carries_the_progress(protocol: str) -> None:
     """The report of what the robot took back is its update, with the progress that its
     hello left out, in a session of 3.13 or later: the one report of it (Updates,
@@ -2115,6 +2115,7 @@ def test_a_robot_that_offers_no_conversations_holds_none() -> None:
 
 HERE = "test_websocket_cloud.py::"
 REPLAYED = {
+    "drop-in.json": "test_websocket_drop_in.py::test_the_drop_in_example_runs_as_it_says",
     "fallback.json": HERE + "test_the_fallback_example_runs_as_it_says",
     "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",

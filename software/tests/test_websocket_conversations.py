@@ -61,6 +61,7 @@ class FakeRoom:
         self.heard = bytearray(settings["kept"])
         self.interruptions: list[str] = []
         self.left = False
+        self.announcements = 0  # how many times it was told a Drop In's chime played
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
     async def run(self) -> str | None:
@@ -71,6 +72,9 @@ class FakeRoom:
 
     async def interrupted(self, response: str) -> None:
         self.interruptions.append(response)
+
+    async def announced(self) -> None:
+        self.announcements += 1
 
     async def leave(self) -> None:
         self.left = True

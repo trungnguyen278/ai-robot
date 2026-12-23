@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from ai_robot.adapters.websocket.mcp import McpServer
 from ai_robot.core.data import Schema, write_json
 from ai_robot.core.tasks import start_task
+from ai_robot.ports.cloud import DropInRequest
 from ai_robot.ports.updates import UpdateAction, UpdateNotice, UpdateRequest
 
 if TYPE_CHECKING:
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 MAX_MESSAGE = 1 << 20  # bytes in a message
 MAX_ERROR = 1024  # characters in an error's message
 # The fields of the hello that device.changed changes (device.changed).
-CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update")
+CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update", "drop_in")
 # The owner's update requests, by the type of the cloud's message (Update requests).
 UPDATE_ACTIONS = {
     "update.install": UpdateAction.INSTALL,
@@ -290,6 +291,14 @@ class Session:
             )
             self.asked[request.id] = seq
             self.link.asked(request)
+        elif kind == "drop_in.configure":
+            device = self.link.device
+            if device is None or device.drop_in is None:
+                self.error(seq, "not_supported", "the robot takes no Drop In")
+                return
+            drop_in = DropInRequest(f"{self.number}:{seq}", message["on"])
+            self.asked[drop_in.id] = seq
+            self.link.asked(drop_in)
         elif kind == "update.notice":
             self.link.noticed(UpdateNotice(message["channel"], message["version"]))
         elif kind == "error":
