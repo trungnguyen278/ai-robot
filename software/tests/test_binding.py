@@ -31,6 +31,29 @@ def test_a_saved_binding_is_found_again(tmp_path: Path) -> None:
     assert [p.name for p in path.parent.iterdir()] == ["binding.json"]  # nothing left over
 
 
+@pytest.mark.parametrize("drop_in", [True, False, None])
+def test_the_drop_in_setting_is_kept_with_the_binding(tmp_path: Path, drop_in: bool | None) -> None:
+    path = tmp_path / "binding.json"
+    asyncio.run(FileBindingStore(path=str(path)).save(Binding(None, True, drop_in)))
+    assert asyncio.run(FileBindingStore(path=str(path)).load()) == Binding(None, True, drop_in)
+    assert ("drop_in" in json.loads(path.read_bytes())) == (drop_in is not None)
+
+
+@pytest.mark.parametrize(
+    ("kept", "logged"),
+    [({}, False), ({"drop_in": "on"}, True), ({"drop_in": 1}, True)],
+)
+def test_a_drop_in_setting_that_is_not_one_is_the_default(
+    tmp_path: Path, kept: dict[str, object], logged: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file of before Drop In holds none; a broken one keeps the binding it holds."""
+    path = tmp_path / "binding.json"
+    path.write_bytes(json.dumps({"server": None, "bound": True, **kept}).encode())
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(FileBindingStore(path=str(path)).load()) == Binding(None, True)
+    assert ("Drop In setting" in caplog.text) is logged
+
+
 @pytest.mark.parametrize(
     "content",
     ["not json", "[]", json.dumps({"server": 7, "bound": True}), json.dumps({"server": None})],

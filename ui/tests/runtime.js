@@ -26,6 +26,7 @@ import { EYE, FACE } from '../src/pose.js';
 import { Press } from '../src/press.js';
 import { SCENES, sceneSlot, sceneTone } from '../src/scenes/index.js';
 import { ASLEEP, SLEEPY, Sleep } from '../src/sleep.js';
+import { NAME_LENGTH } from '../src/scenes/drop_in.js';
 import { CORNER } from '../src/scenes/kit.js';
 import { STATES as RESET_STATES } from '../src/scenes/reset.js';
 import { CODE_LENGTH, DISCRIMINATOR_LENGTH, LINK_LENGTH, STATES } from '../src/scenes/setup.js';
@@ -87,12 +88,13 @@ async function checkVocabulary() {
     check(Object.hasOwn(SCENES, name), name, 'required by the protocol, missing from scenes/');
   }
   // What the scenes accept, against what the protocol says they take.
-  const { weather, timer, setup, reset } = vocabulary.scenes;
+  const { weather, timer, setup, reset, drop_in: dropIn } = vocabulary.scenes;
   check(same(Object.keys(CONDITIONS), weather.data.condition.values), 'weather',
     `draws ${Object.keys(CONDITIONS).join(', ')}; the protocol lists ${weather.data.condition.values.join(', ')}`);
   check(same(UNITS, weather.data.unit.values), 'weather', 'units differ from the protocol');
   check(PLACE_LENGTH === weather.data.place.max_length, 'weather', 'place length differs from the protocol');
   check(LABEL_LENGTH === timer.data.label.max_length, 'timer', 'label length differs from the protocol');
+  check(NAME_LENGTH === dropIn.data.name.max_length, 'drop_in', 'name length differs from the protocol');
   check(same(STATES, setup.data.state.values), 'setup',
     `draws ${STATES.join(', ')}; the protocol lists ${setup.data.state.values.join(', ')}`);
   check(CODE_LENGTH === setup.data.code.max_length, 'setup', 'code length differs from the protocol');

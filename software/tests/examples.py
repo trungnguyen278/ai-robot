@@ -50,8 +50,8 @@ def filled(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _skipped(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, Any]]:
-    if not before["from"] == after["from"] == "device":
-        return []
+    if not before["from"] == after["from"] == "device" or "audio" in before or "audio" in after:
+        return []  # an audio step tells what the room carries: no message
     first, last = before["message"], after["message"]
     if not first["type"] == last["type"] == "device.changed":
         return []

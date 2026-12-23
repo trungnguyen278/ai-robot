@@ -83,6 +83,9 @@ class ScreenPriority(IntEnum):
     INTERACTION = 50  # the conversation: listening, thinking, speaking (asked by screen)
     REACTION = 70  # a short reaction: a smile, surprise at a tap
     ALERT = 90  # something people must notice: a low battery, a fault
+    # That someone away hears the robot: a Drop In's sign, asked by voice alone. Nothing
+    # covers it, not even a panel, for as long as it shows (docs/decisions/0031).
+    PRIVACY = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,11 +329,13 @@ class UpdateNoticed(Message):
 @dataclass(frozen=True, slots=True)
 class ConversationOffered(Message):
     """A module holds conversations with the cloud: it streams what the robot hears and
-    plays the answers, with ``audio``. The link then offers conversations. Published by
-    voice, read by cloud."""
+    plays the answers, with ``audio``. The link then offers conversations. With
+    ``drop_in``, it holds Drop Ins too: it plays their chime and shows their sign
+    (platform/protocols/cloud/README.md, Drop In). Published by voice, read by cloud."""
 
     owner: str
     audio: ConversationAudio
+    drop_in: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,6 +353,15 @@ class ConversationFromCloud(Message):
     the answers, with their text and their voice. Published by cloud, read by voice."""
 
     part: CloudPart
+
+
+@dataclass(frozen=True, slots=True)
+class DropInChanged(Message):
+    """Whether a Drop In lasts, from the moment its sign shows until its end: while one
+    does, nothing may cover its sign, so the settings panel closes and opens for nothing
+    (docs/decisions/0031). Published by voice, read by settings."""
+
+    live: bool
 
 
 # ---- Set-up: the owner sets the robot up from the app (platform/protocols/setup/README.md) ----

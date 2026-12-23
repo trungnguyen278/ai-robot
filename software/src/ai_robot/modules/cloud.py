@@ -7,7 +7,7 @@ import asyncio
 import math
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Any, TypeVar
 
 from ai_robot.core.bus import Message, Subscription
@@ -54,6 +54,8 @@ from ai_robot.ports.cloud import (
     Cloud,
     ConversationRequest,
     DeviceInfo,
+    DropIn,
+    DropInRequest,
     EventKind,
     SafetyClass,
     ToolCall,
@@ -93,6 +95,30 @@ CLASS_SETTINGS: dict[SafetyClass, tuple[str, str | None]] = {
         "Let the cloud restart and update the robot?",
     ),
 }
+
+
+# How the settings show the robot's Drop In setting, in the section of the classes:
+# its owner turns it on in the app, and the robot only turns it off (ADR-0027,
+# decision 1; platform/protocols/cloud/README.md, Drop In, Its setting).
+DROP_IN_SETTING = "cloud.drop_in"
+DROP_IN_ON = Setting(
+    DROP_IN_SETTING,
+    SettingKind.ACTION,
+    SettingSection.CLOUD,
+    "Turn off Drop In",
+    help="People of the home can drop in from the app, to talk through the robot",
+    confirm="Turn off Drop In?",
+    confirm_lines=("Only the home's owner can turn it on again, in the app.",),
+    confirm_label="Turn off",
+)
+DROP_IN_OFF = Setting(
+    DROP_IN_SETTING,
+    SettingKind.INFO,
+    SettingSection.CLOUD,
+    "Drop In",
+    "Off",
+    help="The home's owner can turn it on in the app",
+)
 
 
 async def registration(identity: Identity, challenge: str, server: str) -> str:
@@ -138,6 +164,10 @@ class CloudModule(Module):
       and the cloud's part back (``ConversationFromCloud``). It tells the link whether
       the microphones are on (``MicrophonesChanged``): while they are off, the cloud
       cannot open a conversation to listen.
+    - Drop In: if the module that holds conversations holds Drop Ins too, the robot
+      takes them while its owner's setting is on, which goes with its registration in
+      the binding. The cloud turns it on or off (``drop_in.configure``) and gives it
+      back after a loss of data; the settings only turn it off (``cloud.drop_in``).
     - What the robot is: its kind and model, its languages and time zone, which the
       system module tells (``LocaleChanged``), the classes its owner allows, and its
       updates, which the updates module tells (``UpdatesChanged``). The link says them to
@@ -234,6 +264,7 @@ class CloudModule(Module):
         self.resets = self._subscribe(Resetting)
         self.opened_ports = self._subscribe(PortOpened)
         self.resetting = False  # a factory reset began: the binding is no longer kept
+        self._drop_in_offered = False  # whether the settings show cloud.drop_in
 
     def _subscribe(self, kind: type[M], maxsize: int = 100) -> Subscription[M]:
         subscription = self.bus.subscribe(kind, maxsize=maxsize)
@@ -273,22 +304,20 @@ class CloudModule(Module):
             self.locale = await self.locales.get()
         while self.updates.pending:
             self.update = (await self.updates.get()).update
+        while self.conversation_offers.pending:  # whether it takes Drop Ins, described
+            self._on_conversation_offer(await self.conversation_offers.get())
         await self._describe()
         while self.offers.pending:
             self._on_offer(await self.offers.get())
         while self.event_offers.pending:
             self._on_event_offer(await self.event_offers.get())
-        while self.conversation_offers.pending:
-            self._on_conversation_offer(await self.conversation_offers.get())
         await self._offer()
         self._offering = True
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._follow(self.offers, self._changed(self._on_offer)))
             tasks.create_task(self._follow(self.withdrawals, self._changed(self._on_withdrawal)))
             tasks.create_task(self._follow(self.event_offers, self._changed(self._on_event_offer)))
-            tasks.create_task(
-                self._follow(self.conversation_offers, self._changed(self._on_conversation_offer))
-            )
+            tasks.create_task(self._follow(self.conversation_offers, self._conversations))
             tasks.create_task(self._follow(self.robot_events, self._on_robot_event))
             tasks.create_task(self._follow(self.results, self._on_result))
             tasks.create_task(self._follow(self.batteries, self._on_battery))
@@ -392,6 +421,63 @@ class CloudModule(Module):
             )
             return
         self.conversing = message
+        if message.drop_in and not self._drop_in_offered:
+            self._drop_in_offered = True
+            self.settings.add(DROP_IN_ON, self._turn_off_drop_in)
+            self._show_drop_in()
+            self.settings.offer()
+
+    async def _conversations(self, message: ConversationOffered) -> None:
+        self._on_conversation_offer(message)
+        await self._offer()
+        await self._describe()  # whether it takes Drop Ins
+
+    # ---- Drop In ----
+
+    def _drop_in(self) -> DropIn | None:
+        """The robot's Drop In setting, if it takes Drop Ins: off, as its default, until
+        its owner chooses."""
+        if self.conversing is None or not self.conversing.drop_in:
+            return None
+        chosen = self.binding.drop_in
+        return DropIn(on=chosen is True, default=chosen is None)
+
+    def _show_drop_in(self) -> None:
+        setting = self._drop_in()
+        if setting is None or not self._drop_in_offered:
+            return
+        row = DROP_IN_ON if setting.on else DROP_IN_OFF
+        shown = {each.name: getattr(row, each.name) for each in fields(row) if each.name != "name"}
+        self.settings.change(DROP_IN_SETTING, **shown)
+
+    async def _turn_off_drop_in(self, _: object) -> None:
+        """The owner turned Drop In off on the robot, which ends one under way."""
+        setting = self._drop_in()
+        if setting is not None and setting.on:
+            self.log.info("Drop In turned off on the robot")
+            await self._set_drop_in(False)
+
+    async def _on_drop_in(self, request: DropInRequest) -> None:
+        """The cloud sets the robot's Drop In setting (``drop_in.configure``), or gives
+        it back after a loss of data, which the robot takes only while it holds its
+        default: one turned off on the robot since stands (Drop In, Its setting)."""
+        setting = self._drop_in()
+        if setting is None:
+            await self.link.answer(request, Refusal.NOT_SUPPORTED)
+        elif request.take_back and not setting.default:
+            await self.link.answer(request, setting)
+        else:
+            self.log.info("the cloud turns Drop In %s", "on" if request.on else "off")
+            await self._set_drop_in(request.on, answering=request)
+
+    async def _set_drop_in(self, on: bool, answering: DropInRequest | None = None) -> None:
+        self.binding = replace(self.binding, drop_in=on)
+        await self._keep()
+        self._show_drop_in()
+        setting = self._drop_in()
+        if answering is not None and setting is not None:
+            await self.link.answer(answering, setting)
+        await self._describe()  # which ends a Drop In under way, if it is off
 
     async def _on_locale(self, message: LocaleChanged) -> None:
         self.locale = message
@@ -438,6 +524,7 @@ class CloudModule(Module):
                 self.locale.time_zone,
                 self.allowed,
                 self.update,
+                drop_in=self._drop_in(),
             )
         )
 
@@ -460,6 +547,9 @@ class CloudModule(Module):
             if isinstance(request, UpdateNotice):
                 if self.update is not None:  # only a robot that updates itself reads it
                     self.bus.publish(UpdateNoticed(request))
+                continue
+            if isinstance(request, DropInRequest):
+                await self._on_drop_in(request)
                 continue
             if isinstance(request, UpdateRequest):
                 task = start_task(self._ask(request), "an update request", self.log)
@@ -580,8 +670,13 @@ class CloudModule(Module):
 
     async def _bind(self, bound: bool) -> None:
         """The server said that it accepts the robot, or no longer knows it."""
-        self.binding = Binding(self.binding.server, bound)
+        # The Drop In setting goes with the registration: one that the server no longer
+        # knows starts from its default, off (Drop In, Its setting).
+        drop_in = self.binding.drop_in if bound else None
+        self.binding = Binding(self.binding.server, bound, drop_in)
         await self._keep()
+        self._show_drop_in()
+        await self._describe()
         self.settings.update("cloud.account", self._account())
         if bound:
             self.log.info("the robot's server accepts it: it is set up")
@@ -624,6 +719,8 @@ class CloudModule(Module):
             return
         self.binding = Binding(server, False)
         await self._keep()
+        self._show_drop_in()
+        await self._describe()
         await self.link.serve(server)
         self.log.info("the robot signed its registration")
         self.bus.publish(RegistrationSigned(request.request, signed))

@@ -15,10 +15,15 @@ from ai_robot.ports.base import Port
 class Binding:
     """The robot's binding: the ``ai-cloud`` it was registered with, if any, and
     whether that server has accepted it since. A robot that was never set up has
-    neither."""
+    neither.
+
+    ``drop_in`` is its owner's Drop In setting, which goes with the registration:
+    ``None`` while the robot holds only its default, off (platform/protocols/cloud/
+    README.md, Drop In)."""
 
     server: str | None = None
     bound: bool = False
+    drop_in: bool | None = None
 
 
 class BindingStore(Port):

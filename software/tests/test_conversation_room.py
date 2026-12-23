@@ -123,6 +123,7 @@ class Agent:
         self.frames: list[bytes] = []  # what it hears on the robot's microphone
         self.messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.features: list[int] = []  # those of the robot's microphone
+        self.subscribed = False  # to the robot's microphone, which may have no features
         self._tasks: list[asyncio.Task[None]] = []
         self.room.register_byte_stream_handler(PRE_CONNECT_TOPIC, self._on_kept)
         self.room.register_text_stream_handler(TOPIC, self._on_message)
@@ -151,6 +152,7 @@ class Agent:
 
     def _on_track(self, track: rtc.Track, publication: rtc.RemoteTrackPublication, *_: Any) -> None:
         self.features = list(publication.audio_features)
+        self.subscribed = True
 
         async def listen() -> None:
             stream = rtc.AudioStream.from_track(track=track, sample_rate=16000, num_channels=1)
@@ -178,7 +180,12 @@ class Agent:
 
 @contextlib.asynccontextmanager
 async def robot_room(
-    url: str, *, listen: bool = True, kept: bytes = b"", agent_timeout: float = TIMEOUT
+    url: str,
+    *,
+    listen: bool = True,
+    kept: bytes = b"",
+    agent_timeout: float = TIMEOUT,
+    person: str | None = None,
 ) -> AsyncIterator[tuple[ConversationRoom, asyncio.Queue[CloudPart], str, asyncio.Task[Any]]]:
     """The robot in a conversation's room of its own: the room, what agents say in it,
     its name, and the task that holds it."""
@@ -199,12 +206,16 @@ async def robot_room(
         rate=1000.0,
         burst=1000,
         backlog=500,
+        person=person,
     )
     holding = asyncio.create_task(room.run())
     try:
         published = lambda: bool(room.room.local_participant.track_publications)  # noqa: E731
         await waiting.until(
-            lambda: holding.done() or (room.room.isconnected() and (not listen or published())),
+            lambda: (
+                holding.done()
+                or (room.room.isconnected() and (not listen or person is not None or published()))
+            ),
             TIMEOUT,
         )
         yield room, parts, name, holding
@@ -414,3 +425,103 @@ def test_the_kinds_of_message_ignored_are_logged_once_and_at_most_max_warned(
     assert ignored == [
         f"ignoring other.k{number} messages from the agent" for number in range(MAX_WARNED)
     ]
+
+
+# ---- a Drop In's room (Drop In, Its room) ----
+
+PERSON = "person-01a1a592-7000-7a3e-9b51-4c7d2e8f6a13"
+
+
+def test_a_drop_in_opens_its_microphone_once_announced_and_to_its_person_only(
+    server: str,
+) -> None:
+    async def main() -> None:
+        async with robot_room(server, person=PERSON) as (room, parts, name, _):
+            person, phone, agent = Agent(), Agent(), Agent()
+            await person.join(server, name, PERSON, "standard")
+            await phone.join(server, name, "phone", "standard")
+            await agent.join(server, name, "agent", "agent")
+            try:
+                await room.hear(tone(0.2))  # before the chime: never sent
+                await asyncio.sleep(0.2)
+                assert not room.room.local_participant.track_publications
+                await room.announced()
+                await waiting.until(lambda: room.room.local_participant.track_publications, TIMEOUT)
+                await waiting.until(lambda: person.subscribed, TIMEOUT)
+                assert AudioTrackFeature.TF_PRECONNECT_BUFFER not in person.features
+                for _ in range(50):
+                    await room.hear(tone(0.02))
+                await waiting.until(lambda: any(loud(frame) for frame in person.frames), TIMEOUT)
+                assert not person.kept.done()  # no pre-connect audio
+                assert phone.frames == [] and agent.frames == []  # PRIV-1
+                await agent.say({"type": "turn.start", "turn": "t1"})  # a Drop In has none
+                await person.say({"type": "turn.start", "turn": "t1"})
+                await asyncio.sleep(0.2)
+                assert parts.empty()
+            finally:
+                await person.leave()
+                await phone.leave()
+                await agent.leave()
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_plays_its_person_only(server: str) -> None:
+    async def main() -> None:
+        async with robot_room(server, person=PERSON) as (room, parts, name, _):
+            person, agent = Agent(), Agent()
+            await person.join(server, name, PERSON, "standard")
+            await agent.join(server, name, "agent", "agent")
+            try:
+                await room.announced()
+                await agent.speak(tone(0.3))
+                await asyncio.sleep(0.3)
+                assert parts.empty()  # not the person: not played
+                await person.speak(tone(0.3))
+                part = await next_part(parts)
+                assert isinstance(part, Voice) and part.conversation == CONVERSATION
+            finally:
+                await person.leave()
+                await agent.leave()
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_its_person_does_not_join_ends_no_person(server: str) -> None:
+    async def main() -> None:
+        async with robot_room(server, person=PERSON, agent_timeout=0.5) as (room, _, name, holding):
+            agent = Agent()
+            await agent.join(server, name, "agent", "agent")  # not the person
+            try:
+                await room.announced()
+                assert await within(holding, TIMEOUT) == "no_person"
+            finally:
+                await agent.leave()
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_whose_person_leaves_ends_no_person(server: str) -> None:
+    async def main() -> None:
+        async with robot_room(server, person=PERSON, agent_timeout=0.5) as (room, _, name, holding):
+            person = Agent()
+            await person.join(server, name, PERSON, "standard")
+            try:
+                await room.announced()
+                await waiting.until(lambda: person.subscribed, TIMEOUT)
+                await person.leave()
+                assert await within(holding, TIMEOUT) == "no_person"
+            finally:
+                await person.leave()  # at once if it has left
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_that_ends_before_its_chime_publishes_nothing(server: str) -> None:
+    async def main() -> None:
+        async with robot_room(server, person=PERSON) as (room, _, _, holding):
+            await room.leave()
+            await within(holding, TIMEOUT)
+            assert not room.room.local_participant.track_publications
+
+    asyncio.run(main())

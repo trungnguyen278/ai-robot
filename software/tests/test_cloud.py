@@ -46,11 +46,15 @@ from ai_robot.messages import (
     RobotEvent,
     SettingChanged,
     SettingOffered,
+    SettingPressed,
     UpdateNoticed,
     UpdateRequested,
     UpdatesChanged,
 )
 from ai_robot.modules.cloud import (
+    DROP_IN_OFF,
+    DROP_IN_ON,
+    DROP_IN_SETTING,
     REGISTRATION_TYPE,
     UNIDENTIFIED,
     UNIDENTIFIED_HELP,
@@ -67,6 +71,7 @@ from ai_robot.ports import (
     ConversationRequest,
     ConversationStart,
     DeviceInfo,
+    DropIn,
     EventKind,
     Install,
     InstallState,
@@ -85,6 +90,12 @@ from ai_robot.ports import (
 TIMEOUT = 2.0
 
 until = partial(waiting.until, timeout=TIMEOUT)
+
+
+async def settle() -> None:
+    """Let the modules handle what was just published."""
+    for _ in range(10):
+        await asyncio.sleep(0)
 
 
 # The screen module's settings, as shipped in config/base.toml.
@@ -1082,5 +1093,128 @@ def test_the_settings_say_who_the_robot_is_and_whether_it_is_set_up() -> None:
             await until(lambda: module.binding.bound)
             await read()
             assert lines["cloud.account"] == "Set up"
+
+    asyncio.run(main())
+
+
+# ---- Drop In (ai-platform ADR-0027) ----
+
+
+class DropInTalker(Module):
+    """A module that holds conversations and Drop Ins, as voice does."""
+
+    async def start(self) -> None:
+        self.bus.publish(ConversationOffered(self.name, AUDIO, drop_in=True))
+
+
+async def drop_in_row(offered: Any) -> Any:
+    """The last line of ``cloud.drop_in`` that the module offered, of those pending."""
+    rows = []
+    while offered.pending:
+        message = await offered.get()
+        if message.setting.name == DROP_IN_SETTING:
+            rows.append(message.setting)
+    return rows[-1] if rows else None
+
+
+def drop_in_robot(
+    drop_in: bool | None = None,
+) -> tuple[Bus, SimCloud, SimBindingStore, Module, CloudModule]:
+    bus, cloud = Bus(), SimCloud()
+    store = SimBindingStore(bound=True)
+    store.binding = Binding(None, True, drop_in)
+    talker = DropInTalker(context("voice", bus, {}))
+    return bus, cloud, store, talker, cloud_module(bus, cloud, store=store)
+
+
+def test_a_robot_that_holds_drop_ins_reports_its_setting_off_by_default() -> None:
+    async def main() -> None:
+        bus, cloud, _, talker, module = drop_in_robot()
+        offered = bus.subscribe(SettingOffered)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            assert cloud.device is not None and cloud.device.drop_in == DropIn()
+            await settle()
+            assert await drop_in_row(offered) == DROP_IN_OFF
+
+    asyncio.run(main())
+
+
+def test_the_owner_turns_drop_in_on_in_the_app_and_off_on_the_robot() -> None:
+    async def main() -> None:
+        bus, cloud, store, talker, module = drop_in_robot()
+        offered = bus.subscribe(SettingOffered)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            asked = cloud.configure_drop_in(True)
+            assert await cloud.answered(asked) == DropIn(on=True, default=False)
+            assert store.binding.drop_in is True
+            await until(lambda: cloud.device is not None and cloud.device.drop_in.on)
+            assert await drop_in_row(offered) == DROP_IN_ON
+            again = cloud.configure_drop_in(True)  # the same answer, though nothing changes
+            assert await cloud.answered(again) == DropIn(on=True, default=False)
+            bus.publish(SettingPressed(DROP_IN_SETTING))
+            await until(lambda: store.binding.drop_in is False)
+            await until(lambda: cloud.device is not None and not cloud.device.drop_in.on)
+            assert cloud.device.drop_in == DropIn(on=False, default=False)
+            assert await drop_in_row(offered) == DROP_IN_OFF
+            bus.publish(SettingPressed(DROP_IN_SETTING))  # off already: nothing changes
+            await settle()
+            assert store.binding.drop_in is False
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("kept", "answer"),
+    [
+        (None, DropIn(on=True, default=False)),  # its default: it takes the owner's choice
+        (False, DropIn(on=False, default=False)),  # turned off on the robot since: it stands
+        (True, DropIn(on=True, default=False)),
+    ],
+)
+def test_a_setting_given_back_is_taken_only_over_the_default(
+    kept: bool | None, answer: DropIn
+) -> None:
+    async def main() -> None:
+        _, cloud, store, talker, module = drop_in_robot(kept)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            asked = cloud.configure_drop_in(True, take_back=True)
+            assert await cloud.answered(asked) == answer
+            assert store.binding.drop_in is answer.on
+
+    asyncio.run(main())
+
+
+def test_a_robot_that_holds_no_drop_ins_takes_none() -> None:
+    async def main() -> None:
+        bus, cloud, talker, module = talking_robot()
+        offered = bus.subscribe(SettingOffered)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            assert cloud.device is not None and cloud.device.drop_in is None
+            asked = cloud.configure_drop_in(True)
+            assert await cloud.answered(asked) == Refusal.NOT_SUPPORTED
+            await settle()
+            assert await drop_in_row(offered) is None
+
+    asyncio.run(main())
+
+
+def test_a_robot_revoked_forgets_its_drop_in_setting() -> None:
+    async def main() -> None:
+        bus, cloud, store, talker, module = drop_in_robot(True)
+        bindings = bus.subscribe(BindingChanged)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            assert cloud.device is not None and cloud.device.drop_in == DropIn(True, False)
+            await within(bindings.get(), TIMEOUT)
+            cloud.forget()  # revoked: the setting goes with the registration
+            assert not (await within(bindings.get(), TIMEOUT)).bound
+            assert store.binding.drop_in is None
+            cloud.recognise()
+            assert (await within(bindings.get(), TIMEOUT)).bound
+            await until(lambda: cloud.device is not None and cloud.device.drop_in == DropIn())
 
     asyncio.run(main())

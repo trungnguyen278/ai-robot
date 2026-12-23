@@ -16,6 +16,7 @@ from ai_robot.core.data import Schema
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.messages import (
+    DropInChanged,
     PanelAction,
     PanelClosed,
     PanelRequest,
@@ -54,6 +55,7 @@ OPEN = Capability(
         "additionalProperties": False,
     },
     safety=SafetyClass.INFORMATIONAL,
+    covers_screen=True,  # the link refuses it while a Drop In lasts
 )
 
 
@@ -111,7 +113,8 @@ class SettingsModule(Module):
       ``settings.open``, opens it; the owner closes it, or the screen does after a
       while (``PanelClosed``). An action pressed goes to its module (``SettingPressed``):
       never from what was kept. An action that leaves, such as opening set-up, closes it.
-      A factory reset (``Resetting``) closes it, and keeps it closed.
+      A factory reset (``Resetting``) closes it, and keeps it closed. So does a Drop In
+      (``DropInChanged``), until it ends: nothing covers its sign (docs/decisions/0031).
     """
 
     owns = ("settings",)
@@ -126,6 +129,7 @@ class SettingsModule(Module):
         self.closings = self._subscribe(PanelClosed)
         self.requests = self._subscribe(SettingRequested)
         self.resets = self._subscribe(Resetting)
+        self.drop_ins = self._subscribe(DropInChanged)
         self.capabilities = CapabilityHost(self)
         self.capabilities.add(OPEN, self._open_by_cloud)
         self.own = SettingsHost(self)  # its own lines: the robot's name and software
@@ -137,6 +141,7 @@ class SettingsModule(Module):
         self.kept: dict[str, Any] = {}
         self.is_open = False
         self.resetting = False  # a factory reset began: the panel stays closed
+        self.dropping_in = False  # a Drop In lasts: the panel stays closed until it ends
 
     def _subscribe(self, kind: type[M]) -> Subscription[M]:
         subscription = self.bus.subscribe(kind)
@@ -162,6 +167,7 @@ class SettingsModule(Module):
             tasks.create_task(self._follow(self.closings, self._on_closed))
             tasks.create_task(self._follow(self.requests, self._on_request))
             tasks.create_task(self._follow(self.resets, self._on_reset))
+            tasks.create_task(self._follow(self.drop_ins, self._on_drop_in))
             tasks.create_task(self.capabilities.serve())
             tasks.create_task(self.own.serve())
 
@@ -207,7 +213,7 @@ class SettingsModule(Module):
         return {"open": self.is_open}
 
     def _open(self) -> None:
-        if self.resetting or self.resets.pending:  # one may wait to be heard, at start
+        if self.dropping_in or self.resetting or self.resets.pending:  # a reset unread, at start
             return
         if not self.is_open:
             self.is_open = True
@@ -234,6 +240,11 @@ class SettingsModule(Module):
     async def _on_reset(self, _: Resetting) -> None:
         self.resetting = True
         self._close()
+
+    async def _on_drop_in(self, message: DropInChanged) -> None:
+        self.dropping_in = message.live
+        if message.live:
+            self._close()
 
     async def _on_closed(self, message: PanelClosed) -> None:
         if message.panel == PANEL:

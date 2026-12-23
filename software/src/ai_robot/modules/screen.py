@@ -327,6 +327,8 @@ class ScreenModule(Module):
     - Panels, such as the settings: modules ask with ``PanelRequest``, and the latest
       one asked for is shown over the face. What the owner does on it is published as
       ``PanelAction`` and ``PanelClosed``.
+    - A scene asked at ``ScreenPriority.PRIVACY``, a Drop In's sign, shows alone: no
+      panel over it, from the state that first shows it (docs/decisions/0031).
     - The status row also shows when the microphones are off (``MicrophonesChanged``).
     - The robot's languages and time zone (``LocaleChanged``), in which the renderer
       writes its texts and shows the time of day.
@@ -612,7 +614,7 @@ class ScreenModule(Module):
             charging=self._charging,
             battery_low=self._battery_low,
             muted=self._muted,
-            panel=self._panel(),
+            panel=None if scene and scene.priority >= ScreenPriority.PRIVACY else self._panel(),
             asleep=self.asleep,
             languages=self._locale.languages if self._locale else None,
             time_zone=self._locale.time_zone if self._locale else None,

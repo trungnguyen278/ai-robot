@@ -19,6 +19,7 @@ from ai_robot.ports.cloud import (
     ConversationEnd,
     ConversationRequest,
     ConversationStart,
+    DropInAnnounced,
     Interrupted,
     RobotPart,
     SafetyClass,
@@ -34,6 +35,12 @@ log = logging.getLogger(__name__)
 
 # How this implementation works, which nobody needs to tune.
 ENDED_KEPT = 64  # conversations remembered once over, so that what crosses their end is known
+
+# Why the robot refuses a Drop In that its privacy class, its setting or its mute does
+# not allow, in the error's message: the same for each, so that the person learns no
+# more than that it takes none now (Drop In, Opening one; ADR-0027, decision 5.2).
+NO_DROP_IN_NOW = "the device takes no Drop In now"
+NO_DROP_IN = "the robot takes no Drop In"  # for a device that takes none
 
 
 class Room(Protocol):
@@ -51,6 +58,10 @@ class Room(Protocol):
     async def leave(self) -> None:
         """Leave the room."""
 
+    async def announced(self) -> None:
+        """A Drop In's chime played, and its sign shows: the robot may publish its
+        microphone."""
+
 
 @dataclass
 class Conversation:
@@ -64,6 +75,8 @@ class Conversation:
     room: Room | None = None
     task: asyncio.Task[None] | None = None  # holds the room
     timer: asyncio.TimerHandle | None = None  # start_timeout
+    # In a Drop In, the identity in the room of the person who drops in (Drop In).
+    person: str | None = field(default=None, repr=False)
 
 
 class Conversations:
@@ -87,6 +100,11 @@ class Conversations:
         """The conversation in progress, which a hello names."""
         current = self.current
         return current.id if current is not None and current.started else None
+
+    @property
+    def dropping_in(self) -> bool:
+        """Whether a Drop In is in progress."""
+        return self.current is not None and self.current.person is not None
 
     # ---- the link's connections ----
 
@@ -141,10 +159,16 @@ class Conversations:
         elif isinstance(part, Interrupted):
             if current.room is not None:
                 await current.room.interrupted(part.response)
+        elif isinstance(part, DropInAnnounced):
+            if current.room is not None and current.person is not None:
+                await current.room.announced()
         elif isinstance(part, ConversationEnd):
             await self._end(current, part.reason, tell_cloud=True, tell_robot=False)
 
     async def _request(self, part: ConversationRequest) -> None:
+        if self.dropping_in:  # it opens none of its own during a Drop In (SES-8)
+            self._tell(ConversationEnd(part.conversation, "unavailable"))
+            return
         if self.current is not None:  # the robot ends one before it asks for another
             await self._end(self.current, "user", tell_cloud=True, tell_robot=False)
         if self.link.leaving:
@@ -214,7 +238,8 @@ class Conversations:
                 self._ended[conversation_id] = True
                 _send_end(session, conversation_id, "no_answer")
             return  # otherwise it crossed the end of one the robot ended
-        refusal = self._refusal(listen)
+        drop_in = message.get("drop_in")
+        refusal = self._refusal(listen, drop_in=drop_in is not None)
         if refusal is not None:
             code, text = refusal
             log.info("refusing conversation %s: %s", conversation_id, text)
@@ -222,15 +247,31 @@ class Conversations:
             if session is not None:
                 session.error(seq, code, text)
             return
-        log.info("the cloud opens conversation %s", conversation_id)
-        conversation = Conversation(conversation_id, listen=listen, started=True)
+        if drop_in is not None:  # never its name in a log (PRIV-5)
+            log.info("the cloud opens Drop In %s", conversation_id)
+            conversation = Conversation(
+                conversation_id, listen=listen, started=True, person=drop_in["identity"]
+            )
+            start = ConversationStart(conversation_id, listen, drop_in=drop_in["name"])
+        else:
+            log.info("the cloud opens conversation %s", conversation_id)
+            conversation = Conversation(conversation_id, listen=listen, started=True)
+            start = ConversationStart(conversation_id, listen)
         self.current = conversation
-        self._tell(ConversationStart(conversation_id, listen))
+        self._tell(start)
         await self._join(conversation, message["media"])
 
-    def _refusal(self, listen: bool) -> tuple[str, str] | None:
-        """Why the robot refuses a conversation the cloud opens, if it does."""
+    def _refusal(self, listen: bool, *, drop_in: bool) -> tuple[str, str] | None:
+        """Why the robot refuses a conversation the cloud opens, if it does: a Drop In
+        before another conversation, while its privacy class, its setting or its mute
+        does not allow one, with one message for all (Drop In, Opening one)."""
         session, device = self.link.session, self.link.device
+        if drop_in:
+            if device is None or device.drop_in is None:
+                return "not_supported", NO_DROP_IN
+            held = not self.link.leaving and session is not None and session.conversations
+            if not (device.takes_drop_in and held and self.link.may_listen):
+                return "not_allowed", NO_DROP_IN_NOW
         if self.link.leaving:
             return "not_allowed", "the robot is leaving its home"
         if session is None or not session.conversations:
@@ -293,6 +334,7 @@ class Conversations:
             rate=link.rate,
             burst=link.burst,
             backlog=link.backlog,
+            person=conversation.person,
         )
         conversation.kept = bytearray()
         conversation.room = room

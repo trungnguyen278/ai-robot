@@ -5,6 +5,7 @@ control."""
 
 from __future__ import annotations
 
+import array
 import asyncio
 import contextlib
 import logging
@@ -17,26 +18,38 @@ from typing import Any
 import pytest
 from waiting import within
 
+from ai_robot import native
 from ai_robot.adapters.microwakeword.wake_word import MicroWakeWords
 from ai_robot.adapters.silero.voice_activity import SileroVoiceActivity
+from ai_robot.adapters.sim.display_power import SimDisplayPower
+from ai_robot.adapters.sim.screen import SimScreen
+from ai_robot.adapters.sim.settings import SimSettingsStore
 from ai_robot.core.bus import Bus
 from ai_robot.core.module import ModuleContext, RobotInfo
 from ai_robot.messages import (
+    CapabilityCall,
+    CapabilityResult,
     CloudStatus,
     ConversationFromCloud,
     ConversationOffered,
     ConversationToCloud,
+    DropInChanged,
     ExpressionRequest,
     InteractionChanged,
     InteractionState,
     MicrophonesChanged,
+    SceneRequest,
+    ScreenPriority,
+    ScreenTouched,
     SettingChanged,
     SettingOffered,
     SoundLevel,
     WakeReason,
     WakeUp,
 )
-from ai_robot.modules.voice import VoiceModule
+from ai_robot.modules.screen import ScreenModule
+from ai_robot.modules.settings import SettingsModule
+from ai_robot.modules.voice import VoiceModule, chime
 from ai_robot.ports import (
     AudioFormat,
     AudioIn,
@@ -46,11 +59,13 @@ from ai_robot.ports import (
     ConversationEnd,
     ConversationRequest,
     ConversationStart,
+    DropInAnnounced,
     Interrupted,
     ResponseEnd,
     ResponseStart,
     ResponseStop,
     RobotPart,
+    ScreenState,
     Speech,
     SpeechEnd,
     Trigger,
@@ -78,7 +93,14 @@ SETTINGS = {
     "idle": 5,
     "idle_least": 5,
     "idle_most": 30,
+    "drop_in_notes": [659.26, 987.77],
+    "drop_in_note": 0.01,  # 160 samples a note
+    "drop_in_attack": 0.001,
+    "drop_in_level": 0.5,
+    "drop_in_least_volume": 50,
 }
+DROP_IN = "01a18086-9160-765a-a90f-9dd0604d45f3"  # a Drop In the cloud opens
+CHIME = chime(FORMAT, [659.26, 987.77], 0.01, 0.001, 0.5)
 TIMEOUT = 2.0
 ENGINES_TIMEOUT = 30.0  # for the real engines on a whole recording, however slow the computer
 REMINDER = "01a18086-9160-765a-a90f-9dd0604d45f2"  # a conversation the cloud opens
@@ -171,10 +193,12 @@ class Detector(VoiceActivity):
 class Robot:
     """The voice module, its devices, and what it says on the bus."""
 
-    def __init__(self, echo_cancelled: bool = True, **changes: Any) -> None:
+    def __init__(
+        self, echo_cancelled: bool = True, speaker: Speaker | None = None, **changes: Any
+    ) -> None:
         self.bus = Bus()
         self.microphones = Microphones(echo_cancelled)
-        self.speaker = Speaker()
+        self.speaker = speaker or Speaker()
         self.spotter = Spotter()
         ports = {
             "audio_in": self.microphones,
@@ -194,6 +218,8 @@ class Robot:
         self.offers = self.bus.subscribe(ConversationOffered)
         self.expressions = self.bus.subscribe(ExpressionRequest)
         self.wakes = self.bus.subscribe(WakeUp)
+        self.scenes = self.bus.subscribe(SceneRequest)
+        self.drop_ins = self.bus.subscribe(DropInChanged)
         self.module = VoiceModule(ctx, **{**SETTINGS, **changes})
 
     async def sent(self) -> list[RobotPart]:
@@ -272,6 +298,7 @@ def test_it_offers_conversations_and_starts_idle() -> None:
         async with running(Robot()) as robot:
             offer = await robot.offers.get()
             assert (offer.owner, offer.audio) == ("voice", ConversationAudio(FORMAT, FORMAT))
+            assert offer.drop_in
             assert await robot.state_changes() == [InteractionState.IDLE]
 
     asyncio.run(main())
@@ -827,3 +854,372 @@ def test_the_real_engines_open_a_conversation_in_a_recording() -> None:
         assert len(streamed) >= len(speech) + 2 * 32000
 
     asyncio.run(main())
+
+
+# ---- Drop In (ai-platform ADR-0027) ----
+
+
+async def dropped_in(robot: Robot, *, announced: bool = True) -> None:
+    """The cloud opens a Drop In; with ``announced``, its chime plays out."""
+    await robot.online()
+    await robot.state_changes()
+    if not announced:
+        robot.speaker.playing.clear()
+    await robot.cloud_says(ConversationStart(DROP_IN, listen=True, drop_in="Linh"))
+
+
+async def scenes(robot: Robot) -> list[SceneRequest]:
+    shown = []
+    while robot.scenes.pending:
+        shown.append(await robot.scenes.get())
+    return shown
+
+
+async def drop_ins(robot: Robot) -> list[bool]:
+    """Whether a Drop In lasts, as voice said it since the last call."""
+    said = []
+    while robot.drop_ins.pending:
+        said.append((await robot.drop_ins.get()).live)
+    return said
+
+
+def test_a_drop_in_shows_its_sign_and_chimes_before_anything_goes_out() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot, announced=False)
+            [sign] = await scenes(robot)
+            assert (sign.source, sign.scene, sign.data) == ("voice", "drop_in", {"name": "Linh"})
+            assert sign.priority is ScreenPriority.PRIVACY  # above everything: set-up too
+            assert await drop_ins(robot) == [True]
+            assert await robot.state_changes() == [InteractionState.ATTENTIVE]
+            assert bytes(robot.speaker.played) == CHIME  # at 100: as it was made
+            await robot.microphones.heard(VOICE)
+            await robot.cloud_says(Voice(DROP_IN, b"\x07\x00"))
+            assert await robot.sent() == []  # neither heard nor played before the chime ends
+            assert bytes(robot.speaker.played) == CHIME
+            robot.speaker.playing.set()
+            await settle()
+            assert await robot.sent() == [DropInAnnounced(DROP_IN)]
+            await robot.microphones.heard(VOICE)
+            await robot.cloud_says(Voice(DROP_IN, b"\x07\x00"))
+            assert await robot.sent() == [Speech(DROP_IN, VOICE)]
+            assert bytes(robot.speaker.played) == CHIME + b"\x07\x00"
+
+    asyncio.run(main())
+
+
+def test_the_chime_plays_at_its_least_volume_at_most() -> None:
+    async def main() -> None:
+        async with running(settings_robot(volume=0)) as robot:
+            await dropped_in(robot)
+            assert bytes(robot.speaker.played) == native.scale_int16(CHIME, 0.5)
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_ends_neither_on_silence_nor_on_nothing_heard() -> None:
+    async def main() -> None:
+        async with running(Robot(idle=5, nothing_heard=2.0, longest=30.0)) as robot:
+            await dropped_in(robot)
+            await robot.sent()
+            await robot.microphones.heard(*chunks(10.0, SILENCE))
+            assert [p for p in await robot.sent() if not isinstance(p, Speech)] == []
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_ends_at_the_longest() -> None:
+    async def main() -> None:
+        async with running(Robot(longest=1.0)) as robot:
+            await dropped_in(robot)
+            await robot.sent()
+            await robot.microphones.heard(*chunks(1.02, SILENCE))
+            assert await robot.spoken() == [ConversationEnd(DROP_IN, "longest")]
+
+    asyncio.run(main())
+
+
+def test_a_touch_hangs_up_and_the_sign_goes() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot)
+            await robot.sent()
+            await scenes(robot)
+            robot.bus.publish(ScreenTouched(0.5, 0.5))
+            await settle()
+            assert await robot.sent() == [ConversationEnd(DROP_IN, "user")]
+            assert [(s.source, s.scene) for s in await scenes(robot)] == [("voice", None)]
+            assert robot.speaker.drops == 1  # nothing of the person plays on
+            assert await robot.state_changes() == [
+                InteractionState.ATTENTIVE,
+                InteractionState.IDLE,
+            ]
+            await robot.cloud_says(Voice(DROP_IN, b"\x07\x00"))
+            assert bytes(robot.speaker.played) == CHIME
+
+    asyncio.run(main())
+
+
+def test_a_touch_outside_a_drop_in_ends_nothing() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            robot.bus.publish(ScreenTouched(0.5, 0.5))
+            await settle()
+            assert await robot.spoken() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(conversation, VOICE)]
+
+    asyncio.run(main())
+
+
+def test_the_mute_ends_a_drop_in() -> None:
+    async def main() -> None:
+        async with running(settings_robot()) as robot:
+            await dropped_in(robot)
+            await robot.sent()
+            robot.bus.publish(SettingChanged("voice.microphones", False))
+            await settle()
+            assert await robot.sent() == [ConversationEnd(DROP_IN, "muted")]
+            assert [s.scene for s in await scenes(robot)] == ["drop_in", None]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("reason", "cue"),
+    [("no_person", False), ("not_allowed", False), ("user", False), ("media_lost", True)],
+)
+def test_the_end_of_a_drop_in_takes_the_sign_away(reason: str, cue: bool) -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot)
+            await robot.cloud_says(ConversationEnd(DROP_IN, reason))
+            assert [s.scene for s in await scenes(robot)] == ["drop_in", None]
+            assert await drop_ins(robot) == [True, False]
+            assert robot.speaker.drops == 1
+            assert await robot.state_changes() == [
+                InteractionState.ATTENTIVE,
+                InteractionState.IDLE,
+            ]
+            assert (robot.expressions.pending > 0) is cue
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_that_ends_while_it_chimes_announces_nothing() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot, announced=False)
+            await robot.cloud_says(ConversationEnd(DROP_IN, "user"))
+            robot.speaker.playing.set()
+            await settle()
+            assert await robot.sent() == []
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_into_another_conversation_ends_at_once() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            await robot.cloud_says(ConversationStart(DROP_IN, listen=True, drop_in="Linh"))
+            assert await robot.sent() == [ConversationEnd(DROP_IN, "error")]
+            assert await scenes(robot) == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == [Speech(conversation, VOICE)]
+
+    asyncio.run(main())
+
+
+class Broken(Speaker):
+    """A speaker that cannot play, and that takes a moment to stop."""
+
+    async def write(self, pcm: bytes) -> None:
+        raise OSError("the device went away")
+
+    async def drop(self) -> None:
+        await asyncio.sleep(0)
+        await super().drop()
+
+
+def test_a_drop_in_whose_chime_cannot_play_ends_at_once() -> None:
+    """Nobody near was warned: nothing may go out, and no one waits for ``longest``."""
+
+    async def main() -> None:
+        async with running(Robot(speaker=Broken())) as robot:
+            await dropped_in(robot)
+            assert await robot.sent() == [ConversationEnd(DROP_IN, "error")]
+            assert [s.scene for s in await scenes(robot)] == ["drop_in", None]
+            assert await drop_ins(robot) == [True, False]
+            assert robot.speaker.drops == 1
+            assert await robot.state_changes() == [
+                InteractionState.ATTENTIVE,
+                InteractionState.IDLE,
+            ]
+
+    asyncio.run(main())
+
+
+def test_a_drop_in_that_comes_while_muted_ends_at_once() -> None:
+    """The link had not heard of the mute yet: voice ends it, before any sign or chime."""
+
+    async def main() -> None:
+        async with running(settings_robot()) as robot:
+            robot.bus.publish(SettingChanged("voice.microphones", False))
+            await settle()
+            await dropped_in(robot)
+            assert await robot.sent() == [ConversationEnd(DROP_IN, "muted")]
+            assert await scenes(robot) == []
+            assert await drop_ins(robot) == []
+            assert await robot.state_changes() == []
+            assert bytes(robot.speaker.played) == b""
+            await robot.cloud_says(Voice(DROP_IN, b"\x07\x00"))
+            robot.bus.publish(ScreenTouched(0.5, 0.5))
+            await settle()
+            assert bytes(robot.speaker.played) == b""
+            assert await robot.sent() == []
+
+    asyncio.run(main())
+
+
+class Watching(Speaker):
+    """A speaker that notes what the screen shows as each write begins."""
+
+    def __init__(self, screen: SimScreen) -> None:
+        super().__init__()
+        self.screen = screen
+        self.seen: list[ScreenState] = []
+
+    async def write(self, pcm: bytes) -> None:
+        self.seen.append(self.screen.state)
+        await super().write(pcm)
+
+
+class Recording(SimScreen):
+    """A screen that keeps each state it shows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.states: list[ScreenState] = []
+
+    async def show(self, state: ScreenState) -> None:
+        self.states.append(state)
+        await super().show(state)
+
+
+SCREEN = {  # the screen module's settings, as in config/base.toml
+    "quiet_db": -50.0,
+    "loud_db": -10.0,
+    "voice_rate": 25.0,
+    "reaction_seconds": 3.0,
+    "reaction_max_seconds": 30.0,
+    "scene_max_seconds": 86400.0,
+    "sleep_after": 5,
+    "sleep_choices": [1, 2, 5, 10, 30],
+}
+
+
+@contextlib.asynccontextmanager
+async def with_screen_and_settings(robot: Robot, screen: SimScreen) -> AsyncIterator[None]:
+    """Run the screen and settings modules beside voice, on its bus."""
+
+    def context(name: str, ports: dict[str, Any]) -> ModuleContext:
+        info = RobotInfo(display_name="Robot", kind="robot", model="concept-v0")
+        return ModuleContext(name, robot.bus, ports, info, logging.getLogger(f"test.{name}"))
+
+    settings = SettingsModule(context("settings", {"settings": SimSettingsStore()}))
+    ports = {"screen": screen, "display_power": SimDisplayPower()}
+    modules = (settings, ScreenModule(context("screen", ports), **SCREEN))
+    for module in modules:
+        await module.start()
+    tasks = [asyncio.create_task(module.run()) for module in modules]
+    try:
+        async with running(robot):
+            yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        for module in reversed(modules):
+            await module.stop()
+
+
+def test_nothing_covers_the_sign_and_a_touch_on_it_hangs_up() -> None:
+    """The settings were open as a Drop In came: they close as its sign shows, before
+    its chime; neither a press held nor the cloud opens them while it lasts, set-up's
+    screen stays beneath it, and the touch that hangs up reaches the robot
+    (docs/decisions/0031)."""
+
+    async def main() -> None:
+        screen = Recording()
+        robot = Robot(speaker=Watching(screen))
+        async with with_screen_and_settings(robot, screen):
+            results = robot.bus.subscribe(CapabilityResult)
+            screen.hold(0.5, 0.5)
+            await settle()
+            assert screen.state.panel is not None  # the owner opened the settings
+            setup = {"state": "connecting"}
+            robot.bus.publish(SceneRequest("setup", "setup", setup, ScreenPriority.ALERT))
+            await dropped_in(robot, announced=False)
+            [chiming] = robot.speaker.seen
+            assert (chiming.scene, chiming.panel) == ("drop_in", None)
+            signs = [state for state in screen.states if state.scene == "drop_in"]
+            assert signs and all(state.panel is None for state in signs)
+
+            screen.hold(0.5, 0.5)
+            robot.bus.publish(CapabilityCall("c1", "settings.open", {}))
+            new_code = {"state": "code", "code": "12345678", "discriminator": 1234}
+            robot.bus.publish(SceneRequest("setup", "setup", new_code, ScreenPriority.ALERT))
+            await settle()
+            result = await within(results.get(), TIMEOUT)
+            assert (result.call, dict(result.data)) == ("c1", {"open": False})
+            assert (screen.state.scene, screen.state.panel) == ("drop_in", None)
+            robot.speaker.playing.set()
+            await settle()
+            assert await robot.sent() == [DropInAnnounced(DROP_IN)]
+
+            screen.tap(0.5, 0.5)
+            await settle()
+            assert await robot.spoken() == [ConversationEnd(DROP_IN, "user")]
+            assert screen.state.scene == "setup"  # what was beneath shows again
+            assert dict(screen.state.scene_data) == new_code
+            screen.hold(0.5, 0.5)
+            await settle()
+            assert screen.state.panel is not None
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"notes": []}, "drop_in_notes"),
+        ({"notes": [8000.0]}, "drop_in_notes"),
+        ({"notes": [0.0]}, "drop_in_notes"),
+        ({"notes": [float("nan")]}, "drop_in_notes"),
+        ({"note": 0.0}, "drop_in_note"),
+        ({"attack": 0.0}, "drop_in_attack"),
+        ({"attack": 0.02}, "drop_in_attack"),
+        ({"level": 0.0}, "drop_in_level"),
+        ({"level": 1.5}, "drop_in_level"),
+    ],
+)
+def test_the_chime_is_checked(change: dict[str, Any], message: str) -> None:
+    given = {"notes": [440.0], "note": 0.01, "attack": 0.001, "level": 0.5, **change}
+    with pytest.raises(ValueError, match=message):
+        chime(FORMAT, **given)
+
+
+def test_the_chime_rises_then_fades_to_silence_on_each_channel() -> None:
+    stereo = chime(AudioFormat(16000, 2), [440.0, 880.0], 0.01, 0.002, 0.5)
+    samples = array.array("h", stereo)
+    assert len(samples) == 2 * 2 * 160
+    assert samples[0::2] == samples[1::2]  # the same on both channels
+    left = samples[0::2]
+    assert left[0] == 0 and abs(left[159]) < 10  # starts and ends quiet
+    assert max(abs(v) for v in left[:160]) <= 0.5 * 32767
+    assert max(abs(v) for v in left[:160]) > 0.25 * 32767  # near its level, after the rise
+    assert max(abs(v) for v in left[:16]) < max(abs(v) for v in left[16:48])  # it rises
