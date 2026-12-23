@@ -38,6 +38,12 @@ class InstallState(StrEnum):
     FAILED = "failed"  # and its error says why
 
 
+# The states that an install's progress measures, the only ones that carry it, as only
+# waiting carries waiting_for and failed error (Updates, progress, since 3.13; said so
+# since 3.14).
+MEASURED = frozenset({InstallState.DOWNLOADING, InstallState.INSTALLING})
+
+
 class InstallError(StrEnum):
     """Why an install failed (platform/protocols/cloud/README.md, Updates)."""
 
@@ -67,8 +73,9 @@ class Origin(StrEnum):
 class Install:
     """An install under way, or the last one, if it failed: the ``version`` it installs,
     in SemVer; its ``state``; why it waits, with ``waiting`` only (``waiting_for``); how
-    far it is, in whole percent from 0 to 100, when the updater knows (``progress``);
-    and, once failed, why (``error``)."""
+    far it is in that state, in whole percent from 0 to 100, with ``downloading`` and
+    ``installing`` only, when the updater knows (``progress``); and, once failed, why
+    (``error``)."""
 
     version: str
     state: InstallState
@@ -95,6 +102,8 @@ class Install:
             isinstance(progress, bool) or not isinstance(progress, int) or not 0 <= progress <= 100
         ):
             raise ValueError("an install's progress is a whole percent, from 0 to 100")
+        if progress is not None and self.state not in MEASURED:
+            raise ValueError("only an install that downloads or installs says how far it is")
 
 
 @dataclass(frozen=True, slots=True)

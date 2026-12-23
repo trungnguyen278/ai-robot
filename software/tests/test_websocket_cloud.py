@@ -199,7 +199,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.13"
+            assert said["protocol"] == "3.14"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -493,33 +493,43 @@ WAITING_38 = {
 }
 
 
+# INSTALLING, as the robot's hello carries it: its progress comes after (hello, since 3.14).
+INSTALLING_HELLO = {
+    "channel": "stable",
+    "automatic": True,
+    "available": "0.9.0",
+    "install": {"version": "0.9.0", "state": "installing"},
+}
+
+
 @pytest.mark.parametrize(
-    ("update", "said"),
+    ("update", "said", "reported"),
     [
         (
             INSTALLING,
-            {
-                "channel": "stable",
-                "automatic": True,
-                "available": "0.9.0",
-                "install": {"version": "0.9.0", "state": "installing", "progress": 42},
-            },
+            INSTALLING_HELLO,
+            {**INSTALLING_HELLO, "install": {**INSTALLING_HELLO["install"], "progress": 42}},
         ),
-        (WAITING, WAITING_39),
+        (WAITING, WAITING_39, None),
     ],
 )
-def test_the_hello_says_how_the_robots_updates_go(update: UpdateState, said: Any) -> None:
+def test_the_hello_says_how_the_robots_updates_go(
+    update: UpdateState, said: Any, reported: Any
+) -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             await link.describe(dataclasses.replace(DEVICE, update=update))
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.13"
+            assert hello["protocol"] == "3.14"
             assert hello["update"] == said
             await side.hello()
+            if reported is not None:  # what the hello left out
+                changed = await side.next("device.changed")
+                assert changed == {"type": "device.changed", "seq": 1, "update": reported}
             await side.mcp("server/discover")
-            assert (await side.next())["type"] == "mcp"  # no device.changed before it
+            assert (await side.next())["type"] == "mcp"  # no other device.changed before it
 
     run(main)
 
@@ -580,7 +590,7 @@ def test_device_changed_carries_what_the_session_knows_of_the_update(protocol: s
     run(main)
 
 
-@pytest.mark.parametrize("protocol", ["3.12", "3.13"])
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
 def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str) -> None:
     """The robot downloads first, so it cannot tell how far a whole install is, as 3.12
     counts it: a session below 3.13 gets no progress, nor a device.changed for a change
@@ -589,7 +599,7 @@ def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud, protocol=protocol)
-            per_state = protocol == "3.13"
+            per_state = protocol != "3.12"
             for percent in (0, 1):
                 downloads = Install("0.9.0", InstallState.DOWNLOADING, percent)
                 update = dataclasses.replace(WAITING, install=downloads)
@@ -602,6 +612,74 @@ def test_the_install_counts_its_progress_only_in_a_session_of_3_13(protocol: str
             install = (await side.next("device.changed"))["update"]["install"]
             said = {"version": "0.9.0", "state": "installing"}
             assert install == ({**said, "progress": 42} if per_state else said)
+
+    run(main)
+
+
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
+@pytest.mark.parametrize(
+    "install",
+    [
+        Install("0.9.0", InstallState.DOWNLOADING, 40),
+        Install("0.9.0", InstallState.INSTALLING, 0),
+    ],
+    ids=["downloading", "installing"],
+)
+def test_the_hello_leaves_the_progress_out_and_the_session_gets_it_after(
+    protocol: str, install: Install
+) -> None:
+    """The hello comes before the session's version is agreed, and a cloud of 3.12 reads
+    it by its own: it would read a state's progress as how far the whole install is. So
+    the hello leaves it out, and a session of 3.13 or later gets it as soon as the robot
+    has read the cloud's hello; one of 3.12 never (hello, Before the session's version is
+    agreed; Updates, progress; since 3.14)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            update = dataclasses.replace(WAITING, install=install)
+            await link.describe(dataclasses.replace(DEVICE, update=update))
+            await link.offer([LAMP], [])
+            side = await cloud.connection()
+            said = {"version": "0.9.0", "state": str(install.state)}
+            assert (await side.next("hello"))["update"]["install"] == said
+            await side.hello(protocol=protocol)
+            if protocol != "3.12":
+                changed = await side.next("device.changed")
+                assert (changed["seq"], "reply_to" in changed) == (1, False)
+                assert changed["update"]["install"] == {**said, "progress": install.progress}
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # nothing else before it
+
+    run(main)
+
+
+@pytest.mark.parametrize("received", [0, 1])
+def test_a_resumed_session_gets_the_progress_after_what_is_sent_again(received: int) -> None:
+    """The resuming hello leaves the progress out too, whatever the cloud received: the
+    cloud gets what it has not received, then the progress as it is now (Resuming a
+    session; Updates, progress)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            downloads = dataclasses.replace(
+                WAITING, install=Install("0.9.0", InstallState.DOWNLOADING, 40)
+            )
+            await link.describe(dataclasses.replace(DEVICE, update=downloads))
+            told = await side.next("device.changed")
+            assert told["update"]["install"]["progress"] == 40
+            side, hello = await reconnection(cloud, side)
+            assert hello["update"]["install"] == {"version": "0.9.0", "state": "downloading"}
+            later = dataclasses.replace(
+                WAITING, install=Install("0.9.0", InstallState.DOWNLOADING, 45)
+            )
+            await link.describe(dataclasses.replace(DEVICE, update=later))  # while down
+            await side.hello(resumed=True, received=received)
+            if received == 0:
+                assert await side.next("device.changed") == told  # sent again
+            changed = await side.next("device.changed")
+            assert changed["seq"] == 2
+            assert changed["update"]["install"]["progress"] == 45
 
     run(main)
 
@@ -851,6 +929,42 @@ def test_the_robot_reports_its_update_after_its_hello_even_unchanged() -> None:
             await link.answer(got, DEFAULTED)
             changed = await side.next("device.changed")
             assert changed == {"type": "device.changed", "seq": 1, "update": DEFAULTED_SAID}
+
+    run(main)
+
+
+@pytest.mark.parametrize("protocol", ["3.12", "3.13", "3.14"])
+def test_the_report_of_what_was_taken_back_carries_the_progress(protocol: str) -> None:
+    """The report of what the robot took back is its update, with the progress that its
+    hello left out, in a session of 3.13 or later: the one report of it (Updates,
+    progress; A device that lost its data)."""
+
+    async def main() -> None:
+        downloads = Install("0.9.0", InstallState.DOWNLOADING, 40)
+        async with robot_and_cloud() as (link, cloud):
+            update = dataclasses.replace(DEFAULTED, available="0.9.0", install=downloads)
+            await link.describe(dataclasses.replace(DEVICE, update=update))
+            await link.offer([LAMP], [])
+            side = await cloud.connection()
+            assert (await side.next("hello"))["update"]["install"] == {
+                "version": "0.9.0",
+                "state": "downloading",
+            }
+            await side.hello(choices=CHOICES, protocol=protocol)
+            got = await taking_back(link)
+            taken = dataclasses.replace(TAKEN_BACK, available="0.9.0", install=downloads)
+            await link.answer(got, taken)
+            changed = await side.next("device.changed")
+            install = {"version": "0.9.0", "state": "downloading"}
+            if protocol != "3.12":  # which counts the whole install
+                install["progress"] = 40
+            assert changed == {
+                "type": "device.changed",
+                "seq": 1,
+                "update": {**TAKEN_BACK_SAID, "available": "0.9.0", "install": install},
+            }
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # no other device.changed before it
 
     run(main)
 
@@ -2005,6 +2119,7 @@ REPLAYED = {
     "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
     "update.json": HERE + "test_the_update_example_runs_as_it_says",
+    "update-hello.json": HERE + "test_the_update_hello_example_runs_as_it_says",
 }
 # The examples of 3.11 or before, which the link took before its tests replayed examples.
 APART = (
@@ -2202,5 +2317,53 @@ def test_the_update_example_runs_as_it_says() -> None:
             await example.robot(side, bye + 1)
             await example.cloud(side, bye + 2)
             await status_where(link, online=True)
+
+    run(main)
+
+
+def test_the_update_hello_example_runs_as_it_says() -> None:
+    """Its robot downloads its update, 40 percent of it, when its connection is lost: its
+    hello leaves the progress out, and the new session, of 3.14, gets it after the cloud's
+    hello, then each percent, up to the 55 that the notes skip to. The connection is lost
+    again, and the next session, of 3.12, gets no progress, nor a report for it, until the
+    install's next state (hello, Before the session's version is agreed; Updates)."""
+
+    async def main() -> None:
+        example = Example("update-hello.json")
+        first = example.message(0, "device")
+        downloads = update_state(first["update"])
+
+        def at(percent: int) -> UpdateState:
+            assert downloads.install is not None
+            install = dataclasses.replace(downloads.install, progress=percent)
+            return dataclasses.replace(downloads, install=install)
+
+        async with robot_and_cloud() as (link, cloud):
+            # The session that the robot held when the example begins, in which the cloud
+            # had sent it nothing numbered.
+            await example_robot(link, at(40))
+            side = await cloud.connection()
+            await side.next("hello")
+            await side.hello(first["resume"]["session"])
+            await status_where(link, online=True)
+            await side.next("device.changed")
+            side, hello = await reconnection(cloud, side)
+            await example.robot(side, 0, hello)
+            await example.cloud(side, 1)
+            await status_where(link, online=True)
+            await example.robot(side, 2)
+            await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=at(41)))
+            await example.robot(side, 3)
+            for percent in range(42, 56):  # the notes' "and so on, up to 55"
+                await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=at(percent)))
+                changed = await side.next("device.changed")
+                assert changed["update"]["install"]["progress"] == percent
+            side, hello = await reconnection(cloud, side)
+            await example.robot(side, 4, hello)
+            await example.cloud(side, 5)
+            await status_where(link, online=True)
+            installs = update_state(example.message(6, "device")["update"])
+            await link.describe(dataclasses.replace(EXAMPLE_DEVICE, update=installs))
+            await example.robot(side, 6)
 
     run(main)

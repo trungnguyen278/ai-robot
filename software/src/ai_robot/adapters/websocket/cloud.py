@@ -92,6 +92,14 @@ SINCE_LOST_DATA = ("defaults",)
 # The field of install that a session before 3.13 does not get from the robot: there, a
 # device that downloads first sends no progress (Updates, progress).
 INSTALL_SINCE_PER_STATE = ("progress",)
+# The fields of install that the robot's hello leaves out. The hello comes before the
+# session's version is agreed, and a cloud reads it by its own version, if lower: so it
+# carries each field as every cloud of 3.x reads it. 3.13 changed what progress counts,
+# and a hello carries it only from a device that installs as it downloads, whose progress
+# means the same in both; the robot downloads first (ADR-0029), so it reports its progress
+# once it has read the cloud's hello, in a session of 3.13 or later (hello, Before the
+# session's version is agreed; Updates, progress; since 3.14).
+INSTALL_NOT_IN_HELLO = ("progress",)
 # Why the robot refuses an owner's update request, in the error's message: for people
 # who read the cloud's logs (Update requests).
 REFUSALS = {
@@ -616,7 +624,7 @@ class WebSocketCloud(Cloud):
         session.conversations = offered and answer["conversations"]
         session.connection = self.connection = connection
         session.greeted(hello, received)
-        # What changed since the hello, after what was sent again.
+        # What changed since the hello, and what it left out, after what was sent again.
         self._correct(session, report=took)
         while self._waiting:
             session.emit(*self._waiting.popleft())
@@ -679,12 +687,15 @@ class WebSocketCloud(Cloud):
     def _hello(self, device: DeviceInfo, resuming: Session | None) -> dict[str, Any]:
         """The robot's ``hello``: what it is, what its owner chose, what it can say, and
         how its updates go."""
+        changeable = _changeable(device)
+        if "update" in changeable:
+            changeable["update"] = _greeting(changeable["update"])
         hello: dict[str, Any] = {
             "type": "hello",
             "protocol": PROTOCOL,
             "device": {"kind": device.kind, "model": device.model, "software": software_version()},
             "time": instant(time.time()),
-            **_changeable(device),
+            **changeable,
             "conversations": self.audio is not None,
             "media": [MEDIA] if self.audio is not None else [],
             "events": [
@@ -776,7 +787,7 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
 
 
 def _update(state: UpdateState) -> dict[str, Any]:
-    """The robot's ``update`` (Updates), as 3.13 has it."""
+    """The robot's ``update`` (Updates), as 3.14 has it."""
     update: dict[str, Any] = {"channel": state.channel, "automatic": state.automatic}
     if state.channels:
         update["channels"] = list(state.channels)
@@ -796,12 +807,26 @@ def _update(state: UpdateState) -> dict[str, Any]:
     return update
 
 
+def _greeting(update: Mapping[str, Any]) -> dict[str, Any]:
+    """``update`` as the robot's hello carries it, before the session's version is agreed:
+    with the fields that a cloud of an earlier minor drops as unknown, but without those
+    whose meaning a later minor changed (``INSTALL_NOT_IN_HELLO``)."""
+    greeting = dict(update)
+    if "install" in greeting:
+        greeting["install"] = {
+            name: value
+            for name, value in greeting["install"].items()
+            if name not in INSTALL_NOT_IN_HELLO
+        }
+    return greeting
+
+
 def _within(protocol: tuple[int, int], update: Mapping[str, Any]) -> dict[str, Any]:
     """``update`` as a session of ``protocol`` carries it: without the fields of 3.9
     before it, nor those of 3.12, nor before 3.13 the install's progress, which the robot
-    cannot tell as 3.12 counts it, since it downloads first. The hello carries them all,
-    since it comes before the cloud says its version, and an older cloud drops the fields
-    it does not know (Updates)."""
+    cannot tell as 3.12 counts it, since it downloads first. The hello comes before the
+    cloud says its version, and carries the fields that an older cloud drops as unknown
+    (Updates), but not the install's progress (``_greeting``)."""
     late: tuple[str, ...] = SINCE_LOST_DATA if protocol < LOST_DATA_SINCE else ()
     if protocol < REQUESTS_SINCE:
         late += SINCE_REQUESTS
