@@ -17,7 +17,7 @@
 | Neck and arms | 8 × FEETECH STS3215 (bus servo, 12 V version) | 2-DOF neck, 3-DOF per arm — [notes](components/feetech-sts3215.md) |
 | Face | Waveshare 7inch DSI LCD (C) | [notes](components/waveshare-7inch-dsi-lcd-c.md) |
 | Eyes | Raspberry Pi AI Camera (IMX500) | [notes](components/raspberry-pi-ai-camera.md) |
-| Ears and voice | reSpeaker XMOS XVF3800 USB 4-mic array, driving a 4 Ω 5 W speaker | Chosen in [ADR-0011](../docs/decisions/0011-audio-voice-processor.md) — [notes](components/respeaker-xvf3800.md) |
+| Ears and voice | Any microphones and speaker that PipeWire offers; one option is the reSpeaker XMOS XVF3800 USB 4-mic array, driving a 4 Ω 5 W speaker | [ADR-0011](../docs/decisions/0011-audio-voice-processor.md), [ADR-0032](../docs/decisions/0032-echo.md) — [XVF3800 notes](components/respeaker-xvf3800.md) |
 | Sensors | VL53L1X (ToF), NeoPixel LEDs | On the ESP32-S3 — [VL53L1X notes](components/vl53l1x.md) |
 | Power | 3S Li-ion battery and charger, 25–30 A fuse, HY57B emergency stop, Pololu D24V90F5 5 V regulator | [regulator notes](components/pololu-d24v90f5.md) |
 
@@ -32,7 +32,7 @@ Full parts list: [bom.csv](bom.csv) (`status`: proposed → planned → ordered 
       ├─ 2-channel motor driver ─────► MG540 motors × 2 (encoders → ESP32-S3)
       ├─ 12 V servo branch ──────────► STS3215 servos × 8 (via the servo bus adapter)
       └─ 5 V DC-DC (D24V90F5) ───────► Raspberry Pi 5 → display, camera, TPM (3.3 V),
-                                         XVF3800 array (USB) → speaker
+                                         microphones and speaker (USB; the XVF3800 array → speaker, one option)
                                        ESP32-S3, NeoPixel
 3S charger ──► battery
 ```
@@ -42,7 +42,7 @@ Full parts list: [bom.csv](bom.csv) (`status`: proposed → planned → ordered 
 | Rail | Load | Estimate | Source |
 |---|---|---|---|
 | 5 V | Raspberry Pi 5 | ~3 W idle, ~9 W at full CPU load, up to 25 W (5 A) including USB | [Pi 5 notes](components/raspberry-pi-5.md) |
-| 5 V, through the Pi's USB | XVF3800 array and its speaker | not published; the amplifier alone needs about 1.35 A at full power (inference) — open issue 10 | [XVF3800 notes](components/respeaker-xvf3800.md) |
+| 5 V, through the Pi's USB | The microphones and the speaker: the XVF3800 array and its speaker, one option | for the XVF3800, not published; the amplifier alone needs about 1.35 A at full power (inference) — open issue 10 | [XVF3800 notes](components/respeaker-xvf3800.md) |
 | 3.3 V, from the Pi's header | TPM | at most 35 mA; 120 µA asleep | [TPM notes](components/letstrust-tpm.md) |
 | 5 V | Display, ESP32-S3, NeoPixel | unverified | — |
 | 12 V servo | 8 × STS3215 | 180 mA each at no load; **2.7 A each at stall** (~21.6 A if all stall at once) | [STS3215 notes](components/feetech-sts3215.md) |
@@ -50,7 +50,7 @@ Full parts list: [bom.csv](bom.csv) (`status`: proposed → planned → ordered 
 
 ## Open issues
 
-1. **Audio.** Concept v0's ReSpeaker 2-Mics HAT V2.0 and MAX98357A both need the Pi's only I2S pin group (GPIO18–21), and the HAT's LEDs sit on SPI0, which the TPM needs, without a chip select. [ADR-0011](../docs/decisions/0011-audio-voice-processor.md) proposes the XVF3800 array on USB instead, which takes audio off the header. Open until the ADR is agreed.
+1. **Audio.** Concept v0's ReSpeaker 2-Mics HAT V2.0 and MAX98357A both need the Pi's only I2S pin group (GPIO18–21), and the HAT's LEDs sit on SPI0, which the TPM needs, without a chip select. [ADR-0011](../docs/decisions/0011-audio-voice-processor.md) chose the XVF3800 array on USB instead, which takes audio off the header; [ADR-0032](../docs/decisions/0032-echo.md) makes it one option among any microphones and speaker that PipeWire offers, with PipeWire's echo canceller for those that cancel no echo of their own. Which ones the robot gets is open; USB ones leave the header free.
 2. **Half-duplex servo bus.** The STS3215 uses single-wire, half-duplex TTL serial → an adapter is required between the ESP32-S3 UART and the bus (a bus servo adapter, or a tri-state buffer such as the 74HC126 plus a direction pin). Added to the BOM as `proposed`.
 3. **Servo current.** Stall current can reach ~21.6 A if all 8 servos stall at once → give the servo branch its own fuse and adequately sized wiring, and make sure the **12 V version** is ordered (the 7.4 V version cannot take 12 V).
 4. **Powering the Pi through the 5 V header pins.** There is no USB-PD negotiation, so total USB current is capped at ~600 mA unless `usb_max_current_enable=1` or `PSU_MAX_CURRENT=5000` is set (only with a genuine 5 A supply). The D24V90F5 is marketed as "9 A", but its typical continuous rating is 4–8 A → build a 5 V power budget and keep headroom.
@@ -59,12 +59,12 @@ Full parts list: [bom.csv](bom.csv) (`status`: proposed → planned → ordered 
 7. **Wi-Fi inside a metal chassis.** The Pi 5 uses an on-board antenna (the absence of an external antenna connector is unverified). If reception is poor → a USB Wi-Fi adapter with an external antenna.
 8. **MG540 motor and driver specifications** (voltage, current, encoder resolution) are missing. They are needed to choose how to read the encoders (PCNT on the ESP32-S3 is planned).
 9. **Arm design.** The 3-DOF arms may change. The STS3215 is also the servo of the SO-100/SO-101 arms (LeRobot project), a possible reference design.
-10. **The XVF3800 array's power.** It takes its power from the Pi's USB. At full volume its amplifier needs about 1.35 A, more than the ~600 mA the Pi's USB ports give when the Pi is powered through the header (issue 4). Measure the array's draw at the robot's speaking volume, then choose:
+10. **The XVF3800 array's power,** if that option is taken. It takes its power from the Pi's USB. At full volume its amplifier needs about 1.35 A, more than the ~600 mA the Pi's USB ports give when the Pi is powered through the header (issue 4). Measure the array's draw at the robot's speaking volume, then choose:
     - raise the Pi's USB limit, with a supply that really delivers 5 A;
     - or feed the array's USB power from the 5 V rail through a power injector.
 
     On the bench, on Raspberry Pi's official 27 W supply, the Pi received no USB-PD offer and held its USB ports to about 600 mA (2026-10-28, [Pi 5 notes](components/raspberry-pi-5.md#checked-on-the-robots-pi)). The array is tested once the Pi reports 5 A.
-11. **Where the array and the speaker sit.** On the same part of the robot, so that moving the neck does not change the path from the speaker to the microphones. On the head, the direction of a voice is measured from the face. The array is 108 × 108 mm, and its microphones need openings.
+11. **Where the microphones and the speaker sit.** On the same part of the robot, so that moving the neck does not change the path from the speaker to the microphones, which an echo canceller follows. On the head, the direction of a voice is measured from the face. The XVF3800 array is 108 × 108 mm, and its microphones need openings.
 12. **Parts on the header, on a vibrating chassis.** The TPM plugs onto the header through a stacking header, and the UART to the body controller is wired to the header too. Decide how they hold against the tracks' vibration, with standoffs and locking connectors or with a carrier board of our own, together with the body controller ([ADR-0004](../docs/decisions/0004-pi-software-first.md)).
 
 ## Assembly notes (from concept v0)

@@ -119,6 +119,15 @@ drop_in_note = 0.3  # seconds each note sounds, fading to silence...
 drop_in_attack = 0.005  # ...after rising this long, which keeps it from clicking
 drop_in_level = 0.5  # of full scale, at full volume
 drop_in_least_volume = 50  # percent: however low the volume, the chime is heard
+# Without an echo canceller ([ports.audio_in] echo_canceller), the robot streams nothing
+# while it speaks, nor for a while after it plays anything this loud, at its volume: in a
+# Drop In, the person and the robot's side then take turns (docs/decisions/0032). Guesses
+# until measured with the robot's own microphone and speaker.
+echo_db = -50.0  # dB of full scale (the RMS of a 16-bit square wave): quieter does not echo
+# Seconds of audio heard: the 0.5 s that Wyoming's satellite stays deaf after its own
+# sound ends (wyoming-satellite 1.4.1, --mic-seconds-to-mute-after-awake-wav), and the
+# 0.2 s of [ports.audio_out] buffer_ms that the speaker still holds when it takes the sound.
+echo_tail = 0.7
 
 [modules.setup]
 # Set-up from the app, over Bluetooth LE (platform/protocols/setup/README.md; docs/decisions/0015).
@@ -158,23 +167,59 @@ sleep_choices = [1, 2, 5, 10, 30]
 
 # ---- Raspberry Pi peripherals ----
 
-# Microphones: the speech the XVF3800 array has cleaned up
-# (docs/decisions/0011-audio-voice-processor.md). Signed 16-bit PCM. "portaudio" reaches
-# them through PipeWire, whose default input is the array (docs/decisions/0013).
+# Microphones: any that PipeWire offers, such as a voice processor's (docs/decisions/0011)
+# or a USB microphone. Signed 16-bit PCM. "portaudio" reaches them through PipeWire's
+# default input (docs/decisions/0013).
 [ports.audio_in]
 adapter = "sim"
 sample_rate = 16000
 channels = 1
 chunk_ms = 20
-# Whether what the microphones hear is cleared of what the robot plays: true only with a
-# voice processor that cancels the echo, such as the XVF3800 (docs/decisions/0011).
-# Without one, the robot streams nothing while it speaks (docs/decisions/0018).
-echo_cancelled = false
+# What clears what the microphones hear of what the robot plays, its echo
+# (docs/decisions/0032-echo.md):
+# - "none": nothing. The robot streams nothing while it speaks ([modules.voice] echo_db);
+# - "device": the microphones themselves, such as a voice processor that the speaker
+#   plays through too (the XVF3800), or a headset;
+# - "pipewire": PipeWire's echo canceller ([ports.audio_in.portaudio.pipewire]), with the
+#   portaudio adapter, whose device must then be "default", or the configuration is
+#   refused. It counts once PipeWire's default input and output are found to be the
+#   canceller's, each time the microphones open, and only while [ports.audio_out] plays
+#   through the portaudio adapter's "default" device too: on another, the robot's voice
+#   passes the canceller by, and the robot takes turns.
+echo_canceller = "none"
 
 [ports.audio_in.portaudio]
 device = "default"  # PortAudio's device: "default" is the system's, PipeWire's on the robot
 
-# Speaker, played through the same array, so that its echo canceller hears the robot's voice.
+# PipeWire's echo canceller: its echo-cancel module with the WebRTC library
+# (docs.pipewire.org, page_module_echo_cancel). tools/pi/audio.sh writes the module's
+# configuration from this table and makes its source and sink PipeWire's defaults. The
+# library measures the speaker's delay itself, so none is set here (PipeWire 1.6,
+# spa/plugins/aec/aec-webrtc.cpp).
+[ports.audio_in.portaudio.pipewire]
+source = "ai-robot-echo-cancel-source"  # its source's node name: what the robot hears
+sink = "ai-robot-echo-cancel-sink"  # its sink's node name: what the robot plays into
+# "" leaves the choice to WirePlumber, which never picks the canceller's own source or sink:
+# they share its node.link-group (WirePlumber 0.5, src/scripts/lib/linking-utils.lua).
+microphones = ""  # the node it hears through, by node.name; "" for WirePlumber's choice
+speaker = ""  # the node it plays through, by node.name; "" for WirePlumber's choice
+position = ["MONO"]  # its channels, by PipeWire's names: the robot hears and speaks in one
+# Not PipeWire's but the robot's: the seconds that pw-dump may take to tell it PipeWire's
+# defaults, before it counts the canceller as not in place. As long as PulseAudio's clients
+# wait for each answer of their sound server (libpulse, src/pulse/internal.h,
+# DEFAULT_TIMEOUT, in src/pulse/context.c; read 2026-12-24).
+dump_timeout = 30.0
+
+# The WebRTC library's settings, as webrtc.* in the module's aec.args. As the library's
+# defaults: a high-pass filter and noise suppression on, its gain control off, so the
+# robot's own volume is what it plays at (spa/plugins/aec/aec-webrtc.cpp).
+[ports.audio_in.portaudio.pipewire.webrtc]
+high_pass_filter = true
+noise_suppression = true
+gain_control = false
+
+# Speaker: any that PipeWire offers. With a canceller, the robot's voice must reach it:
+# a voice processor that cancels it plays it too, and PipeWire's plays into its own sink.
 [ports.audio_out]
 adapter = "sim"
 sample_rate = 16000

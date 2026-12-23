@@ -10,8 +10,8 @@ id,item,qty,block,interface,supply,status,notes
 9,Raspberry Pi Active Cooler,1,compute,Pi 5 fan connector,Pi 5,planned,
 10,Waveshare 7inch DSI LCD (C),1,face,DSI + I2C (touch),5V rail,planned,"1024x600, capacitive touch"
 11,Raspberry Pi AI Camera (IMX500),1,vision,CSI,Pi 5,planned,
-12,reSpeaker XMOS XVF3800 USB 4-mic array (without XIAO),1,audio,USB (UAC 2.0) to the Pi 5,Pi 5 USB port,planned,"ADR-0011: echo cancellation, beamforming, direction of a voice; drives the speaker. Power: open issue 10"
-13,Speaker 4 Ohm 5W with JST connector,1,audio,XVF3800 speaker connector,XVF3800 amplifier,planned,ADR-0011; JST series to match the array's (unverified)
+12,reSpeaker XMOS XVF3800 USB 4-mic array (without XIAO),1,audio,USB (UAC 2.0) to the Pi 5,Pi 5 USB port,proposed,"ADR-0011, ADR-0032: one option among any microphones PipeWire offers; its own echo cancellation, beamforming, direction of a voice; drives the speaker. Power: open issue 10"
+13,Speaker 4 Ohm 5W with JST connector,1,audio,XVF3800 speaker connector,XVF3800 amplifier,proposed,ADR-0011; with the XVF3800 option (ADR-0032); JST series to match the array's (unverified)
 14,ESP32-S3-DevKitC-1,1,body,UART to Pi 5,5V rail,planned,body-controller
 15,FEETECH STS3215 servo (12V version),8,neck + arms,TTL half-duplex servo bus,12V branch,planned,"2-DOF neck + 3-DOF per arm; 2.7A stall each at 12V"
 16,Half-duplex bus servo adapter for STS3215,1,neck + arms,ESP32-S3 UART <-> servo bus,-,proposed,Required: open issue 2

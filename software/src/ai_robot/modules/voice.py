@@ -86,8 +86,12 @@ class VoiceModule(Module):
       to listen or only to talk; a wake word ends one that does not listen, and opens
       another.
     - **Listening.** The robot streams what it hears for the whole conversation, the
-      face showing it. Unless the microphones cancel the echo of what the robot plays
-      (``echo_cancelled``, a voice processor's), it streams nothing while it speaks.
+      face showing it.
+    - **Echo** (docs/decisions/0032). Unless what the microphones hear is cleared of what
+      the speaker plays (their ``cancels_echo_of``), the robot streams nothing while it
+      speaks, nor for ``echo_tail`` seconds after it plays anything as loud as
+      ``echo_db``, in dB of full scale: the time its sound takes to leave the speaker and
+      die away. In a Drop In, the person and the robot's side then take turns.
     - **Turns** are the cloud's: the face shows when the user speaks, when the robot
       thinks and when it speaks, and that it is attentive between turns.
     - **Answers** play as they come. With the echo cancelled, ``barge_in`` seconds of
@@ -143,6 +147,8 @@ class VoiceModule(Module):
         drop_in_attack: float,
         drop_in_level: float,
         drop_in_least_volume: int,
+        echo_db: float,
+        echo_tail: float,
     ) -> None:
         super().__init__(ctx)
         self.microphones = self.port("audio_in", AudioIn)
@@ -215,13 +221,17 @@ class VoiceModule(Module):
             self.speaker.format, drop_in_notes, drop_in_note, drop_in_attack, drop_in_level
         )
         self.drop_in_least_volume = within("drop_in_least_volume", drop_in_least_volume, 0, 100)
-        self.echo_cancelled = self.microphones.echo_cancelled
+        if not (math.isfinite(echo_db) and echo_db <= 0):
+            raise ValueError("echo_db must be a level in dB of full scale: 0 or below")
+        self._echo_level = INT16_MOST * 10 ** (echo_db / 20)  # the RMS that echoes
         self.rate = self.microphones.format.bytes_per_second
         # The durations, in bytes of audio heard, which add up exactly.
         self._nothing_heard = self._bytes(self.nothing_heard)
         self._barge_in = self._bytes(self.barge_in)
         self._longest = self._bytes(self.longest)
         self._idle = self._bytes(idle)
+        self._echo_tail = self._bytes(positive("echo_tail", echo_tail))
+        self._echoing = 0  # what the robot played still echoes for so much audio heard
         self.status = self.bus.subscribe(CloudStatus)
         self.from_cloud = self.bus.subscribe(ConversationFromCloud, maxsize=FROM_CLOUD_BACKLOG)
         self.touches = self.bus.subscribe(ScreenTouched)
@@ -280,6 +290,8 @@ class VoiceModule(Module):
     async def _listen(self) -> None:
         while True:
             chunk = await self.microphones.read()
+            echoing = self._echoing > 0
+            self._echoing = max(0, self._echoing - len(chunk))
             if not self.microphones_on:
                 continue  # off: nothing is heard, nor measured
             self.bus.publish(SoundLevel(native.rms_int16(chunk)))
@@ -293,18 +305,18 @@ class VoiceModule(Module):
                 self.bus.publish(WakeUp(self.name, WakeReason.WAKE_WORD))
                 await self._open(Trigger.WAKE_WORD)
             elif self.conversation is not None:
-                await self._hear(chunk, voiced)
+                await self._hear(chunk, voiced, echoing)
 
-    async def _hear(self, chunk: bytes, voiced: bool) -> None:
-        """A chunk heard in the conversation: stream it, watch for a barge-in, and keep
-        the conversation within its limits."""
+    async def _hear(self, chunk: bytes, voiced: bool, echoing: bool) -> None:
+        """A chunk heard in the conversation, ``echoing`` what the robot played: stream
+        it, watch for a barge-in, and keep the conversation within its limits."""
         assert self.conversation is not None
         size = len(chunk)
         self._heard += size
         speaking = self._speaking()
         if self.listen and (self.announced or not self.dropping_in):
             self._voiced = self._voiced or voiced
-            if self.echo_cancelled or not speaking:
+            if self.echo_cancelled or not (speaking or echoing):
                 self._send(Speech(self.conversation, chunk))
         if self.turn is not None:
             self._turn_heard += size
@@ -409,7 +421,7 @@ class VoiceModule(Module):
         volume = max(self.volume, self.drop_in_least_volume)
         chime = self._chime if volume == 100 else native.scale_int16(self._chime, volume / 100)
         try:
-            await self.speaker.write(chime)
+            await self._play(chime)
             await self.speaker.drain()
         except Exception:  # the speaker failed: nobody near was warned, so it ends
             # Still this Drop In, since its end cancels this task; forgotten first, so
@@ -500,7 +512,7 @@ class VoiceModule(Module):
                 continue  # it crossed the end of its conversation
             elif isinstance(part, Voice):
                 if not self._muted and (self.announced or not self.dropping_in):
-                    await self.speaker.write(self._at_volume(part.pcm))
+                    await self._play(self._at_volume(part.pcm))
             elif isinstance(part, TurnStart):
                 self.turn = part.turn
                 self.thinking = False
@@ -568,6 +580,20 @@ class VoiceModule(Module):
     def _speaking(self) -> bool:
         """Whether an answer plays, or plays out."""
         return self.response is not None or self._finishing is not None
+
+    @property
+    def echo_cancelled(self) -> bool:
+        """Whether what the microphones hear is cleared of what the speaker plays: asked
+        each time, since the microphones find out once open (docs/decisions/0032)."""
+        return self.microphones.cancels_echo_of(self.speaker)
+
+    async def _play(self, pcm: bytes) -> None:
+        """Play ``pcm``; when it is loud enough to echo, the microphones hear its echo
+        until ``echo_tail`` after ``write`` returns, which is when little of it is left to
+        play: what the speaker holds."""
+        await self.speaker.write(pcm)
+        if native.rms_int16(pcm) >= self._echo_level:
+            self._echoing = self._echo_tail
 
     def _at_rest(self) -> InteractionState:
         """Where the conversation is between its turns and answers."""

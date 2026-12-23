@@ -6,9 +6,13 @@
 # The ports without one yet run the simulated adapters, as desktop does. The body stays
 # simulated until the body controller is chosen (docs/decisions/0004).
 
-# Its microphones and speaker: the voice processor, through PipeWire (docs/decisions/0013).
+# Its microphones and speaker, whichever PipeWire offers as its defaults
+# (docs/decisions/0013), cleared of the robot's echo by PipeWire's canceller, which
+# tools/pi/audio.sh sets up (docs/decisions/0032). With a voice processor that cancels it,
+# such as the XVF3800, put echo_canceller = "device" in local.toml instead.
 [ports.audio_in]
 adapter = "portaudio"
+echo_canceller = "pipewire"
 
 [ports.audio_out]
 adapter = "portaudio"
