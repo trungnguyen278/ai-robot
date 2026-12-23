@@ -25,6 +25,7 @@ from ai_robot.messages import (
     ExpressionRequest,
     InteractionChanged,
     InteractionState,
+    LocaleChanged,
     LookAt,
     MicrophonesChanged,
     PanelAction,
@@ -423,6 +424,23 @@ def test_the_status_row_says_when_the_microphones_are_off() -> None:
             bus.publish(MicrophonesChanged(True))
             await settle()
             assert screen.state.muted is False
+
+    asyncio.run(main())
+
+
+def test_the_screen_writes_in_the_robots_languages_and_time_zone() -> None:
+    async def main() -> None:
+        bus, screen, module = make()
+        async with running(module):
+            # Unknown until system tells them: the renderer then uses its page's own.
+            assert screen.state.languages is None and screen.state.time_zone is None
+            bus.publish(LocaleChanged(["vi", "en"], "Asia/Ho_Chi_Minh"))
+            await settle()
+            assert screen.state.languages == ("vi", "en")
+            assert screen.state.time_zone == "Asia/Ho_Chi_Minh"
+            bus.publish(LocaleChanged(["en"], "Europe/London"))
+            await settle()
+            assert (screen.state.languages, screen.state.time_zone) == (("en",), "Europe/London")
 
     asyncio.run(main())
 

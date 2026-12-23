@@ -2,8 +2,10 @@
 /* Player: plays an animator (animator.js) on a canvas. It sizes the canvas to its box
    and to the screen's pixel density, and draws a frame on every display refresh. Its
    clock, in seconds, is the animator's time; `speed` slows it down to study a
-   transition. The time it shows is the software's (`offset`, set by link.js). */
+   transition. The time it shows is the software's (`offset`, set by link.js), in the
+   robot's languages and time zone (`locale`, set by link.js too). */
 
+import { catalogFor } from './catalog.js';
 import { drawFrame } from './draw.js';
 import { fit } from './layout.js';
 
@@ -17,6 +19,7 @@ export class Player {
     this.status = { battery: null, charging: null };
     this.speed = 1;
     this.offset = 0; // seconds the software's clock is ahead of this page's
+    this.locale = { languages: null, zone: null }; // the robot's; null: the page's own
     this.fps = 0;
     this.clock = 0;
     this.last = null;
@@ -59,6 +62,7 @@ export class Player {
       statusRow: this.showStatus,
       dpr: this.dpr,
       now: this.wallClock(),
+      catalog: catalogFor(this.locale),
     });
     return frame;
   }

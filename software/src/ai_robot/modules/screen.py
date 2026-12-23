@@ -24,6 +24,7 @@ from ai_robot.messages import (
     ExpressionRequest,
     InteractionChanged,
     InteractionState,
+    LocaleChanged,
     LookAt,
     MicrophonesChanged,
     PanelAction,
@@ -327,6 +328,8 @@ class ScreenModule(Module):
       one asked for is shown over the face. What the owner does on it is published as
       ``PanelAction`` and ``PanelClosed``.
     - The status row also shows when the microphones are off (``MicrophonesChanged``).
+    - The robot's languages and time zone (``LocaleChanged``), in which the renderer
+      writes its texts and shows the time of day.
     - The cloud can ask for an expression, a mood or a scene (``capabilities``): a
       reaction, at ``ScreenPriority.REACTION``; a mood, at ``AMBIENT``; a scene, at
       ``REACTION``.
@@ -413,6 +416,7 @@ class ScreenModule(Module):
         self._charging: bool | None = None
         self._battery_low: bool | None = None
         self._muted: bool | None = None
+        self._locale: LocaleChanged | None = None  # the robot's languages and time zone
         self._panels: dict[str, tuple[int, Panel]] = {}  # source -> (order asked, panel)
         self._panel_order = 0
         self._level = 0.0
@@ -427,6 +431,7 @@ class ScreenModule(Module):
         self.gazes = self._subscribe(LookAt)
         self.panel_requests = self._subscribe(PanelRequest)
         self.microphones = self._subscribe(MicrophonesChanged)
+        self.locales = self._subscribe(LocaleChanged)
         self.wakes = self._subscribe(WakeUp)
         self.capabilities = CapabilityHost(self)
 
@@ -468,6 +473,7 @@ class ScreenModule(Module):
             tasks.create_task(self._follow(self.gazes, self._on_gaze))
             tasks.create_task(self._follow(self.panel_requests, self._on_panel))
             tasks.create_task(self._follow(self.microphones, self._on_microphones))
+            tasks.create_task(self._follow(self.locales, self._on_locale))
             tasks.create_task(self._follow(self.wakes, self._on_wake))
             tasks.create_task(self._fall_asleep())
             tasks.create_task(self.settings.serve())
@@ -562,6 +568,10 @@ class ScreenModule(Module):
         self._muted = not message.on
         await self._refresh()
 
+    async def _on_locale(self, message: LocaleChanged) -> None:
+        self._locale = message
+        await self._refresh()
+
     def loudness(self, rms: float) -> float:
         """The voice level, from 0 to 1, of a microphone chunk of loudness ``rms``."""
         if rms <= 0:
@@ -604,6 +614,8 @@ class ScreenModule(Module):
             muted=self._muted,
             panel=self._panel(),
             asleep=self.asleep,
+            languages=self._locale.languages if self._locale else None,
+            time_zone=self._locale.time_zone if self._locale else None,
         )
         if always or state != self.state:
             self.state = state

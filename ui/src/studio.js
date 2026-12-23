@@ -4,6 +4,7 @@
    `#<scene>` or `#<screen id>` to the address opens the studio on it. */
 
 import { Animator } from './animator.js';
+import { CATALOGS } from './catalog.js';
 import { EXPRESSIONS } from './expressions.js';
 import { PROFILES } from './layout.js';
 import { EXAMPLE, PanelView } from './panel.js';
@@ -152,6 +153,19 @@ function setScreen(id) {
 }
 screenSelect.addEventListener('change', () => setScreen(screenSelect.value));
 for (const id of ['width', 'height']) $(id).addEventListener('change', () => setScreen(CUSTOM));
+
+// The robot's language and time zone, as the software sends them in `state`: each
+// catalog's language, named in itself, and every zone this browser knows.
+const languageSelect = $('language');
+const zoneSelect = $('zone');
+for (const tag of Object.keys(CATALOGS)) {
+  languageSelect.add(new Option(new Intl.DisplayNames([tag], { type: 'language' }).of(tag), tag));
+}
+for (const zone of Intl.supportedValuesOf('timeZone')) zoneSelect.add(new Option(zone, zone));
+function updateLocale() {
+  player.locale = { languages: languageSelect.value ? [languageSelect.value] : null, zone: zoneSelect.value || null };
+}
+for (const select of [languageSelect, zoneSelect]) select.addEventListener('change', updateLocale);
 
 // Look.
 const pad = $('pad');

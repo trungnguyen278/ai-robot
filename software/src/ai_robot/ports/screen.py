@@ -132,6 +132,9 @@ class ScreenState:
     microphones are off; ``None`` means unknown. ``panel`` is shown over the face, or
     is ``None``. ``asleep``: the robot sleeps, so the face falls asleep and the screen
     may turn off (docs/decisions/0021-sleep-and-wake.md); awake, the screen stays on.
+    ``languages`` (BCP 47 tags, the owner's order) and ``time_zone`` (an IANA name) are
+    the robot's, in which the renderer writes its texts and shows the time of day
+    (ai-platform ADR-0002); ``None`` until system tells them, and the page uses its own.
     """
 
     expression: str = "neutral"
@@ -144,8 +147,12 @@ class ScreenState:
     muted: bool | None = None
     panel: Panel | None = None
     asleep: bool = False
+    languages: tuple[str, ...] | None = None
+    time_zone: str | None = None
 
     def __post_init__(self) -> None:
+        if self.languages is not None:
+            object.__setattr__(self, "languages", tuple(self.languages))
         if self.battery is not None and not (
             math.isfinite(self.battery) and 0 <= self.battery <= 100
         ):

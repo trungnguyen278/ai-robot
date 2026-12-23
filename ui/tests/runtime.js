@@ -6,13 +6,15 @@
    every screen profile, and check the animator: the same calls give the same frames,
    transitions never jump, scenes move the face smoothly and keep it still between
    two scenes that share a corner, and protocol messages land where they should. They
-   work panels as an owner would, and check holds and the status row. The page also
+   work panels as an owner would, and check holds and the status row, and the catalogs
+   and what the screen writes with them (catalogs.js). The page also
    shows every expression and scene, for a look. The verdict goes to
    #result as data-status="pass" or data-status="fail", with one line per failure.
 */
 
 import { Animator } from '../src/animator.js';
 import { SETTINGS } from '../src/settings.js';
+import { catalogFor } from '../src/catalog.js';
 import { drawFrame } from '../src/draw.js';
 import { EFFECTS } from '../src/effects.js';
 import { DEFAULT_EXPRESSION, EXPRESSIONS } from '../src/expressions.js';
@@ -31,6 +33,7 @@ import { LABEL_LENGTH } from '../src/scenes/timer.js';
 import { CONDITIONS, PLACE_LENGTH, UNITS } from '../src/scenes/weather.js';
 import { clip } from '../src/text.js';
 import { TONES } from '../src/tones.js';
+import { checkCatalogs } from './catalogs.js';
 
 const VOCABULARY = '../../protocol/screen/vocabulary.json';
 const MOMENTS = [0, 0.37, 1.9, 4.4];
@@ -316,7 +319,7 @@ function written(name, data, now = new Date()) {
     texts.push({ value, x, font: ctx.font, align: ctx.textAlign });
     fillText(value, x, y);
   };
-  SCENES[name].draw(ctx, 1, { alpha: 1, data, now, status: {}, pixels: 1 });
+  SCENES[name].draw(ctx, 1, { alpha: 1, data, now, status: {}, pixels: 1, catalog: catalogFor() });
   return { ctx, texts };
 }
 
@@ -904,9 +907,11 @@ function showSheet() {
     await checkSleep();
     checkPress();
     checkStatusRow();
+    const cases = await checkCatalogs(check, fail);
     showSheet();
     summary = `${Object.keys(EXPRESSIONS).length} expressions · ${Object.keys(SCENES).length} scenes · `
-      + `${KINDS.length} panel items · ${PROFILES.length} screens · ${MOMENTS.length} moments · protocol ${PROTOCOL}`;
+      + `${KINDS.length} panel items · ${PROFILES.length} screens · ${MOMENTS.length} moments · protocol ${PROTOCOL}`
+      + ` · ${cases} MF2 cases`;
   } catch (error) {
     fail('tests', error.stack ?? error.message);
   }

@@ -2,11 +2,12 @@
 /* Draws one frame of the animator (animator.js) on a 2D canvas: the background, the
    scenes, the face with its glow and effects, and the status row (time and battery). */
 
+import { catalogFor } from './catalog.js';
 import { EFFECTS } from './effects.js';
 import { TAU, clamp } from './math.js';
 import { EYE_SPACING } from './pose.js';
 import { SCENES } from './scenes/index.js';
-import { batteryPercent, boltPath, hhmm } from './scenes/kit.js';
+import { batteryPercent, boltPath, minute } from './scenes/kit.js';
 import { font } from './text.js';
 import { BACKGROUND, TONES, rgba } from './tones.js';
 
@@ -19,8 +20,12 @@ const rad = (deg) => (deg * Math.PI) / 180;
 
 /** Draw `frame` on `ctx` for the screen `layout` (layout.js). `status` is
     `{ battery, charging }`; `statusRow` shows it with the time along the top; `dpr`
-    is the canvas's pixels per CSS pixel; `now` is the time to show. */
-export function drawFrame(ctx, layout, frame, { status = {}, statusRow = true, dpr = 1, now = new Date() } = {}) {
+    is the canvas's pixels per CSS pixel; `now` is the time to show; `catalog` writes
+    the texts, in the robot's languages and time zone (catalog.js), by default the
+    page's own. */
+export function drawFrame(ctx, layout, frame, {
+  status = {}, statusRow = true, dpr = 1, now = new Date(), catalog = catalogFor(),
+} = {}) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
@@ -47,7 +52,7 @@ export function drawFrame(ctx, layout, frame, { status = {}, statusRow = true, d
     ctx.strokeStyle = ink;
     ctx.shadowColor = rgba(scene.rgb, scene.glow);
     ctx.shadowBlur = GLOW * pixels;
-    SCENES[scene.name].draw(ctx, scene.t, { alpha: scene.alpha, data: scene.data, now, status, pixels });
+    SCENES[scene.name].draw(ctx, scene.t, { alpha: scene.alpha, data: scene.data, now, status, pixels, catalog });
     ctx.restore();
   }
 
@@ -77,7 +82,7 @@ export function drawFrame(ctx, layout, frame, { status = {}, statusRow = true, d
   }
   ctx.restore();
 
-  if (statusRow) drawStatus(ctx, layout, status, frame.rgb, now, frame.clockAlpha);
+  if (statusRow) drawStatus(ctx, layout, status, frame.rgb, catalog.text('status.time', { now: minute(now) }), frame.clockAlpha);
   ctx.restore();
 }
 
@@ -198,7 +203,7 @@ function micOff(ctx, cx, cy, size, colour) {
 // The time (faded out by `clockAlpha` while a scene shows its own), the battery and,
 // while the microphones are off, a struck microphone. Each keeps its own place, so
 // that none moves when another changes.
-function drawStatus(ctx, layout, status, rgb, now, clockAlpha) {
+function drawStatus(ctx, layout, status, rgb, time, clockAlpha) {
   const percent = batteryPercent(status);
   const low = percent !== null && status.low === true; // the robot decides, not the page
   const muted = status.muted === true;
@@ -208,7 +213,7 @@ function drawStatus(ctx, layout, status, rgb, now, clockAlpha) {
     if (clockAlpha <= 0) return;
     ctx.save();
     ctx.globalAlpha *= clockAlpha;
-    ctx.fillText(hhmm(now), x, y);
+    ctx.fillText(time, x, y);
     ctx.restore();
   };
   ctx.save();

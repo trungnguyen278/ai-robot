@@ -6,11 +6,13 @@ on:
     paths:
       - "ui/**"
       - "protocol/screen/**"
+      - "platform"
       - ".github/workflows/ui.yml"
   pull_request:
     paths:
       - "ui/**"
       - "protocol/screen/**"
+      - "platform"
       - ".github/workflows/ui.yml"
 
 permissions:
@@ -30,6 +32,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true  # ai-platform, at platform/: the catalogs' tests, and its vectors
+      - name: The single-file tool's checks
+        run: python3 -m unittest discover -s ui/tools
       - name: Serve the repository
         run: |
           python3 -m http.server 8771 --bind 127.0.0.1 &

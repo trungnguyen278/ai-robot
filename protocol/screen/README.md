@@ -32,7 +32,7 @@ Sent first, on every connection.
 |---|---|
 | `protocol` | The version. A renderer that speaks another one logs it and carries on with what it understands. |
 | `revision` | A fingerprint of the renderer's files as the software serves them. A page that sees it change between two connections reloads itself, so that a software update never leaves an old page running. |
-| `time` | The software's clock, in Unix seconds. The renderer reads the times it is sent (a timer's end) and shows the time of day on this clock, so a browser on another device agrees with the robot. |
+| `time` | The software's clock, in Unix seconds. The renderer reads the times it is sent (a timer's end) and shows the time of day on this clock, in the robot's time zone (`state`'s `time_zone`), so a browser on another device agrees with the robot. |
 
 ### `state`
 
@@ -45,6 +45,8 @@ What to show. Sent on connection and on every change, with the software's `time`
  "status": {"battery": 82.0, "charging": false, "low": false, "muted": false},
  "panel": null,
  "asleep": false,
+ "languages": ["vi", "en"],
+ "time_zone": "Asia/Ho_Chi_Minh",
  "time": 1792130401.5}
 ```
 
@@ -59,13 +61,15 @@ What to show. Sent on connection and on every change, with the software's `time`
 | `status.muted` | `true` while the microphones are off: the status row shows it. `false`, or `null` if unknown. Optional: a missing field means `null`. |
 | `panel` | An interactive panel over the face, such as the settings ([Panels](#panels)), or `null` for none. Optional: a missing field means `null`. |
 | `asleep` | `true` while the robot sleeps ([Sleep](#sleep)), else `false`. Optional: a missing field means `false`. |
+| `languages` | The robot's languages, BCP 47 tags in the owner's order ([ai-platform ADR-0002](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0002-languages.md)). The renderer writes each text in the first of them that has it, then in English, and formats dates and times by the language it writes in. Optional: a missing field, or one without a well-formed tag, means the page's own, its browser's languages; the software sends it once the robot's `system` module tells them. |
+| `time_zone` | The robot's time zone, an IANA name, in which the renderer shows the time of day and dates. Optional: a missing field, or a zone its browser does not know, means the page's own; the software sends it with `languages`. |
 
 The scenes and their data:
 
 | Scene | Data |
 |---|---|
 | `charging` | none: shows the battery from `status`. The software shows it for a few seconds when the robot is plugged in. |
-| `clock` | none: the time of day on the software's clock |
+| `clock` | none: the time of day on the software's clock, in the robot's time zone and language |
 | `reset` | `state`: `leaving` (the robot leaves its home, so that the app no longer lists it), `not_left` (it could not, being offline: the owner must remove it in the app, and it erases itself anyway a few seconds later), `erasing` or `refused` (the system cannot reset the robot now, and nothing was changed: the owner may try again later; it shows for a few seconds). See [ADR-0023](../../docs/decisions/0023-factory-reset.md) and [ADR-0028](../../docs/decisions/0028-a-second-reset-goes-on.md). |
 | `setup` | `state`: `code` (the code and its QR code), `connected` (an app is setting the robot up), `connecting` (set up, waiting for the server), `closed` (not set up: a tap opens set-up) or `unavailable` (set-up cannot open, since a part inside the robot is not responding: it says to turn the robot off and on again, and that it needs service if this keeps happening. It stays on a robot that is not set up, and shows for a few seconds on one that is, when its owner asks for set-up; [ADR-0026](../../docs/decisions/0026-a-reset-clears-the-tpm.md), decision 7). With `code`: `code` (8 digits), `discriminator` (4 hexadecimal digits) and `link` (what the QR code holds, up to 256 characters). See the [set-up protocol](https://github.com/trungnguyen278/ai-platform/blob/main/protocols/setup/README.md), in ai-platform. |
 | `timer` | `ends_at` (Unix time in seconds, on the software's clock, when it rings), `duration` (seconds), `label` (optional, up to 16 characters). The renderer counts down on its own, so the timer is sent once; at zero it pulses until the scene is taken away. |
