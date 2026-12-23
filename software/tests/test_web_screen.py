@@ -474,6 +474,11 @@ def test_the_revision_follows_the_renderers_files(ui_dir: Path) -> None:
     assert asyncio.run(revision()) != first
 
 
+# Brackets in a row, far past where json.loads gives up with a RecursionError (below
+# 10,000 on CPython 3.12), and inside what aiohttp takes in a message (4 MiB).
+DEEP = 100_000
+
+
 def test_ignores_what_it_does_not_understand(ui_dir: Path) -> None:
     async def main() -> None:
         async with (
@@ -482,6 +487,7 @@ def test_ignores_what_it_does_not_understand(ui_dir: Path) -> None:
             session.ws_connect(f"{base}/ws") as page,
         ):
             await page.send_str("not json")
+            await page.send_str("[" * DEEP + "]" * DEEP)  # past what json.loads survives
             await page.send_json(["not", "an", "object"])
             await page.send_json({"type": "from-the-future"})
             await page.send_json({"type": "touch", "x": 2, "y": 0})  # off the screen

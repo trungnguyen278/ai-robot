@@ -627,14 +627,19 @@ class WebSocketCloud(Cloud):
             answer = Ending(greeted=False, reason="no_hello", message=NOT_IN_TIME)
         if isinstance(answer, Ending):
             return await connection.end(answer)
-        if answer["resumed"] and (resuming is None or answer["session"] != resuming.id):
-            log.warning("the cloud's hello resumes a session the robot did not name")
-            return await connection.end(Ending(greeted=False, reason="no_hello"))
+        if answer["resumed"]:
+            if resuming is None or answer["session"] != resuming.id:
+                log.warning("the cloud's hello resumes a session the robot did not name")
+                return await connection.end(Ending(greeted=False, reason="no_hello"))
+            if version(answer["protocol"]) != resuming.protocol:
+                # A resumed session keeps its version; a cloud that no longer speaks it
+                # opens a new one (Resuming a session, A changed term).
+                log.warning("the cloud's hello resumes the session in another version")
+                return await connection.end(Ending(greeted=False, reason="no_hello"))
         received = answer["received"] if answer["resumed"] else 0
         if answer["resumed"]:
             assert resuming is not None
             session = resuming
-            session.protocol = version(answer["protocol"])
             if session.unreceived(received) is None:
                 return await self._unresumable(session, connection)
             log.info("cloud session %s resumed", session.id)

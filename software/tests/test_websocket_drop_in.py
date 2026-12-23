@@ -39,6 +39,7 @@ from test_websocket_conversations import (
 from waiting import within
 
 from ai_robot.adapters.websocket.cloud import DROP_IN_CALL, WebSocketCloud
+from ai_robot.adapters.websocket.connection import DROP_IN_SINCE
 from ai_robot.adapters.websocket.conversations import NO_DROP_IN, NO_DROP_IN_NOW
 from ai_robot.modules.settings import OPEN as SETTINGS_OPEN
 from ai_robot.ports import (
@@ -297,6 +298,25 @@ def test_a_robot_that_takes_no_drop_in_refuses_one_as_not_supported() -> None:
                 "not_supported",
                 NO_DROP_IN,
             )
+
+    run(main)
+
+
+def test_a_session_before_3_15_opens_no_drop_in() -> None:
+    """A start's drop_in came with 3.15: a session of 3.14 does not know it, and opens
+    the conversation as any other, with no person in its room (Messages, Unknown
+    content), as it gives no setting back."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            major, minor = DROP_IN_SINCE
+            side, _ = await talking(link, cloud, TAKES, protocol=f"{major}.{minor - 1}")
+            await side.send({"type": "conversation.start", **opening()})
+            assert await told(link) == ConversationStart(THEIRS, listen=True)
+            await waiting.until(lambda: rooms, TIMEOUT)
+            assert rooms[0].settings["person"] is None
+            assert not link.conversations.dropping_in
 
     run(main)
 

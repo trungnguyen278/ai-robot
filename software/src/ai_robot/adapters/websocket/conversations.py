@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ai_robot.adapters.websocket.connection import ENDS_UNNAMED_SINCE
+from ai_robot.adapters.websocket.connection import DROP_IN_SINCE, ENDS_UNNAMED_SINCE
 from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
     CloudPart,
@@ -238,12 +238,15 @@ class Conversations:
                 self._ended[conversation_id] = True
                 _send_end(session, conversation_id, "no_answer")
             return  # otherwise it crossed the end of one the robot ended
-        drop_in = message.get("drop_in")
+        # A field of 3.15, which a session of an earlier version does not know: it reads
+        # the start as any other (Messages, Unknown content), as it does the choices.
+        session = self.link.session
+        known = session is not None and session.protocol >= DROP_IN_SINCE
+        drop_in = message.get("drop_in") if known else None
         refusal = self._refusal(listen, drop_in=drop_in is not None)
         if refusal is not None:
             code, text = refusal
             log.info("refusing conversation %s: %s", conversation_id, text)
-            session = self.link.session
             if session is not None:
                 session.error(seq, code, text)
             return

@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
-import json
 import logging
 import math
 import re
@@ -25,7 +24,7 @@ from urllib.parse import urlsplit
 from aiohttp import WSCloseCode, WSMsgType, hdrs, web
 
 from ai_robot.core.checks import positive
-from ai_robot.core.data import encode
+from ai_robot.core.data import encode, read_json
 from ai_robot.ports.screen import (
     Action,
     Close,
@@ -401,9 +400,11 @@ class WebScreen(Screen):
 
     def _receive(self, page: web.WebSocketResponse, text: str) -> None:
         try:
-            message = json.loads(text)
-        except json.JSONDecodeError:
-            log.warning("screen page sent something that is not JSON")
+            # Read as any other side's JSON (ai-platform's ADR-0014): bounded, for a
+            # message nested too deeply would end json.loads, and the page's handler.
+            message = read_json(text)
+        except ValueError as error:  # it names the rule broken, never the text
+            log.warning("screen page sent something that is not JSON: %s", error)
             return
         kind = message.get("type") if isinstance(message, dict) else None
         if kind == "ready":

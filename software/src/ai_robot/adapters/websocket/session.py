@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ai_robot.adapters.websocket.connection import DROP_IN_SINCE, REQUESTS_SINCE
 from ai_robot.adapters.websocket.mcp import McpServer
 from ai_robot.core.data import Schema, write_json
 from ai_robot.core.tasks import start_task
@@ -39,6 +40,15 @@ UPDATE_ACTIONS = {
     "update.install": UpdateAction.INSTALL,
     "update.cancel": UpdateAction.CANCEL,
     "update.configure": UpdateAction.CONFIGURE,
+}
+# The cloud's messages that came with a later minor than the link's first, by the version
+# that added each (Messages). A session of an earlier version does not know them.
+SINCE = {
+    "update.notice": REQUESTS_SINCE,
+    "update.install": REQUESTS_SINCE,
+    "update.cancel": REQUESTS_SINCE,
+    "update.configure": REQUESTS_SINCE,
+    "drop_in.configure": DROP_IN_SINCE,
 }
 
 # How this implementation works, which nobody needs to tune.
@@ -275,7 +285,12 @@ class Session:
             return
         kind = message["type"]
         conversations = self.link.conversations
-        if kind == "mcp":
+        if self.protocol < SINCE.get(kind, self.protocol):  # a type not listed: known
+            # The session's version does not know it, whatever the robot's does: ignored,
+            # as each side ignores the message types it does not know (Messages, Unknown
+            # content). A cloud sends none such (Update notices, Update requests, Drop In).
+            self._ignore(kind)
+        elif kind == "mcp":
             self.mcp.handle(message["payload"], seq)
         elif kind == "conversation.start":
             await conversations.on_start(seq, message)
@@ -312,7 +327,11 @@ class Session:
                     message["reply_to"],
                     message["message"],
                 )
-        elif kind not in self._warned and len(self._warned) < MAX_WARNED:
+        else:
+            self._ignore(kind)
+
+    def _ignore(self, kind: str) -> None:
+        if kind not in self._warned and len(self._warned) < MAX_WARNED:
             self._warned.add(kind)
             log.info("ignoring %s messages from the cloud", kind)
 

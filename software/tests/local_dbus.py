@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from local_servers import stop
 
 START_SECONDS = 10.0  # how long the daemon may take to give its address
 
@@ -56,8 +57,7 @@ def private_bus(folder: Path) -> Iterator[str]:
             raise RuntimeError("dbus-daemon gave no address")
         yield address
     finally:
-        daemon.terminate()
-        daemon.wait(START_SECONDS)
+        stop(daemon, START_SECONDS)
         if daemon.stdout is not None:
             daemon.stdout.close()
 

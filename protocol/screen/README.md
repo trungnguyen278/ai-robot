@@ -17,6 +17,7 @@ The renderer also plays a start-up animation of its own when a page opens (the `
 - Several pages may connect at once (the robot's screen and a developer's browser); each receives every message.
 - The software sends the whole state when a page connects and whenever it changes, and again, unchanged, when a panel is asked for again ([Panels](#panels)). A page that connects before the software has a state receives only `hello`, and the state when there is one. The page keeps no history: if the connection drops, it keeps animating the last state and reconnects, with growing delays up to 5 s.
 - Numbers are finite (JSON has no NaN or infinity), and data is plain JSON: strings, numbers, booleans, null, arrays and objects with string keys. The software checks scene data when a request is made, not when it is sent.
+- The software reads each of the page's frames as JSON that every side can hold ([ai-platform's ADR-0014](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0014-json-every-side-can-hold.md)): a frame that is not, such as one nested deeper than 64, it logs and ignores, and the page stays connected.
 
 ## Software → renderer
 
