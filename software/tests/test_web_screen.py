@@ -412,7 +412,15 @@ def test_serves_the_renderer_and_drives_its_pages(ui_dir: Path) -> None:
                 await screen.show(ScreenState(scene="weather", scene_data=data))
                 assert (await receive_state(page))["scene"] == {"name": "weather", "data": data}
                 await screen.show(ScreenState(asleep=True))
-                assert (await receive_state(page))["asleep"] is True
+                state = await receive_state(page)
+                assert state["asleep"] is True
+                # The robot's languages and time zone, once known; until then, none is sent.
+                assert "languages" not in state
+                assert "time_zone" not in state
+                await screen.show(ScreenState(languages=("vi", "en"), time_zone="Asia/Ho_Chi_Minh"))
+                state = await receive_state(page)
+                assert state["languages"] == ["vi", "en"]
+                assert state["time_zone"] == "Asia/Ho_Chi_Minh"
 
     asyncio.run(main())
 

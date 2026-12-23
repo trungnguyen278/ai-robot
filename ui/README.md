@@ -6,7 +6,7 @@ The renderer that draws the robot's face. On the robot, a full-screen browser sh
 
 Plain JavaScript modules drawing on a 2D canvas: no build step, no framework, nothing to install. The same files run on the robot, in any browser and in the tests. For hosts that refuse separate script files, such as a claude.ai Artifact, `tools/single_file.py` inlines them into one page.
 
-When the robot's page opens, it plays its start-up (a line of light opening into the eyes) to the end before it shows the software's state. It reloads itself when the software serves a new revision of these files, and shows the time on the software's clock.
+When the robot's page opens, it plays its start-up (a line of light opening into the eyes) to the end before it shows the software's state. It reloads itself when the software serves a new revision of these files, and shows the time on the software's clock. It writes its texts in the robot's languages and shows the time of day in the robot's time zone, both of which the software sends; without them, the browser's own.
 
 ## See it
 
@@ -18,8 +18,8 @@ python3 -m http.server 8771
 
 Port 8771 sits beside the robot's screen (8770), and leaves 8000 to ai-cloud's `api`, which a developer runs on the same computer to try the robot with its cloud ([software/](../software/README.md#the-cloud)).
 
-- <http://localhost:8771/ui/> — the **studio**: every expression and scene on any screen, driven by hand (expression, scene and its data, colour, gaze, voice, life layers, slow motion, the status row), and the settings panel at the screen's own size. `#happy`, `#weather` or `#round-360` at the end of the address opens it on that expression, scene or screen.
-- <http://localhost:8771/ui/tests/runtime.html> — the tests, and every expression and scene side by side.
+- <http://localhost:8771/ui/> — the **studio**: every expression and scene on any screen, driven by hand (expression, scene and its data, colour, the robot's language and time zone, gaze, voice, life layers, slow motion, the status row), and the settings panel at the screen's own size. `#happy`, `#weather` or `#round-360` at the end of the address opens it on that expression, scene or screen.
+- <http://localhost:8771/ui/tests/runtime.html> — the tests, and every expression and scene side by side. They read ai-platform's catalog tests and vectors from `platform/` (`git submodule update --init`), and the folders from the server's listings, which `http.server` gives.
 
 To take the studio elsewhere, build it as one file that opens without a server, from disk or attached to a message (`--fragment` leaves out the document skeleton, for hosts that add their own, such as claude.ai Artifacts). Modules must then keep to the import and export forms the tool's header lists; CI runs the tests on a one-file build of their page to check it:
 
@@ -46,7 +46,9 @@ software ──state, look, voice──▶ link.js ──▶ animator.js ──�
 | `src/motions.js` | What gives an expression its movement: bounce, sway, shake, droop… |
 | `src/effects.js` | What an expression draws around the eyes: hearts, a tear, Zzz… |
 | `src/scenes/` | Scenes: one file each (`clock.js`, `weather.js`, `timer.js`, `charging.js`, `setup.js`, `reset.js`, `boot.js`), the registry with `sceneTone`/`sceneSlot` (`index.js`), and shared tools (`kit.js`: the face's corner, time, the battery, shapes, a spinner, a cache for static drawing) |
-| `src/text.js`, `src/math.js` | Text (one font, steady digits, cutting by characters) and small maths shared by every module |
+| `src/text.js`, `src/math.js` | Text (one font, steady digits, text that shrinks to its room, cutting by characters) and small maths shared by every module |
+| `src/catalog.js`, `locales/` | Every text the screen writes, from Unicode MessageFormat 2 messages, one catalog per language (`en.json`, the source, and `vi.json`), looked up along the robot's languages, then English; dates and times from CLDR, in the robot's time zone ([ai-platform's catalogs](https://github.com/trungnguyen278/ai-platform/blob/main/catalogs/README.md)) |
+| `src/names.js` | What the screen shows of a value people wrote, such as a name: without the characters that could turn the text around it ([ai-platform ADR-0021](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0021-values-people-write.md)) |
 | `src/animator.js` | Blends expressions and scenes over time, moves the face to a scene's corner, and adds the life layers: breathing, glances, gaze, voice, blinking |
 | `src/draw.js` | Draws a frame: scenes, face, glow, effects, status row |
 | `src/layout.js` | Fits the face to any screen size and shape; the studio's screen profiles |
@@ -60,8 +62,8 @@ software ──state, look, voice──▶ link.js ──▶ animator.js ──�
 | `screen.html` | The robot's screen |
 | `index.html`, `src/studio.js` | The studio |
 | `tests/` | The tests |
-| `tools/single_file.py` | Builds the studio as one HTML file, every module inlined |
-| `third_party/` | Code from other projects, with where it comes from: a QR code generator, for the set-up scene |
+| `tools/single_file.py`, `tools/test_single_file.py` | Builds the studio as one HTML file, every module inlined; its checks |
+| `third_party/` | Code from other projects, with where it comes from: a QR code generator, for the set-up scene, and `messageformat`, for the catalogs |
 | `legacy/` | The previous library: 256 designs to port from, then delete ([legacy/README.md](legacy/README.md)) |
 
 ## Screens
@@ -75,6 +77,7 @@ A rectangular screen keeps a status row along its top, a twelfth of its height: 
 - **A scene:** a file in `src/scenes/`, registered in `src/scenes/index.js` (its header lists what a scene gives). Draw from the data the software sends, never from canned content, and cope with missing or malformed data. Keep clear of the face's corner (`CORNER` in `kit.js`), and inside a 180-unit radius so that it fits round screens. Draw what never changes through `cached()` in `kit.js`: the glow is the most expensive part of a frame, and the cache pays for it once. A scene the software relies on must also be listed, with its data, in the protocol's vocabulary, and the tests compare what the scene accepts with it.
 - **A panel:** the software describes it, so a new setting needs no change here. A new kind of item goes in the protocol's vocabulary first, then in `src/panel.js`.
 - **How the face moves:** tune it in `src/settings.js`, never with numbers in the code. Shapes, motions and colours are content, in the files above. What the robot decides, such as when the battery is low, comes from the software.
+- **A text:** a message in `locales/en.json`, by an ID in dotted lowercase, and its translation in each other catalog; the code names the ID (`catalog.text(id, values)`), never the text. Dates and times are `:date` and `:time` placeholders of a `Date` value, never formatted by hand, and no message sets `timeZone`: the catalog gives each instant the robot's zone. A text may be wider in another language: give it its room (`text()` and `digits()` in `src/text.js`). A new language is a file in `locales/`, imported in `src/catalog.js`; the tests check the two agree.
 - **The protocol:** change [`protocol/screen/`](../protocol/screen/README.md) first, then `src/link.js` and the software, in the same pull request.
 - Keep the animator deterministic: time is passed in, and randomness comes from its seeded generator, never from `Math.random`.
 
@@ -88,4 +91,4 @@ google-chrome --headless=new --virtual-time-budget=20000 \
 python3 ui/tests/result.py result.html
 ```
 
-The tests check the expressions and scenes against the protocol's vocabulary, draw every expression and every scene (with good, missing and malformed data) on every screen profile, and check the animator: the same calls give the same frames, transitions never jump, scenes move the face smoothly, protocol messages land where they should. They work a panel as an owner would (every kind of item, questions, updates in place, a refused value going back, closing when left untouched), and check holds and the status row. `data-status="pass"` means every check passed; otherwise the page lists each failure. CI runs them, with the previous library's smoke test, on every change under `ui/` or `protocol/screen/` ([workflow](../.github/workflows/ui.yml)).
+The tests check the expressions and scenes against the protocol's vocabulary, draw every expression and every scene (with good, missing and malformed data) on every screen profile, and check the animator: the same calls give the same frames, transitions never jump, scenes move the face smoothly, protocol messages land where they should. They work a panel as an owner would (every kind of item, questions, updates in place, a refused value going back, closing when left untouched), and check holds and the status row. They check the catalogs as [ai-platform's catalogs](https://github.com/trungnguyen278/ai-platform/blob/main/catalogs/README.md#checks-in-each-components-ci) asks (the schema, messages that parse, variables, no `timeZone`, the working group's tests, the examples' strings and `vectors/showing.json`), and what the clock and the status row write in a given language and zone (`tests/catalogs.js`). `data-status="pass"` means every check passed; otherwise the page lists each failure. The single-file tool has checks of its own: `python3 -m unittest discover -s ui/tools`. CI runs them all, with the previous library's smoke test, on every change under `ui/` or `protocol/screen/`, and to the pin of ai-platform ([workflow](../.github/workflows/ui.yml)).

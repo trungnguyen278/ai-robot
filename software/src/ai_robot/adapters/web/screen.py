@@ -325,7 +325,7 @@ class WebScreen(Screen):
 
     def _state_message(self, state: ScreenState) -> dict[str, Any]:
         scene = None if state.scene is None else {"name": state.scene, "data": state.scene_data}
-        return {
+        message = {
             "type": "state",
             "face": {"expression": state.expression, "tone": state.tone},
             "scene": scene,
@@ -339,6 +339,12 @@ class WebScreen(Screen):
             "asleep": state.asleep,
             "time": time.time(),
         }
+        # Optional fields, left out until system tells them: the page then uses its own.
+        if state.languages is not None:
+            message["languages"] = list(state.languages)
+        if state.time_zone is not None:
+            message["time_zone"] = state.time_zone
+        return message
 
     def _look_message(self) -> dict[str, Any]:
         target = None if self.gaze is None else {"x": self.gaze[0], "y": self.gaze[1]}

@@ -1,0 +1,5 @@
+{
+  "clock.date": "{$now :date fields=month-day-weekday}",
+  "clock.time": "{$now :time}",
+  "status.time": "{$now :time}"
+}

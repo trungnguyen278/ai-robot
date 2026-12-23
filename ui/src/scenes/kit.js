@@ -2,6 +2,7 @@
 /* Shared tools for the scenes: where the face waits, time, the battery, shapes, a
    spinner, and a cache for drawing that never changes. Text is in ../text.js. */
 
+import { MINUTE_MS } from '../catalog.js';
 import { TAU, clamp } from '../math.js';
 import { BACKGROUND, rgba } from '../tones.js';
 
@@ -35,9 +36,9 @@ export function duration(seconds) {
   return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 }
 
-export function hhmm(date) {
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
+/** `date` at the start of its minute: what a time without seconds shows, which then
+    changes once a minute, and formats once a minute (catalog.js keeps the last text). */
+export const minute = (date) => new Date(Math.floor(date.getTime() / MINUTE_MS) * MINUTE_MS);
 
 /** The battery's charge as a whole percentage, or null if unknown. */
 export function batteryPercent({ battery } = {}) {

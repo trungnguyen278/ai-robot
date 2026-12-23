@@ -12,7 +12,9 @@
      placed at the centre of the face area, in face units, with its colour and glow.
      `look` holds `alpha` (from 0 to 1 as it comes in and goes away), `data` (from
      the software), `now` (a Date on the software's clock), `status` (`{ battery,
-     charging }`) and `pixels` (device pixels per face unit, for kit.js's `cached`).
+     charging }`), `pixels` (device pixels per face unit, for kit.js's `cached`) and
+     `catalog` (catalog.js: the texts, and the time of day, in the robot's languages
+     and time zone).
 
    Read `tone` and `slot` through sceneTone() and sceneSlot(). The names and data the
    software relies on are listed in protocol/screen/vocabulary.json.

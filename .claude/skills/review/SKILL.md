@@ -128,10 +128,14 @@ A failing check is a finding; fix it before reading further.
 - Deterministic: the animator takes time as an argument and uses its seeded generator; no `Math.random` or `Date` there.
 - Nothing jumps: blends use normalised weights, and anything that comes back while it fades out resumes from where it is. A test that steps frames at 1/120 s checks it.
 - Every drawing path copes with missing or malformed data (the tests' `NONSENSE`), and keeps inside the 180-unit disc and clear of the face's `CORNER`.
+- A number that becomes a `Date` is taken only when the `Date` is valid: past ECMA-262's ±8.64e15 ms, it is an Invalid Date, on which `Intl` throws, and a throw in a frame stops the frame loop for good. A `time` of 1e300 would have frozen the face (the review of #87).
 - Text is measured with the font it is drawn with (`text.js`) and cut by characters (`clip`), not by UTF-16 units.
+- Texts come from the catalogs (`catalog.text(id, values)`, `src/catalog.js`), and dates and times from `:date` and `:time` placeholders of a `Date`, never written by hand: the clock once wrote its hours with `getHours()` and its days and months from English lists.
+- An instant shows in the robot's time zone, which the catalog gives it, never in the browser's: a `Date`'s local getters (`getHours`, `getDay`) and `toLocale…String` without `timeZone` read the zone of the device the page runs on. The clock's hands take `catalog.wall()`.
+- A text drawn in a fixed space may be wider in another language, or in a 12-hour clock ("12:35 PM"): it gets its room (`text()`'s `room`, `digits()`'s), and the tests draw it in more than one language.
 - Numbers and dates take their form from the ICU of the Chromium in the robot's image, which CI's headless Chrome does not share. A change to how the renderer formats them, its first catalog module included, and an image that changes Chromium, are checked on the Pi, in that Chromium (ai-platform's `catalogs/README.md` at `d1c0ee8`, check 5).
 - The glow is costly: static shapes go through `cached()` (`scenes/kit.js`); look for blurred shapes redrawn every frame.
-- Modules keep to the import and export forms `ui/tools/single_file.py` lists.
+- Modules keep to the import and export forms `ui/tools/single_file.py` lists. What it inlines into a `<script>` escapes every `<`: escaping only `</` left `<!--` then `<script`, which change where the script ends (the HTML standard's restrictions for contents of script elements).
 - A test page that reports no result failed to load: a syntax error, such as a `const` declared twice in one scope, stops the module before any check. `node --check` a copy of each changed file, named `.mjs`.
 - What the page holds for the robot (a wake lock, a panel) goes when its link does, at once or after a grace period: a page that lost its link kept the screen lit for good.
 

@@ -6,6 +6,7 @@
    goes, and the link reconnects; when the software serves a new revision of these
    files, the page reloads itself to run it. */
 
+import { languagesOf, zoneOf } from './catalog.js';
 import { EXPRESSIONS } from './expressions.js';
 import { SCENES } from './scenes/index.js';
 import { ASLEEP } from './sleep.js';
@@ -17,13 +18,17 @@ export const PROTOCOL = 1;
 // touch lands on the dark screen, a touch Mir does not pass on (ADR-0021).
 export const WAKE_KEY = 'WakeUp';
 
+/** Whether `time`, in Unix seconds, is an instant a Date holds: past ±8.64e15 ms,
+    ECMA-262's TimeClip makes it an Invalid Date, on which Intl throws, every frame. */
+const instant = (time) => typeof time === 'number' && !Number.isNaN(new Date(time * 1000).getTime());
+
 /** Apply one message from the software to `player` (player.js) and, if there are
     ones, `panel` (panel.js) and `sleep` (sleep.js). Returns whether the message was
     understood; unknown types and fields are ignored, as the protocol requires. */
 export function apply(message, player, panel = null, sleep = null) {
   const animator = player.animator;
   // The software's clock, so that the times it sends (a timer's end) read right.
-  if (Number.isFinite(message?.time)) player.offset = message.time - Date.now() / 1000;
+  if (instant(message?.time)) player.offset = message.time - Date.now() / 1000;
   switch (message?.type) {
     case 'hello':
       return true;
@@ -48,6 +53,8 @@ export function apply(message, player, panel = null, sleep = null) {
         low: typeof status.low === 'boolean' ? status.low : null,
         muted: typeof status.muted === 'boolean' ? status.muted : null,
       };
+      // The robot's languages and time zone; missing or malformed, the page's own.
+      player.locale = { languages: languagesOf(message.languages), zone: zoneOf(message.time_zone) };
       panel?.show(asleep ? null : message.panel ?? null);
       return true;
     }
