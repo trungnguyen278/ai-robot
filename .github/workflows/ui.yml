@@ -6,12 +6,14 @@ on:
     paths:
       - "ui/**"
       - "protocol/screen/**"
+      - "tools/pi/kiosk/frame.config"  # its idle time, which the tests compare
       - "platform"
       - ".github/workflows/ui.yml"
   pull_request:
     paths:
       - "ui/**"
       - "protocol/screen/**"
+      - "tools/pi/kiosk/frame.config"  # its idle time, which the tests compare
       - "platform"
       - ".github/workflows/ui.yml"
 

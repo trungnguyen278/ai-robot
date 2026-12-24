@@ -82,7 +82,7 @@ export function drawFrame(ctx, layout, frame, {
   }
   ctx.restore();
 
-  if (statusRow) drawStatus(ctx, layout, status, frame.rgb, catalog.text('status.time', { now: minute(now) }), frame.clockAlpha);
+  if (statusRow) drawStatus(ctx, layout, status, frame.rgb, catalog, now, frame.clockAlpha);
   ctx.restore();
 }
 
@@ -202,9 +202,11 @@ function micOff(ctx, cx, cy, size, colour) {
 
 // The time (faded out by `clockAlpha` while a scene shows its own), the battery and,
 // while the microphones are off, a struck microphone. Each keeps its own place, so
-// that none moves when another changes.
-function drawStatus(ctx, layout, status, rgb, time, clockAlpha) {
+// that none moves when another changes. The time and the level are the catalog's words.
+function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
+  const time = catalog.text('status.time', { now: minute(now) });
   const percent = batteryPercent(status);
+  const level = percent === null ? null : catalog.text('battery.level', { level: percent / 100 });
   const low = percent !== null && status.low === true; // the robot decides, not the page
   const muted = status.muted === true;
   const ink = rgba(rgb, 0.6);
@@ -235,8 +237,8 @@ function drawStatus(ctx, layout, status, rgb, time, clockAlpha) {
     if (percent !== null) {
       ctx.textAlign = 'left';
       if (low) ctx.fillStyle = warn;
-      ctx.fillText(`${percent}%`, layout.cx + gap, y);
-      if (status.charging) bolt(ctx, layout.cx + gap + ctx.measureText(`${percent}%`).width + size * 0.5, y, size);
+      ctx.fillText(level, layout.cx + gap, y);
+      if (status.charging) bolt(ctx, layout.cx + gap + ctx.measureText(level).width + size * 0.5, y, size);
     }
     ctx.restore();
     return;
@@ -276,6 +278,6 @@ function drawStatus(ctx, layout, status, rgb, time, clockAlpha) {
     bolt(ctx, x - size * 0.3, y, size);
     x -= size * 0.85;
   }
-  ctx.fillText(`${percent}%`, x, y);
+  ctx.fillText(level, x, y);
   ctx.restore();
 }

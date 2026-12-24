@@ -52,7 +52,8 @@
   });
 
   // Show the dot only when the software has been unreachable for a while.
-  let timer = setTimeout(() => { offline.hidden = false; }, 2000);
+  const unreachable = () => setTimeout(() => { offline.hidden = false; }, SETTINGS.link.offline * 1000);
+  let timer = unreachable();
   const link = new Link(player, {
     panel,
     // Notices, such as why the robot cannot shut down, over the face and any panel.
@@ -62,7 +63,7 @@
     onChange(connected) {
       clearTimeout(timer);
       if (connected) offline.hidden = true;
-      else timer = setTimeout(() => { offline.hidden = false; }, 2000);
+      else timer = unreachable();
     },
   });
   link.connect();

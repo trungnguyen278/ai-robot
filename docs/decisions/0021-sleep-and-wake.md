@@ -12,6 +12,7 @@
 - **Revised:**
   - 2026-11-16, for a touch on the dark screen, which lights it through the helper: the approach was the coordinator's, the details delegated. Mir's facts on touches, a decision that the helper reads the touch screens, and their consequences and alternatives were written into the text, in place (1e7a118), before the rule of 2026-12-14;
   - 2026-11-21, for the touch screens' group: the helper's line names its two groups, `uinput` and `touchscreen`, rewritten in place (a1dbc18), before that rule too.
+  - 2026-12-25, for the renderer's audit: the page draws no frames once the screen it let go is dark, by the kiosk's rule, as Chromium is not told the screen is off: `dark` seconds (`ui/src/settings.js`, 20 s, no shorter than Frame's `idle-timeout`, which the tests compare) after the lock goes or after the last touch or key since; a touch or a key, the robot's wake key among them, draws it again. Delegated; the dev log's entry of that date says more.
 
 ## Context
 

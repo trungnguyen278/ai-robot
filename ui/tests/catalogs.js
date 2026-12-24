@@ -6,7 +6,8 @@
    that a translation lacks a warning; the working group's tests, the example messages'
    strings and vectors/showing.json, all from the pinned ai-platform (../../platform);
    and what the screen writes with them: the clock and the status row, in the robot's
-   languages and time zone, which link.js takes from the protocol's `state`.
+   languages and time zone, which link.js takes from the protocol's `state`, and every
+   scene's words, translated, and kept on the screen however long a translation is.
 
    The folders are read from the listings of `python3 -m http.server`, which serves the
    tests (ui/README.md). */
@@ -16,9 +17,10 @@ import {
   CATALOGS, Catalog, SOURCE, catalogFor, given, languageChain, languagesOf, messageFormat, zoneOf, zoned,
 } from '../src/catalog.js';
 import { drawFrame } from '../src/draw.js';
-import { fit } from '../src/layout.js';
+import { ROUND_DESIGN, fit } from '../src/layout.js';
 import { apply } from '../src/link.js';
 import { BLANK, BREAKS, REFUSED, holds, shown } from '../src/names.js';
+import { FACE_H, FACE_W } from '../src/pose.js';
 import { SCENES } from '../src/scenes/index.js';
 import { minute } from '../src/scenes/kit.js';
 import { text } from '../src/text.js';
@@ -354,6 +356,101 @@ function checkScreen(check) {
     `the status row writes ${JSON.stringify(texts)}`);
 }
 
+// What a scene writes, in face units: each text's words, and the ends of its line as
+// drawn, at the size it was drawn.
+function drawnWith(name, catalog, now, data = {}, status = {}) {
+  const ctx = new OffscreenCanvas(320, 240).getContext('2d');
+  const texts = [];
+  const fillText = ctx.fillText.bind(ctx);
+  ctx.fillText = (value, x, y) => {
+    const width = ctx.measureText(value).width;
+    const start = { center: x - width / 2, right: x - width, end: x - width }[ctx.textAlign] ?? x;
+    const transform = ctx.getTransform();
+    const ends = [start, start + width].map((at) => transform.transformPoint(new DOMPoint(at, y)));
+    texts.push({ value, ends });
+    fillText(value, x, y);
+  };
+  SCENES[name].draw(ctx, 1, { alpha: 1, data, now, status, pixels: 1, catalog });
+  return texts;
+}
+
+// The scenes' words, each in a state that writes it, in the order written.
+const sceneWords = (at) => [
+  ['setup', { state: 'code', code: '12345678', link: 'setup:2:3F7A:12345678' }, ['setup.code']],
+  ['setup', { state: 'connecting' }, ['setup.connecting']],
+  ['setup', { state: 'connected' }, ['setup.connected']],
+  ['setup', { state: 'closed' }, ['setup.closed']],
+  ['setup', { state: 'unavailable' },
+    ['setup.unavailable.title', 'setup.unavailable.why', 'setup.unavailable.act', 'setup.unavailable.service']],
+  ['reset', { state: 'leaving' }, ['reset.leaving']],
+  ['reset', { state: 'erasing' }, ['reset.erasing']],
+  ['reset', { state: 'not_left' }, ['reset.not_left.title', 'reset.not_left.why']],
+  ['reset', { state: 'refused' }, ['reset.refused.title', 'reset.refused.unchanged', 'reset.refused.later']],
+  ['timer', { duration: 60 }, ['timer.label']],
+  ['timer', { ends_at: at - 1, duration: 60 }, ['timer.done']],
+  ['weather', { condition: 'clear' }, ['weather.clear']],
+  ['weather', { condition: 'partly-cloudy' }, ['weather.partly_cloudy']],
+  ['weather', { condition: 'cloudy' }, ['weather.cloudy']],
+  ['weather', { condition: 'rain' }, ['weather.rain']],
+  ['weather', { condition: 'storm' }, ['weather.storm']],
+  ['weather', { condition: 'snow' }, ['weather.snow']],
+  ['weather', { condition: 'fog' }, ['weather.fog']],
+  ['charging', {}, ['charging.title']],
+];
+
+function checkSceneWords(check) {
+  const failures = [];
+  const told = (id, language) => failures.push([id, language]);
+  const now = new Date(Date.UTC(2026, 11, 17, 20, 35, 10));
+  const cases = sceneWords(now.getTime() / 1000);
+  const english = new Catalog(CATALOGS, ['en'], 'UTC', told);
+  const vietnamese = new Catalog(CATALOGS, ['vi'], 'UTC', told);
+  const inOrder = (said, words) => words.length === said.reduce((i, value) => i + (value === words[i]), 0);
+
+  // In Vietnamese, every word is the catalog's, and translated.
+  for (const [name, data, ids] of cases) {
+    const said = drawnWith(name, vietnamese, now, data).map((t) => t.value);
+    const words = ids.map((id) => vietnamese.text(id));
+    check(inOrder(said, words) && ids.every((id) => vietnamese.text(id) !== english.text(id)), name,
+      `in Vietnamese, ${JSON.stringify(data)} must write ${JSON.stringify(words)}, not ${JSON.stringify(said)}`);
+  }
+
+  // Words far longer than their room still keep to the face area of every screen: a
+  // rectangle's, and a round screen's disc.
+  const wordy = Object.fromEntries(cases.flatMap(([, , ids]) => ids)
+    .map((id) => [id, `The words of ${id}, written out at far greater length than they are`]));
+  const long = new Catalog({ en: { ...CATALOGS.en, ...wordy } }, ['en'], 'UTC', told);
+  const inside = ({ x, y }) => Math.abs(x) <= FACE_W / 2 + 0.5 && Math.abs(y) <= FACE_H / 2
+    && Math.hypot(x, y) <= ROUND_DESIGN / 2 + 0.5;
+  for (const [name, data, ids] of cases) {
+    const texts = drawnWith(name, long, now, data).filter((t) => Object.values(wordy).includes(t.value));
+    const out = texts.filter((t) => !t.ends.every(inside)).map((t) => t.value);
+    check(texts.length === ids.length && out.length === 0, name,
+      `long words, ${JSON.stringify(data)}, must keep to the screen: ${texts.length} of ${ids.length} written, out ${JSON.stringify(out)}`);
+  }
+
+  // The battery's level is the catalog's, wherever it is written.
+  const battery = new Catalog({ en: { ...CATALOGS.en, 'battery.level': 'Battery {$level :percent}' } }, ['en'],
+    'UTC', told);
+  const level = battery.text('battery.level', { level: 0.42 });
+  check(level.startsWith('Battery') && level.includes('42%') && english.text('battery.level', { level: 0.42 }).includes('42%')
+    && vietnamese.text('battery.level', { level: 0.42 }).includes('42%'), 'battery', `a level reads ${level}`);
+  const charging = drawnWith('charging', battery, now, {}, { battery: 42 }).map((t) => t.value);
+  check(charging.includes(level), 'charging', `the level must be the catalog's: ${JSON.stringify(charging)}`);
+  for (const shape of ['rect', 'round']) {
+    const ctx = new OffscreenCanvas(360, 360).getContext('2d');
+    const texts = [];
+    const fillText = ctx.fillText.bind(ctx);
+    ctx.fillText = (value, x, y) => {
+      texts.push(value);
+      fillText(value, x, y);
+    };
+    drawFrame(ctx, fit(360, 360, shape), new Animator().frame(1), { status: { battery: 42 }, now, catalog: battery });
+    check(texts.includes(level), 'status', `${shape}, the level must be the catalog's: ${JSON.stringify(texts)}`);
+  }
+  check(failures.length === 0, 'catalog', `messages failed: ${JSON.stringify(failures)}`);
+}
+
 function checkModule(check) {
   check(JSON.stringify(languageChain(['pt-BR', 'VI'], ['en', 'vi', 'pt'])) === JSON.stringify(['pt', 'vi', 'en']),
     'catalog', 'the language chain must look up by RFC 4647, then end in English');
@@ -407,5 +504,6 @@ export async function checkCatalogs(check, fail) {
   await checkNames(check, fail);
   checkModule(check);
   checkScreen(check);
+  checkSceneWords(check);
   return cases;
 }

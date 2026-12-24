@@ -68,6 +68,26 @@ export const SETTINGS = Object.freeze({
     // a failure) and the page's reconnecting (every 5 s at most), so that a restart leaves
     // the screen on, while a robot gone for good does not keep it lit.
     grace: 30,
+    // Seconds after the page lets the screen go, or after the last touch or key since, by
+    // which the kiosk has turned the screen off: Frame's idle-timeout (15 s in
+    // tools/pi/kiosk/frame.config, which the tests compare; the screen went off 15.4 s after
+    // the lock went, ADR-0021), with a margin, as a face that stops on a lit screen shows and
+    // a few frames on a dark one do not. The page then draws no frames until a touch or a
+    // key lights the screen, or the robot holds it again.
+    dark: 20,
+  }),
+
+  // The link to the robot software (link.js, screen.html).
+  link: Object.freeze({
+    retry: 0.5, // seconds before the first attempt to reconnect
+    backoff: 2, // how many times longer each next attempt waits, up to the protocol's 5 s
+    offline: 2, // seconds without the software before the screen shows its offline dot
+  }),
+
+  // What is kept to draw faster, at most this many of each: the least recently used goes.
+  cache: Object.freeze({
+    bitmaps: 16, // static drawings with their glow (scenes/kit.js, cached())
+    codes: 4, // QR codes, encoded (scenes/setup.js)
   }),
 
   panel: Object.freeze({

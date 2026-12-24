@@ -52,14 +52,14 @@ software ──state, look, voice──▶ link.js ──▶ animator.js ──�
 | `src/animator.js` | Blends expressions and scenes over time, moves the face to a scene's corner, and adds the life layers: breathing, glances, gaze, voice, blinking |
 | `src/draw.js` | Draws a frame: scenes, face, glow, effects, status row |
 | `src/layout.js` | Fits the face to any screen size and shape; the studio's screen profiles |
-| `src/player.js` | Runs an animator on a canvas, at the display's refresh rate |
+| `src/player.js` | Runs an animator on a canvas, at the display's refresh rate; its clock holds back a slow frame, while real time, kept apart, times the software's voice levels |
 | `src/link.js` | The screen protocol: applies the software's messages, reports the page, its taps and holds, what the owner does on a panel, and a touch that lit the dark screen while the robot slept (`wake`, [ADR-0021](../docs/decisions/0021-sleep-and-wake.md)) |
-| `src/sleep.js` | The robot's sleep on the page: a Screen Wake Lock while the robot is awake; asleep, a sleepy face, closed eyes, and then the lock let go so that the screen turns off; the lock let go too once the link has been down for `grace` ([ADR-0021](../docs/decisions/0021-sleep-and-wake.md)) |
-| `src/panel.js` | Draws a panel the software describes, such as the settings, in HTML over the face: switches, sliders, choices, buttons and lines to read, with a question before what asks for one |
+| `src/sleep.js` | The robot's sleep on the page: a Screen Wake Lock while the robot is awake; asleep, a sleepy face, closed eyes, and then the lock let go so that the screen turns off; the lock let go too once the link has been down for `grace`; once the kiosk has turned the screen off (`dark`), no frames until a touch or the wake key lights it ([ADR-0021](../docs/decisions/0021-sleep-and-wake.md)) |
+| `src/panel.js` | Draws a panel the software describes, such as the settings, in HTML over the face: switches, sliders, choices, buttons and lines to read, with a question before what asks for one; focus moves as in WAI-ARIA's modal dialog pattern |
 | `src/notice.js`, `src/notices/` | A notice the software sends: a title and short lines on a card at the top of the screen, over the face, a scene and a panel, in the words of the catalogs, for as long as the software keeps it ([ADR-0034](../docs/decisions/0034-the-words-of-a-refused-shutdown.md)); `notices/index.js` registers each notice and holds the look they share, and each notice's file turns its data into words |
 | `src/press.js` | Tells a press held still, a hold, from a tap |
 | `src/tones.js` | The colour palette |
-| `src/settings.js` | How the face moves and responds, in one place: transitions, blinks, breathing, glances, gaze, voice, holds, panels, falling asleep |
+| `src/settings.js` | How the face moves and responds, in one place: transitions, blinks, breathing, glances, gaze, voice, holds, panels, falling asleep and a dark screen, reconnecting, and the caches |
 | `screen.html` | The robot's screen |
 | `index.html`, `src/studio.js` | The studio |
 | `tests/` | The tests |

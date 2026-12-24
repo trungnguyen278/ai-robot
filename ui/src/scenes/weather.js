@@ -4,21 +4,22 @@
    Data: `condition` (one of CONDITIONS), `temperature` (a number), `unit` (one of
    UNITS, "C" by default), `night` (true for the moon instead of the sun) and `place`
    (optional, shown above the temperature). The protocol's vocabulary lists the same
-   values; the tests compare them. */
+   values; the tests compare them. A condition's words are the catalogs' (catalog.js). */
 
 import { TAU, clamp } from '../math.js';
 import { clip, font, text } from '../text.js';
 import { BACKGROUND, rgba } from '../tones.js';
 import { CORNER, cutOut } from './kit.js';
 
+// Each condition's message in the catalogs, its tone, and its tone at night if another.
 export const CONDITIONS = {
-  clear: { label: 'Clear', tone: 'warm', night: 'purple' },
-  'partly-cloudy': { label: 'Partly cloudy', tone: 'warm', night: 'purple' },
-  cloudy: { label: 'Cloudy', tone: 'white' },
-  rain: { label: 'Rain', tone: 'blue' },
-  storm: { label: 'Storm', tone: 'purple' },
-  snow: { label: 'Snow', tone: 'white' },
-  fog: { label: 'Fog', tone: 'white' },
+  clear: { message: 'weather.clear', tone: 'warm', night: 'purple' },
+  'partly-cloudy': { message: 'weather.partly_cloudy', tone: 'warm', night: 'purple' },
+  cloudy: { message: 'weather.cloudy', tone: 'white' },
+  rain: { message: 'weather.rain', tone: 'blue' },
+  storm: { message: 'weather.storm', tone: 'purple' },
+  snow: { message: 'weather.snow', tone: 'white' },
+  fog: { message: 'weather.fog', tone: 'white' },
 };
 export const UNITS = ['C', 'F'];
 export const PLACE_LENGTH = 18; // characters
@@ -183,7 +184,7 @@ export default {
   slot: CORNER,
   example: { condition: 'partly-cloudy', temperature: 24, unit: 'C', place: 'Home' },
 
-  draw(ctx, t, { alpha, data }) {
+  draw(ctx, t, { alpha, data, catalog }) {
     const condition = conditionOf(data);
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -203,7 +204,8 @@ export default {
     const width = text(ctx, degrees, LEFT, 6 + rise, size, { align: 'left' });
     text(ctx, `°${unit}`, LEFT + width + 2, -6 + rise, 22, { align: 'left' });
     ctx.globalAlpha = alpha * 0.7;
-    text(ctx, CONDITIONS[condition].label, LEFT + 2, 44 + rise, 15, { weight: 500, align: 'left' });
+    text(ctx, catalog.text(CONDITIONS[condition].message), LEFT + 2, 44 + rise, 15,
+      { weight: 500, align: 'left', room: RIGHT - LEFT - 2 });
     if (typeof data.place === 'string' && data.place) {
       ctx.globalAlpha = alpha * 0.55;
       text(ctx, clip(data.place, PLACE_LENGTH), LEFT + 2, -32 + rise, 13, { weight: 500, align: 'left' });
