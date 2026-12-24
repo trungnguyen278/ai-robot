@@ -40,5 +40,6 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md) | The boot waits for the TPM in the initrd only, and for `tpm_wait` at most | Accepted | 2026-12-22 |
 | [0031](0031-drop-in-chime-and-sign.md) | A Drop In's chime, sign and hang-up on the robot | Proposed | 2026-12-23 |
 | [0032](0032-echo.md) | Echo: PipeWire's canceller, a device's own, or none, chosen in the configuration | Accepted | 2026-12-23 |
-| [0033](0033-set-up-from-the-power-button.md) | Set-up without the touch screen: the power button, a lost network, the app | Accepted; amended by [0034](0034-the-words-of-a-refused-shutdown.md) | 2026-12-24 |
+| [0033](0033-set-up-from-the-power-button.md) | Set-up without the touch screen: the power button, a lost network, the app | Accepted; amended by [0034](0034-the-words-of-a-refused-shutdown.md), [0035](0035-set-up-on-a-lost-network.md) | 2026-12-24 |
 | [0034](0034-the-words-of-a-refused-shutdown.md) | A refused shutdown, in words: a notice of the screen's protocol | Accepted | 2026-12-24 |
+| [0035](0035-set-up-on-a-lost-network.md) | Set-up on a lost network and from the app: the robot's side of set-up 2.3 | Accepted | 2026-12-24 |

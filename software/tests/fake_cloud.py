@@ -146,7 +146,7 @@ class CloudSide:
         self.sent = sent
         hello: dict[str, Any] = {
             "type": "hello",
-            "protocol": "3.15",
+            "protocol": "3.16",
             "session": session,
             "resumed": resumed,
             "time": "2026-10-28T03:20:00.310Z",

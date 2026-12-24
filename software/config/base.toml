@@ -154,6 +154,12 @@ echo_tail = 0.7
 # Set-up from the app, over Bluetooth LE (platform/protocols/setup/README.md; docs/decisions/0015).
 window = 900.0  # seconds set-up stays open with no session: 15 minutes, Matter's longest
 attempts = 20  # failed attempts with the code after which set-up closes, as in Matter
+# Seconds a robot already set up may be on none of its Wi-Fi networks before it opens
+# set-up by itself, and keeps it open until it is on one again: ESPHome's wifi_timeout
+# (platform/protocols/setup/README.md, When set-up is open; docs/decisions/0033, decision 1).
+# The failed attempts in the windows it opens so count together, kept in [ports.setup_record],
+# until someone asks for set-up or a session finishes; at attempts it opens no more by itself.
+network_lost = 90.0
 idle = 120.0  # seconds a session may stay silent before it ends
 join_timeout = 60.0  # seconds joining a Wi-Fi network may take
 bind_timeout = 120.0  # seconds after set-up the screen waits for the server to accept the robot
@@ -440,6 +446,15 @@ adapter = "hci0"  # the Bluetooth controller: the Pi's own
 bus = "system"  # the D-Bus BlueZ is on; tests give another bus's address
 confirm_timeout = 5.0  # seconds an app has to enable indications and confirm a fragment, or be dropped
 
+# What the robot keeps of set-up across its restarts: the failed attempts in the windows it
+# opened by itself ([modules.setup] network_lost). "sim" keeps it in memory.
+[ports.setup_record]
+adapter = "sim"
+
+[ports.setup_record.file]
+# In the robot's state directory (XDG's, in the home of the user who runs it).
+path = "~/.local/state/ai-robot/setup.json"
+
 # The robot's Wi-Fi: the networks it sees and joins. "sim" sees the networks below, which
 # take any password.
 [ports.network]
@@ -447,6 +462,7 @@ adapter = "sim"
 
 [ports.network.sim]
 networks = [{ssid = "Simulated", security = "wpa2", signal = 70}]
+connected = "Simulated"  # the one it is on as it starts, which it knows; "": none
 
 # "networkmanager": the system's network service, on D-Bus.
 [ports.network.networkmanager]

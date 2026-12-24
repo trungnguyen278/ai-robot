@@ -253,6 +253,60 @@ def test_networkmanager_is_heard_after_it_restarts(bus: str) -> None:
     asyncio.run(main())
 
 
+async def quiet(network: Any) -> None:
+    """``changed`` does not return for a while."""
+    with pytest.raises(TimeoutError):
+        await within(network.changed(), 0.2)
+
+
+def test_the_robot_hears_when_its_network_changes(bus: str) -> None:
+    """From the device's state, which NetworkManager alone tells, and from NetworkManager
+    itself coming or going; not from the other devices."""
+    from dbus_fast import Message
+    from fake_networkmanager import ACTIVATED, NM, NM_PATH
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            await quiet(network)
+            await network.join(b"Home", "correct horse", hidden=False, security=None, timeout=5.0)
+            await within(network.changed(), TIMEOUT)
+            assert (await network.status()).state is NetworkState.CONNECTED
+            await quiet(network)
+            await manager.lose()
+            await within(network.changed(), TIMEOUT)
+            assert (await network.status()).state is NetworkState.DISCONNECTED
+            other = Message.new_signal(
+                f"{NM_PATH}/Devices/9", f"{NM}.Device", "StateChanged", "uuu", [ACTIVATED, 30, 0]
+            )
+            await manager._send(other)  # another device's
+            await quiet(network)
+            await manager.stop()
+            await within(network.changed(), TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_a_networkmanager_that_starts_again_is_heard_under_its_device_s_new_path(
+    bus: str,
+) -> None:
+    from fake_networkmanager import NM_PATH
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            await manager.stop()
+            await within(network.changed(), TIMEOUT)
+            manager.device = f"{NM_PATH}/Devices/4"
+            await manager.start()
+            await within(network.changed(), TIMEOUT)  # the new one owns the name
+            await network.join(b"Home", "correct horse", hidden=False, security=None, timeout=5.0)
+            await within(network.changed(), TIMEOUT)
+            await quiet(network)
+            await manager.lose()  # under its new path, which the robot asked for
+            await within(network.changed(), TIMEOUT)
+
+    asyncio.run(main())
+
+
 def test_a_join_ends_at_once_when_networkmanager_stops(bus: str) -> None:
     from fake_networkmanager import CONFIG
 

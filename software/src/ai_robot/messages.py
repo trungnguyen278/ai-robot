@@ -18,7 +18,14 @@ from ai_robot.core.bus import Message
 from ai_robot.core.checks import finite, positive
 from ai_robot.core.data import frozen
 from ai_robot.ports.body import BatteryStatus
-from ai_robot.ports.cloud import Capability, CloudPart, ConversationAudio, EventKind, RobotPart
+from ai_robot.ports.cloud import (
+    Capability,
+    CloudPart,
+    ConversationAudio,
+    EventKind,
+    RobotPart,
+    SetupRequest,
+)
 from ai_robot.ports.screen import Panel, scene_data
 from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
@@ -410,6 +417,27 @@ class SetupRequested(Message):
     """The owner asked on the robot to open set-up, other than on its settings panel:
     two presses of its power button (docs/decisions/0033-set-up-from-the-power-button.md).
     Published by system, read by setup, which opens it as the panel's action does."""
+
+
+@dataclass(frozen=True, slots=True)
+class SetupOpenRequested(Message):
+    """A person of the robot's home asks it, from the app, to open set-up (``setup.open``,
+    platform/protocols/cloud/README.md, Opening set-up). Published by cloud; setup opens
+    it as when someone asks on the robot, and answers with ``SetupChanged``."""
+
+    request: SetupRequest
+
+
+@dataclass(frozen=True, slots=True)
+class SetupChanged(Message):
+    """Whether set-up is open on the robot, however it opened (platform/protocols/cloud/
+    README.md, Opening set-up). Published by setup once it has started, on every change,
+    and to answer a request (``SetupOpenRequested``), whose id ``answers`` names, even
+    when nothing changed: the answer and the changes travel on one topic, so that the
+    cloud sends them in the order they happened. Read by cloud."""
+
+    open: bool
+    answers: str | None = None  # the id of the request this answers
 
 
 @dataclass(frozen=True, slots=True)

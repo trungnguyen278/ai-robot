@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -32,9 +33,10 @@ class SimNetwork(Network):
     """Sees ``networks``: tables with ``ssid``, ``security`` (``open``, ``wpa2``,
     ``wpa3`` or ``other``), ``signal`` (0 to 100) and, optionally, the ``password`` the
     network takes; without one, it takes any. Joining is immediate, and gives the
-    Internet."""
+    Internet. The robot starts on the network ``connected``, one of them, which it knows;
+    ``""``: on none. Tests and tools take it off its network with ``lose``."""
 
-    def __init__(self, *, networks: Sequence[Mapping[str, Any]]) -> None:
+    def __init__(self, *, networks: Sequence[Mapping[str, Any]], connected: str) -> None:
         self._networks: dict[bytes, _Simulated] = {}
         for index, table in enumerate(networks):
             try:
@@ -52,6 +54,13 @@ class SimNetwork(Network):
             self._networks[ssid] = network
         self._saved: set[bytes] = set()
         self._status = NetworkStatus(NetworkState.DISCONNECTED)
+        self._changed = asyncio.Event()
+        if connected:
+            on = self._networks.get(connected.encode("utf-8"))
+            if on is None:
+                raise ValueError("connected must name one of the networks, or be empty")
+            self._saved.add(on.ssid)
+            self._status = NetworkStatus(NetworkState.CONNECTED, on.ssid, ADDRESS, True)
 
     async def scan(self) -> list[WifiNetwork]:
         seen = [
@@ -80,8 +89,24 @@ class SimNetwork(Network):
             if password is not None and network.password not in (None, password):
                 raise JoinError(JoinFailure.WRONG_PASSWORD, "the network refused the password")
         self._saved.add(ssid)
-        self._status = NetworkStatus(NetworkState.CONNECTED, ssid, ADDRESS, True)
+        self._set(NetworkStatus(NetworkState.CONNECTED, ssid, ADDRESS, True))
         return self._status
 
     async def status(self) -> NetworkStatus:
         return self._status
+
+    async def changed(self) -> None:
+        await self._changed.wait()
+        self._changed.clear()
+
+    # ---- for tests and tools ----
+
+    def lose(self) -> None:
+        """The robot loses its network, as when its router goes off; it joins one again
+        with ``join``."""
+        self._set(NetworkStatus(NetworkState.DISCONNECTED))
+
+    def _set(self, status: NetworkStatus) -> None:
+        if status != self._status:
+            self._status = status
+            self._changed.set()

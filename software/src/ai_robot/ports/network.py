@@ -98,3 +98,9 @@ class Network(Port):
     @abstractmethod
     async def status(self) -> NetworkStatus:
         """The network the robot is on now."""
+
+    @abstractmethod
+    async def changed(self) -> None:
+        """Return once the network the robot is on may have changed, since this last
+        returned or, the first time, since the port opened: ``status`` says how it is
+        then. Changes that come together may return once."""

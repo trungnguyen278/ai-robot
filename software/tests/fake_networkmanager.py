@@ -106,6 +106,11 @@ class FakeNetworkManager:
             self.bus.disconnect()
             self.bus = None
 
+    async def lose(self) -> None:
+        """The device loses its network, as when the router goes off."""
+        self.active_point = "/"
+        await self._state(DISCONNECTED, 0)
+
     def save(self, ssid: bytes, password: str | None, user: dict[str, str] | None = None) -> str:
         """Keep a profile for ``ssid``, as one saved earlier, with ``user`` data if any."""
         path = f"{SETTINGS_PATH}/{next(self._numbers)}"

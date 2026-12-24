@@ -65,3 +65,27 @@ class SetupLink(Port):
     @abstractmethod
     async def drop(self, peer: str) -> None:
         """Disconnect ``peer``. A ``Disconnected`` event follows, if it was connected."""
+
+
+@dataclass(frozen=True, slots=True)
+class SetupKept:
+    """What the robot keeps of set-up across its restarts: the failed attempts in the
+    windows that it opened by itself on a lost network, since someone last asked for
+    set-up or a session finished (platform/protocols/setup/README.md, When set-up is
+    open)."""
+
+    failures: int = 0
+
+
+class SetupRecord(Port):
+    """Keeps ``SetupKept`` across the robot's restarts, so that losing its network again
+    and again, or restarting it, gives no more attempts with the code until someone asks
+    for set-up. A factory reset erases it."""
+
+    @abstractmethod
+    async def load(self) -> SetupKept:
+        """What was last kept; ``SetupKept()`` if nothing was, or if it cannot be read."""
+
+    @abstractmethod
+    async def save(self, kept: SetupKept) -> None:
+        """Keep ``kept``, replacing what was kept, whole or not at all."""

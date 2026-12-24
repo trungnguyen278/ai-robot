@@ -29,7 +29,8 @@ adapter = "silero"
 adapter = "tpm"
 
 # Set-up (platform/protocols/setup/README.md): Bluetooth LE through BlueZ, the Wi-Fi through
-# NetworkManager, and its binding in a file, so that it knows it is set up while offline.
+# NetworkManager, and its binding in a file, so that it knows it is set up while offline;
+# and the attempts that set-up counts across its restarts, in a file too.
 [ports.setup_link]
 adapter = "bluez"
 
@@ -37,6 +38,9 @@ adapter = "bluez"
 adapter = "networkmanager"
 
 [ports.binding]
+adapter = "file"
+
+[ports.setup_record]
 adapter = "file"
 
 # It does not update itself: its updater is RAUC, which comes with the robot's image

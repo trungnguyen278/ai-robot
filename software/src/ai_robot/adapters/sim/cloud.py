@@ -10,6 +10,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ai_robot.ports.cloud import (
+    Answer,
+    Answered,
     CallCancelled,
     Capability,
     Cloud,
@@ -19,22 +21,20 @@ from ai_robot.ports.cloud import (
     ConversationRequest,
     ConversationStart,
     DeviceInfo,
-    DropIn,
     DropInRequest,
     EventKind,
     LinkStatus,
     Request,
     RobotPart,
+    SetupRequest,
     ToolCall,
     check_url,
 )
 from ai_robot.ports.identity import Identity
 from ai_robot.ports.updates import (
-    Refusal,
     UpdateAction,
     UpdateNotice,
     UpdateRequest,
-    UpdateState,
 )
 
 Outcome = tuple[Mapping[str, Any] | None, str | None]  # the result's data, or an error
@@ -75,7 +75,7 @@ class SimCloud(Cloud):
         self.answers_leave = True  # set it to False for a leave that gets no outcome
         self.left = False  # whether the robot left its home
         self._requests: asyncio.Queue[Request] = asyncio.Queue()
-        self.answers: dict[str, asyncio.Future[UpdateState | DropIn | Refusal]] = {}
+        self.answers: dict[str, asyncio.Future[Answer]] = {}
         self._statuses: asyncio.Queue[LinkStatus] = asyncio.Queue()
         self._said: asyncio.Queue[CloudPart] = asyncio.Queue()
         self._outcomes: dict[str, asyncio.Future[Outcome]] = {}
@@ -120,9 +120,7 @@ class SimCloud(Cloud):
     async def request(self) -> Request:
         return await self._requests.get()
 
-    async def answer(
-        self, request: UpdateRequest | DropInRequest, answer: UpdateState | DropIn | Refusal
-    ) -> None:
+    async def answer(self, request: Answered, answer: Answer) -> None:
         answered = self.answers.get(request.id)
         if answered is not None and not answered.done():
             answered.set_result(answer)
@@ -250,9 +248,15 @@ class SimCloud(Cloud):
         self._requests.put_nowait(request)
         return request
 
-    async def answered(
-        self, request: UpdateRequest | DropInRequest, timeout: float = 5.0
-    ) -> UpdateState | DropIn | Refusal:
+    def open_setup(self) -> SetupRequest:
+        """Relay a request to open set-up, as the cloud would from the app, without waiting
+        for the answer, which ``answers`` holds."""
+        request = SetupRequest(f"sim-{next(self._ids)}")
+        self.answers[request.id] = asyncio.get_running_loop().create_future()
+        self._requests.put_nowait(request)
+        return request
+
+    async def answered(self, request: Answered, timeout: float = 5.0) -> Answer:
         """Wait for the robot's answer to ``request``."""
         async with asyncio.timeout(timeout):
             return await asyncio.shield(self.answers[request.id])
