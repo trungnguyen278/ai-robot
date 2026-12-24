@@ -18,11 +18,11 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ai_robot.adapters.websocket.connection import DROP_IN_SINCE, REQUESTS_SINCE
+from ai_robot.adapters.websocket.connection import DROP_IN_SINCE, REQUESTS_SINCE, SETUP_SINCE
 from ai_robot.adapters.websocket.mcp import McpServer
 from ai_robot.core.data import Schema, write_json
 from ai_robot.core.tasks import start_task
-from ai_robot.ports.cloud import DropInRequest
+from ai_robot.ports.cloud import DropInRequest, SetupRequest
 from ai_robot.ports.updates import UpdateAction, UpdateNotice, UpdateRequest
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 MAX_MESSAGE = 1 << 20  # bytes in a message
 MAX_ERROR = 1024  # characters in an error's message
 # The fields of the hello that device.changed changes (device.changed).
-CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update", "drop_in")
+CHANGEABLE = ("time_zone", "languages", "allowed_classes", "update", "drop_in", "setup")
 # The owner's update requests, by the type of the cloud's message (Update requests).
 UPDATE_ACTIONS = {
     "update.install": UpdateAction.INSTALL,
@@ -49,6 +49,7 @@ SINCE = {
     "update.cancel": REQUESTS_SINCE,
     "update.configure": REQUESTS_SINCE,
     "drop_in.configure": DROP_IN_SINCE,
+    "setup.open": SETUP_SINCE,
 }
 
 # How this implementation works, which nobody needs to tune.
@@ -288,7 +289,8 @@ class Session:
         if self.protocol < SINCE.get(kind, self.protocol):  # a type not listed: known
             # The session's version does not know it, whatever the robot's does: ignored,
             # as each side ignores the message types it does not know (Messages, Unknown
-            # content). A cloud sends none such (Update notices, Update requests, Drop In).
+            # content). A cloud sends none such (Update notices, Update requests, Drop In,
+            # Opening set-up).
             self._ignore(kind)
         elif kind == "mcp":
             self.mcp.handle(message["payload"], seq)
@@ -314,6 +316,14 @@ class Session:
             drop_in = DropInRequest(f"{self.number}:{seq}", message["on"])
             self.asked[drop_in.id] = seq
             self.link.asked(drop_in)
+        elif kind == "setup.open":
+            device = self.link.device
+            if device is None or device.setup is None:
+                self.error(seq, "not_supported", "the robot does not open set-up on request")
+                return
+            setup = SetupRequest(f"{self.number}:{seq}")
+            self.asked[setup.id] = seq
+            self.link.asked(setup)
         elif kind == "update.notice":
             self.link.noticed(UpdateNotice(message["channel"], message["version"]))
         elif kind == "error":

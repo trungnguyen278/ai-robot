@@ -6,7 +6,15 @@ from __future__ import annotations
 
 import asyncio
 
-from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
+from ai_robot.ports.setup import (
+    Connected,
+    Disconnected,
+    LinkEvent,
+    Received,
+    SetupKept,
+    SetupLink,
+    SetupRecord,
+)
 
 
 class SimSetupLink(SetupLink):
@@ -88,3 +96,16 @@ class SimSetupLink(SetupLink):
             outbox.put_nowait(None)  # the end stays, for the next read
             raise ConnectionError(f"{peer} is not connected")
         return message
+
+
+class SimSetupRecord(SetupRecord):
+    """Starts with nothing kept; forgets on stop."""
+
+    def __init__(self) -> None:
+        self.kept = SetupKept()
+
+    async def load(self) -> SetupKept:
+        return self.kept
+
+    async def save(self, kept: SetupKept) -> None:
+        self.kept = kept

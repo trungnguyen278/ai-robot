@@ -42,6 +42,8 @@ from ai_robot.messages import (
     Setting,
     SettingKind,
     SettingSection,
+    SetupChanged,
+    SetupOpenRequested,
     UpdateNoticed,
     UpdateRequested,
     UpdatesChanged,
@@ -58,6 +60,8 @@ from ai_robot.ports.cloud import (
     DropInRequest,
     EventKind,
     SafetyClass,
+    SetupRequest,
+    SetupState,
     ToolCall,
     check_url,
 )
@@ -179,6 +183,11 @@ class CloudModule(Module):
       ``internal``. The owner's choices that the cloud's hello gives back go the same way,
       before the link sends anything else (``UpdateAction.TAKE_BACK``; A device that lost
       its data). The cloud's notices of a release go to it too (``UpdateNoticed``).
+    - Opening set-up: whether set-up is open, which the setup module tells
+      (``SetupChanged``), is part of what the robot is. The app's requests to open it,
+      which the cloud relays, go to the setup module (``SetupOpenRequested``) the same
+      way as update requests, with the same timeout; a robot whose setup module does not
+      run reports nothing of it and refuses them (``not_supported``).
     - ``CloudStatus`` tells the other modules when a session opens and closes, whether
       it has conversations, and whether the cloud requires an update.
     - The robot's ``identity`` proves who it is when the link asks the server for its
@@ -240,12 +249,13 @@ class CloudModule(Module):
         self.battery: BatteryStatus | None = None
         self.locale: LocaleChanged | None = None  # the robot's languages and time zone
         self.update: UpdateState | None = None  # the robot's updates, once told
+        self.setup: SetupState | None = None  # whether set-up is open, once told
         self.online = False
         self.update_required = False
         self._calls: dict[str, asyncio.Task[None]] = {}  # call id -> the task answering it
         self._results: dict[str, asyncio.Future[CapabilityResult]] = {}
-        # Update requests that the updates module has not answered yet, by id.
-        self._asked: dict[str, tuple[UpdateRequest, asyncio.Future[None]]] = {}
+        # The requests that the updates or setup module has not answered yet, by id.
+        self._asked: dict[str, tuple[UpdateRequest | SetupRequest, asyncio.Future[None]]] = {}
         self._asking: set[asyncio.Task[None]] = set()  # the tasks that hand them over
         self._warned: set[str] = set()
         self.subscriptions: list[Subscription[Any]] = []
@@ -260,6 +270,7 @@ class CloudModule(Module):
         self.registrations = self._subscribe(RegistrationRequested)
         self.locales = self._subscribe(LocaleChanged)
         self.updates = self._subscribe(UpdatesChanged)
+        self.setups = self._subscribe(SetupChanged)
         self.microphones = self._subscribe(MicrophonesChanged)
         self.resets = self._subscribe(Resetting)
         self.opened_ports = self._subscribe(PortOpened)
@@ -297,13 +308,15 @@ class CloudModule(Module):
     async def run(self) -> None:
         # The owner's choices first: the cloud sees only the classes they allow (SEC-9).
         await self.settings.apply_pending()
-        # Take what the modules offered while they started, and the robot's locale and
-        # updates if the system and updates modules have said them, so that the first
-        # session already lists it all; the link connects once it knows.
+        # Take what the modules offered while they started, and the robot's locale,
+        # updates and set-up if the system, updates and setup modules have said them, so
+        # that the first session already lists it all; the link connects once it knows.
         while self.locales.pending:
             self.locale = await self.locales.get()
         while self.updates.pending:
             self.update = (await self.updates.get()).update
+        while self.setups.pending:
+            self.setup = SetupState((await self.setups.get()).open)
         while self.conversation_offers.pending:  # whether it takes Drop Ins, described
             self._on_conversation_offer(await self.conversation_offers.get())
         await self._describe()
@@ -325,6 +338,7 @@ class CloudModule(Module):
             tasks.create_task(self._follow(self.registrations, self._register))
             tasks.create_task(self._follow(self.locales, self._on_locale))
             tasks.create_task(self._follow(self.updates, self._on_update))
+            tasks.create_task(self._follow(self.setups, self._on_setup))
             tasks.create_task(self._follow(self.microphones, self._on_microphones))
             tasks.create_task(self._follow(self.resets, self._on_reset))
             tasks.create_task(self._follow(self.opened_ports, self._on_port_opened))
@@ -485,28 +499,43 @@ class CloudModule(Module):
 
     async def _on_update(self, message: UpdatesChanged) -> None:
         self.update = message.update
-        asked = None if message.answers is None else self._asked.pop(message.answers, None)
-        if asked is not None:
-            request, answered = asked
-            await self.link.answer(request, message.refused or message.update)
-            if not answered.done():  # its wait may have ended meanwhile
-                answered.set_result(None)
+        await self._answered(message.answers, message.refused or message.update)
         await self._describe()
 
-    async def _ask(self, request: UpdateRequest) -> None:
-        """Hand the owner's ``request`` to the updates module, whose answer comes with the
-        changes it tells (``_on_update``)."""
-        if self.update is None:
+    async def _on_setup(self, message: SetupChanged) -> None:
+        self.setup = SetupState(message.open)
+        await self._answered(message.answers, self.setup)
+        await self._describe()
+
+    async def _answered(self, answers: str | None, answer: UpdateState | SetupState) -> None:
+        """Send ``answer`` to the request that ``answers`` names, if it still waits for
+        one: before the changes it comes with, so that the cloud gets it first."""
+        asked = None if answers is None else self._asked.pop(answers, None)
+        if asked is not None:
+            request, answered = asked
+            await self.link.answer(request, answer)
+            if not answered.done():  # its wait may have ended meanwhile
+                answered.set_result(None)
+
+    async def _ask(self, request: UpdateRequest | SetupRequest) -> None:
+        """Hand the owner's ``request`` to the module that holds it, the updates module or
+        setup, whose answer comes with the changes it tells (``_on_update``,
+        ``_on_setup``)."""
+        if isinstance(request, SetupRequest):
+            held, asking, holder = self.setup, SetupOpenRequested(request), "setup"
+        else:
+            held, asking, holder = self.update, UpdateRequested(request), "updates"
+        if held is None:
             await self.link.answer(request, Refusal.NOT_SUPPORTED)
             return
         answered = asyncio.get_running_loop().create_future()
         self._asked[request.id] = request, answered
         try:
-            self.bus.publish(UpdateRequested(request))
+            self.bus.publish(asking)
             async with asyncio.timeout(self.call_timeout):
                 await answered
         except TimeoutError:
-            self.log.error("the updates module did not answer within %g s", self.call_timeout)
+            self.log.error("the %s module did not answer within %g s", holder, self.call_timeout)
             if self._asked.pop(request.id, None) is not None:
                 await self.link.answer(request, Refusal.INTERNAL)
         finally:
@@ -525,6 +554,7 @@ class CloudModule(Module):
                 self.allowed,
                 self.update,
                 drop_in=self._drop_in(),
+                setup=self.setup,
             )
         )
 
@@ -551,8 +581,8 @@ class CloudModule(Module):
             if isinstance(request, DropInRequest):
                 await self._on_drop_in(request)
                 continue
-            if isinstance(request, UpdateRequest):
-                task = start_task(self._ask(request), "an update request", self.log)
+            if isinstance(request, UpdateRequest | SetupRequest):
+                task = start_task(self._ask(request), "a request from the app", self.log)
                 self._asking.add(task)
                 task.add_done_callback(self._asking.discard)
                 continue

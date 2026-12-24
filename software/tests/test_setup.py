@@ -23,7 +23,7 @@ from ai_robot.adapters.sim.cloud import SimCloud
 from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.sim.network import ADDRESS, SimNetwork
 from ai_robot.adapters.sim.settings import SimSettingsStore
-from ai_robot.adapters.sim.setup import SimSetupLink
+from ai_robot.adapters.sim.setup import SimSetupLink, SimSetupRecord
 from ai_robot.adapters.sim.shutdown import SimShutdown
 from ai_robot.adapters.sim.time_zone import SimTimeZone
 from ai_robot.core.bus import Bus, Message, Subscription
@@ -45,6 +45,8 @@ from ai_robot.messages import (
     SettingOffered,
     SettingPressed,
     SettingsOpened,
+    SetupChanged,
+    SetupOpenRequested,
     SetupRequested,
 )
 from ai_robot.modules import setup
@@ -52,7 +54,7 @@ from ai_robot.modules.cloud import CloudModule
 from ai_robot.modules.settings import SettingsModule
 from ai_robot.modules.setup import LINK_LENGTH, SCENE, SetupModule
 from ai_robot.modules.system import SystemModule
-from ai_robot.ports import Binding
+from ai_robot.ports import Binding, SetupKept, SetupRequest
 from ai_robot.ports.network import NetworkState, NetworkStatus
 from ai_robot.ports.setup import LinkEvent
 
@@ -71,6 +73,7 @@ NETWORKS = [
 SETTINGS: dict[str, Any] = {
     "window": 30.0,
     "attempts": 3,
+    "network_lost": 30.0,
     "idle": 30.0,
     "join_timeout": 5.0,
     "bind_timeout": 30.0,
@@ -86,15 +89,19 @@ class Robot:
         self,
         networks: list[dict[str, Any]] = NETWORKS,
         link: SimSetupLink | None = None,
+        *,
+        connected: str = "",
+        record: SimSetupRecord | None = None,
         **settings: Any,
     ) -> None:
         self.bus = Bus()
         self.link = link or SimSetupLink()
-        self.network = SimNetwork(networks=networks)
+        self.network = SimNetwork(networks=networks, connected=connected)
+        self.record = record or SimSetupRecord()
         ctx = ModuleContext(
             name="setup",
             bus=self.bus,
-            ports={"setup_link": self.link, "network": self.network},
+            ports={"setup_link": self.link, "network": self.network, "setup_record": self.record},
             robot=RobotInfo(display_name=NAME, kind="robot", model="concept-v0"),
             log=logging.getLogger("test"),
         )
@@ -1048,7 +1055,7 @@ def test_a_link_that_fails_does_not_stop_the_robot(caplog: pytest.LogCaptureFixt
 def test_a_network_service_that_fails_is_an_error_for_the_app() -> None:
     async def main() -> None:
         robot = Robot()
-        robot.module.network = BrokenNetwork(networks=NETWORKS)
+        robot.module.network = BrokenNetwork(networks=NETWORKS, connected="")
         app = App(robot)
         async with running(robot):
             robot.bind(False)
@@ -1095,7 +1102,7 @@ class NetworkOn(SimNetwork):
     """The robot is on the network ``ssid``, by its bytes as they came from the air."""
 
     def __init__(self, ssid: bytes, internet: bool | None) -> None:
-        super().__init__(networks=NETWORKS)
+        super().__init__(networks=NETWORKS, connected="")
         self.on = NetworkStatus(NetworkState.CONNECTED, ssid, ADDRESS, internet)
 
     async def status(self) -> NetworkStatus:
@@ -1129,5 +1136,424 @@ def test_the_settings_show_a_networks_name_as_a_person_reads_it(
                     setting = (await offered.get()).setting
                     if setting.name == "setup.network" and setting.value == shown:
                         break
+
+    asyncio.run(main())
+
+
+# ---- set-up 2.3: a lost network, and the app's request (ai-platform's ADR-0029) ----
+
+LOST = 0.2  # network_lost, in the tests that wait for it
+
+
+def lost_robot(**settings: Any) -> Robot:
+    """A robot that starts on none of its networks, and opens set-up by itself soon."""
+    return Robot(**{"network_lost": LOST, **settings})
+
+
+async def join(robot: Robot) -> None:
+    await robot.network.join(b"Home", "correct horse", hidden=False, security=None, timeout=1)
+
+
+async def fail(app: App, code: str) -> None:
+    """One failed attempt with ``code``: the app shares, then confirms with a bogus key."""
+    app.connect()
+    session = AppSession(code)
+    app.link.deliver(app.peer, session.hello())
+    app.link.deliver(app.peer, session.share(await app.receive()))
+    await app.receive()  # the robot's share
+    bogus = {"type": "confirm", "seq": 3, "confirm": "A" * 43}
+    app.link.deliver(app.peer, json.dumps(bogus).encode())
+    error = json.loads(await app.receive())
+    assert (error["type"], error["code"]) == ("error", "code")
+    await app.gone()
+
+
+async def stays(condition: Any, seconds: float) -> None:
+    """``condition`` holds for ``seconds``."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while loop.time() < end:
+        assert condition()
+        await asyncio.sleep(0.02)
+
+
+def test_a_bound_robot_on_none_of_its_networks_opens_set_up_by_itself() -> None:
+    """Once ``network_lost`` has passed since it started, and says so to the cloud."""
+
+    async def main() -> None:
+        robot = lost_robot()
+        changes = robot.bus.subscribe(SetupChanged)
+        began = asyncio.get_running_loop().time()
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            await robot.code_shown()
+            assert asyncio.get_running_loop().time() - began >= LOST
+            assert [await next_of(changes), await next_of(changes)] == [
+                SetupChanged(False),
+                SetupChanged(True),
+            ]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("bound", [False, None], ids=["unbound", "unknown"])
+def test_only_a_robot_already_bound_opens_set_up_on_a_lost_network(bound: bool | None) -> None:
+    """Unbound, set-up keeps its window; before cloud says, nothing opens."""
+
+    async def main() -> None:
+        robot = lost_robot(window=0.1)
+        async with running(robot):
+            if bound is False:
+                robot.bind(False)
+                await robot.code_shown()
+                await robot.until("closed")
+            await stays(lambda: not robot.link.offered, 3 * LOST)
+
+    asyncio.run(main())
+
+
+def test_a_robot_on_its_network_opens_nothing_until_it_has_lost_it_for_long_enough() -> None:
+    async def main() -> None:
+        robot = Robot(connected="Home", network_lost=LOST)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            await stays(lambda: not robot.link.offered, 2 * LOST)
+            robot.network.lose()
+            await asyncio.sleep(LOST / 2)
+            await join(robot)  # back before network_lost
+            await stays(lambda: not robot.link.offered, 2 * LOST)
+            robot.network.lose()
+            await robot.code_shown()
+
+    asyncio.run(main())
+
+
+def test_set_up_open_by_itself_outlasts_its_window_and_closes_once_the_network_is_back() -> None:
+    async def main() -> None:
+        robot = lost_robot(window=0.1)
+        changes = robot.bus.subscribe(SetupChanged)
+        async with running(robot):
+            robot.bind(True)
+            await robot.code_shown()
+            await stays(lambda: robot.link.offered, 3 * 0.1)
+            await join(robot)
+            assert await robot.until(None) is None
+            assert not robot.link.offered
+            assert [change.open for change in (await drained(changes))] == [False, True, False]
+
+    asyncio.run(main())
+
+
+async def drained(subscription: Subscription[M]) -> list[M]:
+    """What ``subscription`` holds now."""
+    return [await subscription.get() for _ in range(subscription.pending)]
+
+
+def test_a_request_s_window_outlasts_the_loss_and_the_network_s_return() -> None:
+    """Its window does not close set-up while the robot is on none of its networks; once
+    it is on one again, set-up closes only when the window is over."""
+
+    async def main() -> None:
+        robot = Robot(connected="Home", window=3 * LOST, network_lost=30.0)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bus.publish(SetupRequested())
+            await robot.code_shown()
+            robot.network.lose()
+            await stays(lambda: robot.link.offered, 4 * LOST)  # past its window
+            await join(robot)
+            assert await robot.until(None) is None
+
+    asyncio.run(main())
+
+
+def test_a_session_that_runs_as_the_network_comes_back_goes_on() -> None:
+    """Its person may be giving the robot another network; set-up closes once it ends."""
+
+    async def main() -> None:
+        robot = lost_robot()
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            session = await app.open((await robot.code_shown())["code"])
+            joined = await app.ask(session, "join", ssid="Home", password="correct horse")
+            assert joined["network"]["state"] == "connected"
+            await stays(lambda: robot.link.offered, LOST)
+            assert (await app.ask(session, "info"))["type"] == "info"  # it goes on
+            robot.link.disconnect(app.peer)
+            assert await robot.until(None) is None
+
+    asyncio.run(main())
+
+
+def test_failures_in_the_windows_opened_by_itself_count_together_and_last() -> None:
+    """Across windows and restarts, until someone asks, which counts from zero again."""
+
+    async def main() -> None:
+        record = SimSetupRecord()
+        robot = lost_robot(attempts=2, record=record)
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            await fail(app, (await robot.code_shown())["code"])
+            assert record.kept == SetupKept(1)
+            await join(robot)
+            assert await robot.until(None) is None
+            robot.network.lose()
+            await fail(app, (await robot.code_shown())["code"])  # the second, in all
+            assert await robot.until(None) is None  # set-up closes, while the loss lasts
+            assert record.kept == SetupKept(2)
+            await join(robot)
+            robot.network.lose()
+            await stays(lambda: not robot.link.offered, 3 * LOST)
+        robot = lost_robot(attempts=2, record=record)  # started again
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            await stays(lambda: not robot.link.offered, 3 * LOST)
+            robot.bus.publish(SetupRequested())  # someone asks
+            await robot.code_shown()
+            assert record.kept == SetupKept(0)
+
+    asyncio.run(main())
+
+
+def test_failures_in_a_request_s_window_do_not_count_as_set_up_s_own() -> None:
+    """A request's window spent while the loss lasts closes set-up, which opens by itself
+    ``network_lost`` later, with none of them counted."""
+
+    async def main() -> None:
+        robot = Robot(connected="Home", attempts=1, network_lost=LOST)
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bus.publish(SetupRequested())
+            code = (await robot.code_shown())["code"]
+            robot.network.lose()
+            await asyncio.sleep(LOST)  # long enough to have opened by itself, were it closed
+            await fail(app, code)
+            assert await robot.until(None) is None
+            closed = asyncio.get_running_loop().time()
+            await stays(lambda: not robot.link.offered, LOST / 2)  # counted from the close
+            assert robot.record.kept == SetupKept(0)
+            assert (await robot.code_shown())["code"] != code
+            assert asyncio.get_running_loop().time() - closed >= LOST
+
+    asyncio.run(main())
+
+
+def test_finish_counts_from_zero_and_network_lost_again() -> None:
+    async def main() -> None:
+        robot = lost_robot()
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            await fail(app, (await robot.code_shown())["code"])
+            assert robot.record.kept == SetupKept(1)
+            session = await app.open((await robot.code_shown())["code"])
+            began = asyncio.get_running_loop().time()
+            assert (await app.ask(session, "finish"))["type"] == "finished"
+            assert await robot.until(None) is None
+            await stays(lambda: not robot.link.offered, LOST / 2)  # counted from the finish
+            assert robot.record.kept == SetupKept(0)
+            await robot.code_shown()  # still lost: it opens by itself again
+            assert asyncio.get_running_loop().time() - began >= LOST
+
+    asyncio.run(main())
+
+
+def test_set_up_that_cannot_open_by_itself_tries_again_after_network_lost() -> None:
+    """Not at once: ``network_lost`` here outlasts a code's drawing several times."""
+
+    async def main() -> None:
+        lost = 1.0
+        robot = lost_robot(network_lost=lost)
+        robot.link = link = BrokenLink()
+        robot.module.link = link
+        starts = 0
+        broken = link.start
+
+        async def start(name: str) -> None:
+            nonlocal starts
+            starts += 1
+            await broken(name)
+
+        link.start = start  # type: ignore[method-assign]
+        async with running(robot):
+            robot.bind(True)
+            await until(lambda: starts == 1, 5 * lost)
+            await stays(lambda: starts == 1, lost / 2)
+            await until(lambda: starts == 2, 5 * lost)
+            link.broken = False
+            await robot.code_shown()
+
+    asyncio.run(main())
+
+
+def test_a_network_back_while_set_up_fails_to_open_by_itself_keeps_it_closed() -> None:
+    """The network comes back while the link fails to start: the loss is over, so set-up
+    neither tries again nor, once the link works, opens by itself on the network."""
+
+    async def main() -> None:
+        lost = 0.5
+        robot = lost_robot(network_lost=lost)
+        robot.link = link = BrokenLink()
+        robot.module.link = link
+        starts = 0
+        broken = link.start
+
+        async def start(name: str) -> None:
+            nonlocal starts
+            starts += 1
+            await join(robot)
+            await until(lambda: robot.module.on_network is True, 5 * lost)
+            await broken(name)
+
+        link.start = start  # type: ignore[method-assign]
+        async with running(robot):
+            robot.bind(True)
+            await until(lambda: starts == 1, 5 * lost)
+            await stays(lambda: starts == 1, 3 * lost)  # no new try: the loss is over
+            link.broken = False
+            await stays(lambda: starts == 1 and not robot.module.is_open, 3 * lost)
+
+    asyncio.run(main())
+
+
+def test_the_app_opens_set_up_with_a_new_code_and_its_own_window() -> None:
+    """A request while it is open keeps its code and its window, and has the same answer;
+    either way, someone asked, so the count of failures starts again."""
+
+    async def main() -> None:
+        robot = Robot(connected="Home", record=SimSetupRecord())
+        robot.record.kept = SetupKept(1)
+        changes = robot.bus.subscribe(SetupChanged)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))
+            await robot.code_shown()
+            deadline = robot.module._deadline
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:2")))
+            await until(lambda: changes.pending == 3, TIMEOUT)
+            assert (await drained(changes)) == [
+                SetupChanged(False),
+                SetupChanged(True, "1:1"),
+                SetupChanged(True, "1:2"),
+            ]
+            assert robot.module._deadline == deadline
+            assert robot.scenes.pending == 0  # the same code
+            assert robot.record.kept == SetupKept(0)
+
+    asyncio.run(main())
+
+
+def test_the_app_s_request_keeps_set_up_open_by_itself_as_it_is() -> None:
+    """Its code and its window, which is none: the network's return closes it."""
+
+    async def main() -> None:
+        robot = lost_robot()
+        changes = robot.bus.subscribe(SetupChanged)
+        async with running(robot):
+            robot.bind(True)
+            await robot.code_shown()
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))
+            await until(lambda: changes.pending == 3, TIMEOUT)
+            assert (await drained(changes))[2] == SetupChanged(True, "1:1")
+            assert robot.scenes.pending == 0  # the same code
+            await join(robot)
+            await until(lambda: not robot.link.offered, TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_set_up_that_opens_by_itself_after_a_request_keeps_the_request_s_window() -> None:
+    """A loss due while a request draws its code: the opening by itself waits for it, then
+    leaves the window that someone asked for as it is."""
+
+    async def main() -> None:
+        robot = Robot(connected="Home")
+        async with running(robot):
+            robot.bind(True)
+            await until(lambda: robot.module.robot_id is not None, TIMEOUT)
+            await robot.module._open()
+            assert robot.module.is_open
+            await robot.module._open(by_itself=True)
+            assert not robot.module._by_itself
+            await stays(lambda: robot.link.offered, 2 * LOST)
+
+    asyncio.run(main())
+
+
+def test_the_app_s_request_that_cannot_open_set_up_says_it_is_closed() -> None:
+    async def main() -> None:
+        robot = Robot(connected="Home")
+        robot.link = link = BrokenLink()
+        robot.module.link = link
+        changes = robot.bus.subscribe(SetupChanged)
+        async with running(robot):
+            robot.bind(True)
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))
+            await until(lambda: changes.pending == 2, TIMEOUT)
+            assert (await drained(changes)) == [SetupChanged(False), SetupChanged(False, "1:1")]
+
+    asyncio.run(main())
+
+
+class ConnectingNetwork(SimNetwork):
+    """A network the robot tries to join, and has not joined."""
+
+    def __init__(self) -> None:
+        super().__init__(networks=NETWORKS, connected="")
+
+    async def status(self) -> NetworkStatus:
+        return NetworkStatus(NetworkState.CONNECTING)
+
+
+def test_a_robot_still_connecting_is_on_none_of_its_networks() -> None:
+    async def main() -> None:
+        robot = lost_robot()
+        robot.network = robot.module.network = ConnectingNetwork()
+        async with running(robot):
+            robot.bind(True)
+            await robot.code_shown()
+
+    asyncio.run(main())
+
+
+class HintedNetwork(SimNetwork):
+    """A network that may say it changed when it did not, as NetworkManager does for a
+    state of its device that is no change of network; it counts the reads of its state."""
+
+    def __init__(self) -> None:
+        super().__init__(networks=NETWORKS, connected="")
+        self.reads = 0
+
+    async def status(self) -> NetworkStatus:
+        self.reads += 1
+        return await super().status()
+
+    def hint(self) -> None:
+        self._changed.set()
+
+
+def test_a_change_that_changes_nothing_leaves_the_loss_counted_from_its_start() -> None:
+    async def main() -> None:
+        robot = lost_robot()
+        robot.network = robot.module.network = network = HintedNetwork()
+        async with running(robot):
+            robot.bind(True)
+            since = robot.module._lost_since
+            assert since is not None
+            reads = network.reads
+            await asyncio.sleep(0.05)  # the clock moves on
+            network.hint()
+            await until(lambda: network.reads > reads, TIMEOUT)
+            assert robot.module._lost_since == since
+            await robot.code_shown()
 
     asyncio.run(main())

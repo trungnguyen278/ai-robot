@@ -76,7 +76,10 @@ HINTS: Mapping[str, str] = {
         "the robot is in another home, or its key or identifier is another device's: "
         "remove it there, or reset the robot"
     ),
-    "role_required": "only the home's owner and admins may add devices to it",
+    "role_required": (
+        "only the home's owner and its members may add devices to it, or, on a cloud of "
+        "before the app API 1.18, its owner and admins"
+    ),
     "device_limit_reached": "the home has as many devices as it may have",
     "home_limit_reached": "the account is in as many homes as it may be",
 }

@@ -113,6 +113,7 @@ class NetworkManagerNetwork(Network):
         self._joining: tuple[str, str] | None = None  # the same, for the join that waits
         # (state, reason) as the device changes; None once the join's NetworkManager left
         self._changes: asyncio.Queue[tuple[int, int] | None] = asyncio.Queue()
+        self._changed = asyncio.Event()  # the device's state may have changed (``changed``)
 
     async def open(self) -> None:
         """Connect, and find the Wi-Fi device. ``ConnectionError`` if NetworkManager does
@@ -228,6 +229,10 @@ class NetworkManagerNetwork(Network):
         }.get(connectivity)
         return NetworkStatus(NetworkState.CONNECTED, ssid, address, internet)
 
+    async def changed(self) -> None:
+        await self._changed.wait()
+        self._changed.clear()
+
     # ---- joining ----
 
     def _settings(
@@ -308,18 +313,26 @@ class NetworkManagerNetwork(Network):
     def _on_message(self, message: Message) -> None:
         """NetworkManager comes or goes, or says the device's state changed. Only the
         signals of the NetworkManager that a join waits on count, as the bus says who sent
-        each message (``Owner``)."""
+        each message (``Owner``). Either may change the network the robot is on
+        (``changed``): a NetworkManager that comes or goes, and the state of the device,
+        or of any device of one whose device the robot has not asked for yet, which may
+        be it under a new path."""
         if self._owner.changed(message):
             if self._joining is not None:  # its NetworkManager no longer owns the name
                 self._changes.put_nowait(None)
+            self._changed.set()
             return
-        if (
-            self._joining is not None
-            and (message.sender, message.path) == self._joining
-            and message.message_type is MessageType.SIGNAL
+        if not (
+            message.message_type is MessageType.SIGNAL
             and message.interface == DEVICE
             and message.member == "StateChanged"
+            and message.sender == self._owner.unique
         ):
+            return
+        known = self._device
+        if known is None or known[0] != message.sender or known[1] == message.path:
+            self._changed.set()
+        if self._joining is not None and (message.sender, message.path) == self._joining:
             new, _old, reason = message.body
             self._changes.put_nowait((new, reason))
 

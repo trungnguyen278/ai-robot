@@ -77,6 +77,10 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.setup:SimSetupLink",
         "bluez": "ai_robot.adapters.bluez.setup:BluezSetupLink",
     },
+    "setup_record": {
+        "sim": "ai_robot.adapters.sim.setup:SimSetupRecord",
+        "file": "ai_robot.adapters.files.setup_record:FileSetupRecord",
+    },
     "network": {
         "sim": "ai_robot.adapters.sim.network:SimNetwork",
         "networkmanager": "ai_robot.adapters.networkmanager.network:NetworkManagerNetwork",

@@ -2,7 +2,7 @@
 /* The renderer's catalogs and its catalog module (src/catalog.js, src/names.js), checked
    as ai-platform's catalogs/README.md asks of every component: each catalog against the
    catalogs' schema, every message parses, a translation uses only its English source's
-   variables, no message sets `timeZone`, an ID that English lacks is an error and one
+   variables, no message sets `timeZone` or uses `:datetime`, an ID that English lacks is an error and one
    that a translation lacks a warning; the working group's tests, the example messages'
    strings and vectors/showing.json, all from the pinned ai-platform (../../platform);
    and what the screen writes with them: the clock and the status row, in the robot's
@@ -121,6 +121,18 @@ function setsTimeZone(message) {
   return sets;
 }
 
+/** Whether a message uses `:datetime`, which the sides' libraries join by two different
+    patterns of CLDR's: a date with a time is `:date` and `:time` (the README, check 2). */
+function usesDatetime(message) {
+  let uses = false;
+  visit(parseMessage(message), {
+    functionRef: (ref) => {
+      uses ||= ref.name === 'datetime';
+    },
+  });
+  return uses;
+}
+
 async function checkFiles(check, fail) {
   const files = (await listed(LOCALES)).map((url) => url.slice(LOCALES.length, -'.json'.length));
   check(files.length > 0, 'catalogs', `no catalog listed in ${LOCALES}: serve the repository with python3 -m http.server`);
@@ -143,6 +155,7 @@ async function checkFiles(check, fail) {
         continue;
       }
       if (setsTimeZone(message)) fail(`${tag}.json`, `${id} sets timeZone, which only the code gives`);
+      if (usesDatetime(message)) fail(`${tag}.json`, `${id} uses :datetime, where a date and a time are :date and :time`);
       if (tag === SOURCE) continue;
       if (!Object.hasOwn(source, id)) {
         fail(`${tag}.json`, `${id} is not in ${SOURCE}.json`);
@@ -158,8 +171,11 @@ async function checkFiles(check, fail) {
     if (missing.length) console.warn(`${tag}.json lacks ${missing.join(', ')}: they show in English`);
   }
   check(variables('.local $n = {$count :number}\n{{{$n} and {$name}}}').size === 2
-    && setsTimeZone('{$t :time timeZone=|UTC|}') && !setsTimeZone('{$t :time}'), 'catalogs',
-  'the checks of variables and of timeZone find nothing');
+    && setsTimeZone('{$t :time timeZone=|UTC|}') && !setsTimeZone('{$t :time}')
+    && usesDatetime('{$t :datetime}') && usesDatetime('{{At {$t :datetime dateStyle=long}}}')
+    && !usesDatetime('{$t :date} {$t :time}') && !usesDatetime('{$t :x:datetime}')
+    && !usesDatetime('{|datetime|}'), 'catalogs',
+  'the checks of variables, of timeZone and of :datetime find nothing');
 }
 
 // The working group's tests (the catalogs' README, "The working group's tests"), as

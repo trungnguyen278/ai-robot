@@ -49,8 +49,11 @@ from ai_robot.messages import (
     SettingKind,
     SettingSection,
     SettingsOpened,
+    SetupChanged,
+    SetupOpenRequested,
     SetupRequested,
 )
+from ai_robot.ports.cloud import SetupRequest
 from ai_robot.ports.network import (
     JoinError,
     Network,
@@ -59,7 +62,7 @@ from ai_robot.ports.network import (
     Security,
     shown_name,
 )
-from ai_robot.ports.setup import Connected, Received, SetupLink
+from ai_robot.ports.setup import Connected, Received, SetupKept, SetupLink, SetupRecord
 
 SCENE = "setup"  # the screen's set-up scene (protocol/screen/vocabulary.json)
 LINK_LENGTH = 256  # characters the scene's link may have, as in the vocabulary
@@ -111,11 +114,23 @@ class SetupModule(Module):
 
     - **When.** Set-up opens when the robot is unbound, as ``cloud`` says
       (``BindingChanged``): at start, or when the server stops accepting it. It also
-      opens from the settings (``setup.start``), on two presses of the power button
-      (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md), and,
-      while the robot is unbound, on a tap on the screen. It closes after ``window``
-      seconds without a session, when the app finishes, or after ``attempts`` failed
-      attempts.
+      opens when someone asks: from the settings (``setup.start``), on two presses of the
+      power button (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md),
+      or from the app through the cloud (``SetupOpenRequested``); and, while the robot is
+      unbound, on a tap on the screen. It closes after ``window`` seconds without a
+      session, when the app finishes, or after ``attempts`` failed attempts. One set-up,
+      however it opened: a request while it is open keeps its code, and ``cloud`` hears
+      whether it is open (``SetupChanged``), which the app shows.
+    - **A lost network** (set-up 2.3, When set-up is open; ai-platform's ADR-0029). A robot
+      already bound opens set-up by itself once it has been on none of its Wi-Fi networks
+      for ``network_lost`` seconds, from its start or from the loss, as ``network`` tells
+      (``Network.changed``). While the loss lasts, ``window`` does not close set-up,
+      however it opened. Once the robot is on a network again, set-up closes, unless a
+      request's window still runs, or once the session that runs ends. The failed
+      attempts in the windows it opened by itself count together, kept across restarts
+      (``setup_record``): after ``attempts`` of them, it opens no more by itself until
+      someone asks or a session finishes, which count from zero again
+      (docs/decisions/0035-set-up-on-a-lost-network.md).
     - **Settings** (docs/decisions/0016): the action that opens set-up, and the network
       the robot is on, read again each time the settings open.
     - **The code.** Each opening draws a discriminator and a code; each attempt with
@@ -143,7 +158,7 @@ class SetupModule(Module):
       says it for ``note`` seconds when its owner asks for set-up in the settings.
     """
 
-    owns = ("setup_link", "network")
+    owns = ("setup_link", "network", "setup_record")
 
     def __init__(
         self,
@@ -151,6 +166,7 @@ class SetupModule(Module):
         *,
         window: float,
         attempts: int,
+        network_lost: float,
         idle: float,
         join_timeout: float,
         bind_timeout: float,
@@ -162,6 +178,7 @@ class SetupModule(Module):
         if attempts < 1:
             raise ValueError(f"attempts must be at least 1, got {attempts}")
         self.attempts = attempts
+        self.network_lost = positive("network_lost", network_lost)
         self.idle = positive("idle", idle)
         self.join_timeout = positive("join_timeout", join_timeout)
         self.bind_timeout = positive("bind_timeout", bind_timeout)
@@ -178,11 +195,13 @@ class SetupModule(Module):
         self.link_template = link
         self.link = self.port("setup_link", SetupLink)
         self.network = self.port("network", Network)
+        self.record = self.port("setup_record", SetupRecord)
         self._bindings = self.bus.subscribe(BindingChanged)
         self._touches = self.bus.subscribe(ScreenTouched)
         self._settings_opened = self.bus.subscribe(SettingsOpened)
         self._resets = self.bus.subscribe(Resetting)
         self._asks = self.bus.subscribe(SetupRequested)
+        self._app_asks = self.bus.subscribe(SetupOpenRequested)
         self.resetting = False  # a factory reset began: set-up stays closed
         self.settings = SettingsHost(self)
         self.settings.add(
@@ -209,7 +228,15 @@ class SetupModule(Module):
         self._connecting_until: float | None = None  # after a registration, while unbound
         self._note_until: float | None = None  # while it says that it cannot be set up
         self._registered = False  # a registration was signed during this opening
-        self.failures = 0
+        self.failures = 0  # in this window
+        # In the windows that set-up opened by itself, since someone asked or a session
+        # finished: kept across restarts.
+        self.lost_failures = 0
+        self.on_network: bool | None = None  # None until the network says
+        # Since when the robot has been on none of its networks, or since set-up closed on
+        # a session's end while it was: None while it is on one.
+        self._lost_since: float | None = None
+        self._by_itself = False  # set-up opened by itself, and nobody asked since
         self.discriminator = ""
         self._secret: Secret | None = None
         self.peer: str | None = None  # the app whose session runs
@@ -226,6 +253,9 @@ class SetupModule(Module):
 
     async def start(self) -> None:
         self._schema = await asyncio.to_thread(_load_schema)
+        self.lost_failures = (await self.record.load()).failures
+        await self._read_network()
+        self.bus.publish(SetupChanged(False))
         self.settings.add(
             Setting(
                 "setup.network",
@@ -249,6 +279,8 @@ class SetupModule(Module):
             tasks.create_task(self._watch_time())
             tasks.create_task(self._watch_resets())
             tasks.create_task(self._watch_asks())
+            tasks.create_task(self._watch_app_asks())
+            tasks.create_task(self._watch_network())
 
     async def stop(self) -> None:
         self.settings.close()
@@ -282,10 +314,13 @@ class SetupModule(Module):
     def _now(self) -> float:
         return asyncio.get_running_loop().time()
 
-    async def _open(self) -> None:
-        if self.robot_id is None:  # cloud has not said who the robot is, or it has no identity
-            return
-        if self._resetting():
+    async def _open(self, *, by_itself: bool = False, answers: str | None = None) -> None:
+        """Open set-up with a new code, or keep it open with its code. Someone's asking
+        starts its ``window`` again; set-up that opens ``by_itself`` on a lost network has
+        none. ``answers`` names the app's request that this answers, however it ends."""
+        # cloud has not said who the robot is, or it has no identity; or a reset began
+        if self.robot_id is None or self._resetting():
+            self._tell(answers)
             return
         async with self._opening:
             if not self.is_open:
@@ -298,25 +333,79 @@ class SetupModule(Module):
                 if not await self._link("offer the set-up service", offered):
                     self._secret = None
                     self._show()
+                    self._tell(answers)
                     return
                 self.is_open = True
+                self._by_itself = by_itself
                 self.log.info("set-up is open")
                 self._show()
-            self._deadline = self._now() + self.window
+                self.bus.publish(SetupChanged(True, answers))
+                answers = None  # answered
+            elif by_itself:  # someone opened it first: their window runs on
+                return
+            else:
+                self._by_itself = False
+            self._deadline = self._now() + (0.0 if by_itself else self.window)
             self._changed.set()
+        self._tell(answers)
+
+    def _tell(self, answers: str | None) -> None:
+        """Answer the app's request ``answers``, if any, with whether set-up is open."""
+        if answers is not None:
+            self.bus.publish(SetupChanged(self.is_open, answers))
 
     async def _close(self) -> None:
         async with self._opening:
             if not self.is_open:
                 return
             self.is_open = False
+            self._by_itself = False
             self._secret = None
             if self._registered and not self.bound:
                 self._connecting_until = self._now() + self.bind_timeout
             await self._link("stop the set-up service", self.link.stop())
             self.log.info("set-up is closed")
             self._show()
+            self.bus.publish(SetupChanged(False))
             self._changed.set()
+
+    def _held(self) -> bool:
+        """Whether a lost network holds set-up open: ``window`` does not close it while a
+        robot already bound is on none of its networks."""
+        return self.bound is True and self.on_network is False
+
+    def _opens_at(self) -> float | None:
+        """When set-up opens by itself on a lost network, if it is to."""
+        if (
+            self.is_open
+            or self.bound is not True
+            or self.robot_id is None
+            or self._resetting()
+            or self.on_network is not False
+            or self._lost_since is None
+            or self.lost_failures >= self.attempts
+        ):
+            return None
+        return self._lost_since + self.network_lost
+
+    async def _open_by_itself(self) -> None:
+        self.log.warning(
+            "the robot has been on none of its networks for %g s: set-up opens by itself",
+            self.network_lost,
+        )
+        await self._open(by_itself=True)
+        if not self.is_open and self.on_network is False:
+            self._lost_since = self._now()  # the link failed: it tries again after as long
+
+    async def _count(self, failures: int) -> None:
+        """Count ``failures`` in the windows that set-up opened by itself, and keep it."""
+        if failures == self.lost_failures:
+            return
+        self.lost_failures = failures
+        try:
+            await self.record.save(SetupKept(failures))
+        except OSError as error:
+            self.log.error("set-up cannot keep its count of failed attempts: %s", error)
 
     def _show(self) -> None:
         """What the screen shows of set-up (PROV-3: an unbound robot says so)."""
@@ -371,6 +460,7 @@ class SetupModule(Module):
             elif not unbound:  # unbound now, or with its identity now: set-up opens by itself
                 await self._open()
             self._show()
+            self._changed.set()  # bound: set-up may open by itself on a lost network
 
     def _resetting(self) -> bool:
         """Whether a factory reset began. At start, its news may still wait to be read."""
@@ -408,7 +498,47 @@ class SetupModule(Module):
             self._show()
             self._changed.set()
         else:
+            await self._count(0)
             await self._open()
+
+    async def _watch_app_asks(self) -> None:
+        async for asked in self._app_asks:
+            await self._app_asked(asked.request)
+
+    async def _app_asked(self, request: SetupRequest) -> None:
+        """A person of the robot's home asked from the app: set-up opens as when someone
+        asks on the robot, with a new code and its own window. Already open, however it
+        opened, it keeps its code and its window, and answers the same (the cloud link
+        3.16; ai-platform's ADR-0029, decision 2)."""
+        self.log.info("set-up is asked for from the app")
+        await self._count(0)
+        if self.is_open:
+            self._tell(request.id)
+        else:
+            await self._open(answers=request.id)
+
+    async def _watch_network(self) -> None:
+        while True:
+            await self.network.changed()
+            await self._read_network()
+
+    async def _read_network(self) -> None:
+        """Whether the robot is on one of its networks now; the loss counts from when it
+        is on none, once it has been on one or from the start. A network service that does
+        not answer changes nothing: the next change reads it again. A change too short to
+        be read changes nothing either, as no rule waits for one."""
+        try:
+            status = await self.network.status()
+        except (ConnectionError, OSError) as error:
+            self.log.error("set-up cannot reach the robot's network service: %s", error)
+            return
+        on = status.state is NetworkState.CONNECTED
+        if on == self.on_network:
+            return
+        self.on_network = on
+        self._lost_since = None if on else self._now()
+        self.log.info("the robot is %s", "on a network" if on else "on none of its networks")
+        self._changed.set()
 
     async def _network_text(self) -> str:
         """The network the robot is on, as the settings show it."""
@@ -456,13 +586,13 @@ class SetupModule(Module):
                 future.set_result(applied)
 
     async def _watch_time(self) -> None:
-        """Closes set-up when its time is up, and ends the wait for the server, and the
-        note that the robot cannot be set up."""
+        """Closes set-up when its time is up, opens it by itself on a lost network, and
+        ends the wait for the server, and the note that the robot cannot be set up."""
         while True:
             self._changed.clear()
             now = self._now()
             timeout: float | None = None
-            if self.is_open and self._session is None:
+            if self.is_open and self._session is None and not self._held():
                 if now >= self._deadline:
                     await self._close()
                     continue
@@ -474,6 +604,11 @@ class SetupModule(Module):
                     self._show()
                     continue
                 timeout = self._connecting_until - now
+            elif (opens := self._opens_at()) is not None:
+                if now >= opens:
+                    await self._open_by_itself()
+                    continue
+                timeout = opens - now
             elif self._note_until is not None:
                 if now >= self._note_until:
                     self._note_until = None
@@ -595,21 +730,34 @@ class SetupModule(Module):
 
     async def _after(self, peer: str, session: Session, finished: bool) -> None:
         """Once a session ends: count a failed attempt, draw a new code, close set-up or
-        advertise again."""
+        advertise again; or close it if its time is up, as ``_watch_time`` sees."""
         self._session = None
         failed = session.attempted and session.stage is not Stage.OPEN
         if failed:
             self.failures += 1
+            if self._by_itself:
+                await self._count(self.lost_failures + 1)
             self.log.warning("a set-up attempt failed (%d so far)", self.failures)
+        if finished:
+            await self._count(0)
         await self._link("drop an app", self.link.drop(peer))
         if self.is_open and session.attempted and not finished:
             self._secret = await new_secret()  # each code serves one attempt
         self.peer = None
-        if finished or self.failures >= self.attempts:
+        by_itself = self._by_itself
+        spent = self.failures >= self.attempts or (
+            by_itself and self.lost_failures >= self.attempts
+        )
+        if finished or spent:
+            if spent and not finished:
+                self.log.warning("set-up closes: %d failed attempts", self.attempts)
+            if self.on_network is False:  # network_lost counts again from now
+                self._lost_since = self._now()
             await self._close()
         elif self.is_open:
             await self._link("advertise", self.link.advertise(True))
             self._show()
+        self._changed.set()
         self._changed.set()
 
     async def _answer(self, session: Session, request: dict[str, Any]) -> dict[str, Any]:

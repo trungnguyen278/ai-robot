@@ -61,9 +61,12 @@
 
 # Set the robot up from the app over this computer's Bluetooth, joining Wi-Fi networks
 # through its NetworkManager (Linux; software/README.md says what they need), with the
-# file binding above.
+# file binding above, keeping in a file the failed attempts of the set-up it opens by
+# itself when it loses its network.
 # [ports.setup_link]
 # adapter = "bluez"
+# [ports.setup_record]
+# adapter = "file"
 # [ports.network]
 # adapter = "networkmanager"
 # [ports.network.networkmanager]

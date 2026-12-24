@@ -47,6 +47,8 @@ from ai_robot.messages import (
     SettingChanged,
     SettingOffered,
     SettingPressed,
+    SetupChanged,
+    SetupOpenRequested,
     UpdateNoticed,
     UpdateRequested,
     UpdatesChanged,
@@ -79,6 +81,7 @@ from ai_robot.ports import (
     ResponseEnd,
     ResponseStart,
     SafetyClass,
+    SetupState,
     Speech,
     Trigger,
     UpdateAction,
@@ -1038,6 +1041,73 @@ def test_a_request_that_the_updates_module_leaves_unanswered_is_internal(
     with caplog.at_level(logging.ERROR):
         asyncio.run(main())
     assert "the updates module did not answer within" in caplog.text
+
+
+def test_the_first_session_says_whether_set_up_is_open_and_then_each_change() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        bus.publish(SetupChanged(False))  # as the setup module does when it starts
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            assert cloud.device is not None and cloud.device.setup == SetupState(False)
+            bus.publish(SetupChanged(True))
+            await until(lambda: cloud.device is not None and cloud.device.setup == SetupState(True))
+
+    asyncio.run(main())
+
+
+def test_the_app_s_requests_to_open_set_up_go_to_the_setup_module_and_back() -> None:
+    """Its answer goes before the change it comes with, and the same when nothing changed:
+    set-up already open."""
+
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        requests = bus.subscribe(SetupOpenRequested)
+        bus.publish(SetupChanged(False))
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            for _ in range(2):
+                asked = cloud.open_setup()
+                assert (await within(requests.get(), TIMEOUT)).request == asked
+                bus.publish(SetupChanged(True, answers="another"))  # not this one's answer
+                bus.publish(SetupChanged(True, answers=asked.id))
+                assert await cloud.answered(asked) == SetupState(True)
+                await until(lambda: cloud.device is not None and cloud.device.setup.open)
+
+    asyncio.run(main())
+
+
+def test_a_robot_whose_setup_module_does_not_run_refuses_to_open_set_up() -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot()
+        requests = bus.subscribe(SetupOpenRequested)
+        async with running(lamp, module):  # and no setup module
+            await until(lambda: cloud.online)
+            assert cloud.device is not None and cloud.device.setup is None
+            asked = cloud.open_setup()
+            assert await cloud.answered(asked) == Refusal.NOT_SUPPORTED
+            assert requests.pending == 0
+
+    asyncio.run(main())
+
+
+def test_a_request_to_open_set_up_left_unanswered_is_internal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        bus, cloud, lamp, module = lamp_robot(timeout=0.05)
+        bus.publish(SetupChanged(False))
+        async with running(lamp, module):
+            await until(lambda: cloud.online)
+            asked = cloud.open_setup()
+            assert await cloud.answered(asked) == Refusal.INTERNAL
+            bus.publish(SetupChanged(True, answers=asked.id))  # too late: a change only
+            await until(lambda: cloud.device is not None and cloud.device.setup.open)
+            assert await cloud.answered(asked) == Refusal.INTERNAL
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(main())
+    assert "the setup module did not answer within" in caplog.text
 
 
 def test_no_session_opens_before_the_robot_knows_its_locale() -> None:

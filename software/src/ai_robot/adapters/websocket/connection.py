@@ -25,7 +25,7 @@ if TYPE_CHECKING:  # the session reads the versions below
 log = logging.getLogger(__name__)
 
 # Fixed by the protocol (platform/protocols/cloud/README.md, Messages and schema.json).
-PROTOCOL = "3.15"  # the version of the link that the robot speaks
+PROTOCOL = "3.16"  # the version of the link that the robot speaks
 LEAVE_SINCE = (3, 2)  # the first version whose cloud takes a leave (leave)
 UPDATE_SINCE = (3, 8)  # the first whose device.changed carries update (device.changed)
 # The first whose cloud relays the owner's update requests and notices of releases, and
@@ -44,6 +44,9 @@ PER_STATE_SINCE = (3, 13)
 # The first whose cloud relays the owner's Drop In setting, gives it back in its hello, and
 # opens Drop Ins; whose device.changed carries drop_in (Drop In).
 DROP_IN_SINCE = (3, 15)
+# The first whose cloud relays a request to open set-up, and whose device.changed carries
+# setup (Opening set-up).
+SETUP_SINCE = (3, 16)
 # Seconds that a connection given up waits for anything, the cloud's Close and what the
 # robot still had to send included: none (Staying connected, Giving a connection up, since
 # 3.10; RFC 6455, 7.1.1).

@@ -39,6 +39,7 @@ from ai_robot.adapters.websocket.connection import (
     PROTOCOL,
     REPLACED,
     REQUESTS_SINCE,
+    SETUP_SINCE,
     UPDATE_SINCE,
     Connection,
     Ending,
@@ -54,6 +55,8 @@ from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, plain
 from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
+    Answer,
+    Answered,
     CallCancelled,
     Capability,
     Cloud,
@@ -67,6 +70,8 @@ from ai_robot.ports.cloud import (
     Request,
     RobotPart,
     SafetyClass,
+    SetupRequest,
+    SetupState,
     ToolCall,
     check_url,
 )
@@ -119,6 +124,11 @@ REFUSALS = {
 # Why the robot refuses a drop_in.configure, in the error's message (Drop In).
 DROP_IN_REFUSALS = {
     Refusal.NOT_SUPPORTED: "the robot takes no Drop In",
+    Refusal.INTERNAL: "the robot could not answer",
+}
+# Why the robot refuses a setup.open, in the error's message (Opening set-up).
+SETUP_REFUSALS = {
+    Refusal.NOT_SUPPORTED: "the robot does not open set-up on request",
     Refusal.INTERNAL: "the robot could not answer",
 }
 # The calls that the robot refuses while a Drop In lasts, and why, in the tool error:
@@ -306,9 +316,7 @@ class WebSocketCloud(Cloud):
     async def request(self) -> Request:
         return await self._requests.get()
 
-    async def answer(
-        self, request: UpdateRequest | DropInRequest, answer: UpdateState | DropIn | Refusal
-    ) -> None:
+    async def answer(self, request: Answered, answer: Answer) -> None:
         if _taken_back(request):
             taken = self._taking.get(request.id)
             if taken is not None and not taken.done():
@@ -320,10 +328,11 @@ class WebSocketCloud(Cloud):
             log.info("a request's answer comes after its session: dropped")
             return
         if isinstance(answer, Refusal):
-            refusals = DROP_IN_REFUSALS if isinstance(request, DropInRequest) else REFUSALS
-            session.error(seq, str(answer), refusals[answer])
+            session.error(seq, str(answer), _refusals(request)[answer])
         elif isinstance(answer, DropIn):
             session.changed({"drop_in": _drop_in(answer)}, reply_to=seq)
+        elif isinstance(answer, SetupState):
+            session.changed({"setup": _setup(answer)}, reply_to=seq)
         else:
             changed = {"update": _within(session.protocol, _update(answer))}
             session.changed(changed, reply_to=seq)
@@ -393,7 +402,7 @@ class WebSocketCloud(Cloud):
     def cancelled(self, call: str) -> None:
         self._requests.put_nowait(CallCancelled(call))
 
-    def asked(self, request: UpdateRequest | DropInRequest) -> None:
+    def asked(self, request: Answered) -> None:
         self._requests.put_nowait(request)
 
     def noticed(self, notice: UpdateNotice) -> None:
@@ -842,7 +851,23 @@ def _changeable(device: DeviceInfo) -> dict[str, Any]:
         fields["update"] = _update(device.update)
     if device.drop_in is not None:
         fields["drop_in"] = _drop_in(device.drop_in)
+    if device.setup is not None:
+        fields["setup"] = _setup(device.setup)
     return fields
+
+
+def _setup(state: SetupState) -> dict[str, Any]:
+    """The robot's ``setup`` (Opening set-up): whether set-up is open on it."""
+    return {"open": state.open}
+
+
+def _refusals(request: Answered) -> Mapping[Refusal, str]:
+    """Why the robot refuses ``request``, by its refusal, for the error's message."""
+    if isinstance(request, DropInRequest):
+        return DROP_IN_REFUSALS
+    if isinstance(request, SetupRequest):
+        return SETUP_REFUSALS
+    return REFUSALS
 
 
 def _drop_in(setting: DropIn) -> dict[str, Any]:
@@ -851,8 +876,10 @@ def _drop_in(setting: DropIn) -> dict[str, Any]:
     return {"on": setting.on, "default": True} if setting.default else {"on": setting.on}
 
 
-def _taken_back(request: UpdateRequest | DropInRequest) -> bool:
+def _taken_back(request: Answered) -> bool:
     """Whether ``request`` takes back a choice that the cloud's hello gave."""
+    if isinstance(request, SetupRequest):
+        return False
     if isinstance(request, DropInRequest):
         return request.take_back
     return request.action is UpdateAction.TAKE_BACK
@@ -918,8 +945,9 @@ def _changes(
 ) -> dict[str, Any]:
     """What ``device.changed`` says: the fields of ``now`` that differ from what the cloud
     ``held``. It carries ``update`` only in a session of 3.8 or later, and the fields of
-    3.9 in it only in one of 3.9 or later, which it compares without them; and
-    ``drop_in`` only in one of 3.15 or later (Drop In)."""
+    3.9 in it only in one of 3.9 or later, which it compares without them; ``drop_in``
+    only in one of 3.15 or later (Drop In); and ``setup`` only in one of 3.16 or later
+    (Opening set-up)."""
     held, now = dict(held), dict(now)
     for fields in (held, now):
         if "update" in fields:
@@ -929,4 +957,6 @@ def _changes(
         changes.pop("update", None)
     if protocol < DROP_IN_SINCE:
         changes.pop("drop_in", None)
+    if protocol < SETUP_SINCE:
+        changes.pop("setup", None)
     return changes

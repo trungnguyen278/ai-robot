@@ -224,6 +224,23 @@ class DropInRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class SetupState:
+    """The robot's set-up, as the cloud hears of it (platform/protocols/cloud/README.md,
+    Opening set-up): ``open`` while set-up is open on the robot, however it opened."""
+
+    open: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SetupRequest:
+    """A person of the robot's home asks it, from the app, to open set-up, so that it can
+    be given another network (``setup.open``, Opening set-up). ``id`` is unique among the
+    requests the link has received."""
+
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationEnd:
     """A conversation is over, for ``reason`` (platform/protocols/cloud/README.md,
     Ending): the robot ends it, or the link says that it ended, or could not start
@@ -341,8 +358,9 @@ class DeviceInfo:
     """What the robot tells the cloud of itself (platform/protocols/cloud/README.md,
     ``hello``): its kind and model, its languages in its owner's order, its time zone (an
     IANA name), the safety classes its owner allows (SEC-9), its updates, once its
-    updater has said them (``update``, Updates), and its Drop In setting, if it takes
-    Drop Ins (``drop_in``, Drop In)."""
+    updater has said them (``update``, Updates), its Drop In setting, if it takes
+    Drop Ins (``drop_in``, Drop In), and its set-up, if it opens set-up on request
+    (``setup``, Opening set-up): ``None`` while no set-up module runs."""
 
     kind: str
     model: str
@@ -351,6 +369,7 @@ class DeviceInfo:
     allowed_classes: frozenset[SafetyClass]
     update: UpdateState | None = None
     drop_in: DropIn | None = None
+    setup: SetupState | None = None
 
     def __post_init__(self) -> None:
         if not self.languages:
@@ -393,7 +412,10 @@ class LinkStatus:
 
 
 # What the cloud asks of the robot, besides its part of a conversation.
-Request = ToolCall | CallCancelled | UpdateRequest | UpdateNotice | DropInRequest
+Request = ToolCall | CallCancelled | UpdateRequest | UpdateNotice | DropInRequest | SetupRequest
+# What the robot answers, and with what.
+Answered = UpdateRequest | DropInRequest | SetupRequest
+Answer = UpdateState | DropIn | SetupState | Refusal
 
 
 class Cloud(Port):
@@ -465,19 +487,17 @@ class Cloud(Port):
         the cloud's hello gives back, to take back before the robot sends anything else
         (``UpdateAction.TAKE_BACK``, A device that lost its data); or the owner's choice
         of the robot's Drop In setting, relayed or given back (``DropInRequest``, Drop
-        In), which only reaches a robot that takes Drop Ins."""
+        In), which only reaches a robot that takes Drop Ins; or a request to open set-up
+        (``SetupRequest``, Opening set-up), which only reaches a robot whose ``setup``
+        the link has."""
 
     @abstractmethod
-    async def answer(
-        self,
-        request: UpdateRequest | DropInRequest,
-        answer: UpdateState | DropIn | Refusal,
-    ) -> None:
-        """Answer ``request`` with the robot's updates, or its Drop In setting, as the
-        request leaves them, which the cloud then holds as any change of them, or with
-        why the robot refuses it. An answer after the session ended is dropped: the cloud
-        learns of the change as of any other. An answer to what a hello gives back ends
-        the robot's taking it back, and goes as any change."""
+    async def answer(self, request: Answered, answer: Answer) -> None:
+        """Answer ``request`` with the robot's updates, its Drop In setting, or its
+        set-up, as the request leaves them, which the cloud then holds as any change of
+        them, or with why the robot refuses it. An answer after the session ended is
+        dropped: the cloud learns of the change as of any other. An answer to what a hello
+        gives back ends the robot's taking it back, and goes as any change."""
 
     @abstractmethod
     async def reply(

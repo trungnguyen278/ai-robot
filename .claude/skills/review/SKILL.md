@@ -137,6 +137,7 @@ A failing check is a finding; fix it before reading further.
 - A list of paths that the robot erases is checked, when the robot starts, against what the robot owns: `~`, `/`, or a folder named as the robot's that holds the home folder, are refused.
 - What a module shows exists before it first publishes: the updates module showed its status in `start()` before adding the setting that holds it (`KeyError`).
 - A list that several configuration files build (`modules.disabled`, `core/config.py`'s `JOINED`) is joined, with an empty string to reset it, as Cargo, systemd and git do; any other list a later file replaces whole. A list that a later file must be able to extend goes in `JOINED`, with a test.
+- A rule never waits for a short change that the robot learns of through a hint it reads again later, such as the network port's `changed()`: changes that come together are said once, so a network that came back and went again reads as lost all along. Set-up 2.3 waited for the network's return before opening by itself again, and waited for good when a test joined and lost it in one turn (2026-12-24). Count again from the event the robot itself makes, as set-up counts `network_lost` from its close.
 - Every way a session ends is logged, the peer that leaves among them. A set-up session that the Pi's Bluetooth ended, switched off, ended without a line.
 
 ### Renderer (`ui/src/`)

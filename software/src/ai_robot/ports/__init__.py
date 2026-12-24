@@ -49,6 +49,8 @@ from ai_robot.ports.cloud import (
     ResponseText,
     RobotPart,
     SafetyClass,
+    SetupRequest,
+    SetupState,
     Speech,
     SpeechEnd,
     ToolCall,
@@ -88,7 +90,15 @@ from ai_robot.ports.screen import (
     Woken,
 )
 from ai_robot.ports.settings import SettingsStore
-from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
+from ai_robot.ports.setup import (
+    Connected,
+    Disconnected,
+    LinkEvent,
+    Received,
+    SetupKept,
+    SetupLink,
+    SetupRecord,
+)
 from ai_robot.ports.shutdown import Blocker, Shutdown, ShutdownRefused
 from ai_robot.ports.time_zone import TimeZone
 from ai_robot.ports.updates import (
@@ -127,6 +137,7 @@ PORT_TYPES: dict[str, type[Port]] = {
     "update_record": UpdateRecord,
     "factory_reset": FactoryReset,
     "setup_link": SetupLink,
+    "setup_record": SetupRecord,
     "network": Network,
     "daylight": Daylight,
     "time_zone": TimeZone,
@@ -223,7 +234,11 @@ __all__ = [
     "ScreenState",
     "Security",
     "SettingsStore",
+    "SetupKept",
     "SetupLink",
+    "SetupRecord",
+    "SetupRequest",
+    "SetupState",
     "Shutdown",
     "ShutdownRefused",
     "Speech",

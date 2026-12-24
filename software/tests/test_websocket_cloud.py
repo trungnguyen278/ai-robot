@@ -31,6 +31,7 @@ from ai_robot.adapters.websocket.connection import (
     MAX_BYE,
     PROTOCOL,
     REQUESTS_SINCE,
+    SETUP_SINCE,
     Connection,
     Ending,
     version,
@@ -55,6 +56,8 @@ from ai_robot.ports import (
     LinkStatus,
     Refusal,
     SafetyClass,
+    SetupRequest,
+    SetupState,
     ToolCall,
     Trigger,
     UpdateAction,
@@ -203,7 +206,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
-            assert said["protocol"] == "3.15"
+            assert said["protocol"] == "3.16"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -526,7 +529,7 @@ def test_the_hello_says_how_the_robots_updates_go(
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.15"
+            assert hello["protocol"] == "3.16"
             assert hello["update"] == said
             await side.hello()
             if reported is not None:  # what the hello left out
@@ -838,6 +841,7 @@ LATER = [
     ({"type": "update.cancel", "version": "0.9.0"}, REQUESTS_SINCE, UpdateRequest),
     ({"type": "update.configure", "automatic": False}, REQUESTS_SINCE, UpdateRequest),
     ({"type": "drop_in.configure", "on": True}, DROP_IN_SINCE, DropInRequest),
+    ({"type": "setup.open"}, SETUP_SINCE, SetupRequest),
 ]
 
 
@@ -857,7 +861,9 @@ def test_a_session_ignores_the_messages_of_a_later_version(
 
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
-            await link.describe(dataclasses.replace(DEVICE, drop_in=DropIn()))
+            await link.describe(
+                dataclasses.replace(DEVICE, drop_in=DropIn(), setup=SetupState(False))
+            )
             await link.offer([LAMP], [])
             side = await cloud.connection()
             await side.next("hello")
@@ -2187,6 +2193,7 @@ def test_a_robot_that_offers_no_conversations_holds_none() -> None:
 HERE = "test_websocket_cloud.py::"
 REPLAYED = {
     "drop-in.json": "test_websocket_drop_in.py::test_the_drop_in_example_runs_as_it_says",
+    "setup-open.json": "test_websocket_setup.py::test_the_setup_open_example_runs_as_it_says",
     "fallback.json": HERE + "test_the_fallback_example_runs_as_it_says",
     "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
