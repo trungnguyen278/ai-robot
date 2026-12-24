@@ -19,12 +19,13 @@ import { drawFrame } from '../src/draw.js';
 import { EFFECTS } from '../src/effects.js';
 import { DEFAULT_EXPRESSION, EXPRESSIONS } from '../src/expressions.js';
 import { PROFILES, fit } from '../src/layout.js';
-import { Link, PROTOCOL, apply } from '../src/link.js';
+import { Link, PROTOCOL, RETRY_MOST, apply } from '../src/link.js';
 import { MOTIONS } from '../src/motions.js';
 import { NoticeView } from '../src/notice.js';
 import { NOTICES } from '../src/notices/index.js';
 import { REASONS, WHO_LENGTH, WHY_LENGTH } from '../src/notices/shutdown_refused.js';
 import { EXAMPLE, KINDS, PanelView, TARGET } from '../src/panel.js';
+import { Player } from '../src/player.js';
 import { EYE, FACE } from '../src/pose.js';
 import { Press } from '../src/press.js';
 import { SCENES, sceneSlot, sceneTone } from '../src/scenes/index.js';
@@ -40,6 +41,7 @@ import { TONES } from '../src/tones.js';
 import { checkCatalogs } from './catalogs.js';
 
 const VOCABULARY = '../../protocol/screen/vocabulary.json';
+const KIOSK = '../../tools/pi/kiosk/frame.config'; // Ubuntu Frame's options for the robot's kiosk
 const MOMENTS = [0, 0.37, 1.9, 4.4];
 const LIFE_KEYS = ['blink', 'glance', 'breathe', 'voice'];
 const STEP = 1 / 120; // seconds between two frames, in the motion checks
@@ -237,6 +239,37 @@ function checkAnimator() {
   settled.frame(1 + SETTINGS.transition + 0.01);
   check(settled.layers.length === 1 && settled.expression === 'angry', 'transitions', 'the old expression lingers');
 
+  // Changes asked for while no frame runs, as in a hidden tab, do not pile up: each one
+  // replaces the one asked for at the same time, which never showed.
+  const hidden = still();
+  const last = still();
+  hidden.frame(1);
+  last.frame(1);
+  for (let i = 0; i < 200; i += 1) {
+    hidden.set(i % 2 ? 'happy' : 'sad', null, 1);
+    hidden.setScene(i % 2 ? 'clock' : 'weather', {}, 1);
+  }
+  last.set('happy', null, 1);
+  last.setScene('clock', {}, 1);
+  check(hidden.layers.length === 2 && hidden.sceneLayers.length === 1, 'animator',
+    `changes while no frame runs must not pile up: ${hidden.layers.length} expressions, ${hidden.sceneLayers.length} scenes`);
+  const midway = 1 + SETTINGS.transition / 2;
+  check(same(hidden.frame(midway), last.frame(midway)), 'animator',
+    'of the changes asked for at one time, only the last must show');
+
+  // A voice level is timed in real time: older than half a second, it is silence, even
+  // while the clock holds back slow frames (player.js), here at 4 frames a second.
+  const slow = still();
+  const steady = still();
+  slow.voice(1, 0);
+  steady.voice(1, 0);
+  for (let i = 1; i <= 4; i += 1) {
+    slow.frame(0.1 * i, 0.25 * i);
+    steady.frame(0.1 * i);
+  }
+  check(slow.heard.level < 0.5 && steady.heard.level > 0.9, 'voice',
+    `a level half a second old must fade: ${slow.heard.level.toFixed(2)} at 4 fps, ${steady.heard.level.toFixed(2)} at 10`);
+
   check(new Animator().set('no-such-expression') === DEFAULT_EXPRESSION, 'animator',
     'an unknown expression must show the default one');
 }
@@ -378,7 +411,7 @@ function checkSceneText() {
 }
 
 function checkProtocol() {
-  const player = { animator: still(), status: {}, offset: 0, now: () => 2 };
+  const player = { animator: still(), status: {}, offset: 0, now: () => 2, real: () => 7 };
   apply({ type: 'state', face: { expression: 'sad', tone: 'red' }, status: { battery: 40, charging: true } }, player);
   const top = player.animator.layers.at(-1);
   check(top.name === 'sad' && top.tone === 'red', 'state', `shows ${top.name} in ${top.tone}`);
@@ -395,7 +428,8 @@ function checkProtocol() {
   apply({ type: 'look', target: null }, player);
   check(player.animator.gaze.target === null, 'look', 'null must release the gaze');
   apply({ type: 'voice', level: 0.5 }, player);
-  check(player.animator.heard.target === 0.5, 'voice', 'level not applied');
+  check(player.animator.heard.target === 0.5 && player.animator.heard.at === 7, 'voice',
+    'level not applied, or not timed in real time');
   check(apply({ type: 'from-the-future' }, player) === false, 'messages', 'unknown types must be ignored');
 
   apply({ type: 'state', face: {}, scene: { name: 'weather', data: { condition: 'rain', temperature: 18 } } }, player);
@@ -419,6 +453,11 @@ function checkProtocol() {
   apply({ type: 'state', face: {}, panel: EXAMPLE }, player, panels);
   apply({ type: 'state', face: {} }, player, panels);
   check(shown[0] === EXAMPLE && shown[1] === null, 'state', 'a panel must show, and a missing one go');
+  const done = [];
+  apply({ type: 'state', face: {}, panel: EXAMPLE, languages: ['vi'] }, player,
+    { show: (panel, catalog) => done.push(catalog?.text('panel.done')) });
+  check(same(done, [catalogFor({ languages: ['vi'] }).text('panel.done')]) && done[0] !== 'Done', 'state',
+    `a panel must be given the robot's words: ${done}`);
 
   // Times from the software are read on its clock.
   apply({ type: 'hello', protocol: PROTOCOL, time: Date.now() / 1000 + 30 }, player);
@@ -471,6 +510,20 @@ function checkProtocol() {
     sockets[0].onopen();
     sockets[0].onclose();
     check(same(links, [true, false]), 'link', 'the sleep must hear when the link opens and when it closes');
+
+    // Reconnecting waits longer each time, up to the protocol's 5 s, and starts again once
+    // connected; the waits are the settings'.
+    const waits = [];
+    const retrying = new Link(shown, { url: 'ws://unused', retry: 0.25, backoff: 3, timers: { set: (run, ms) => waits.push(ms) } });
+    retrying.connect();
+    for (let i = 0; i < 6; i += 1) sockets.at(-1).onclose();
+    sockets.at(-1).onopen();
+    sockets.at(-1).onclose();
+    check(RETRY_MOST === 5 && same(waits, [250, 750, 2250, 5000, 5000, 5000, 250]), 'link',
+      `reconnecting must wait longer each time, up to 5 s: ${waits}`);
+    const settled = new Link(shown, { url: 'ws://unused' });
+    check(settled.retry === SETTINGS.link.retry && settled.backoff === SETTINGS.link.backoff, 'link',
+      'the waits to reconnect must be the settings\'');
   } finally {
     globalThis.WebSocket = browsers;
   }
@@ -728,6 +781,7 @@ function checkPanel() {
     slider.dispatchEvent(new Event('input'));
     check(output.textContent === '60%' && actions.length === 0, 'slider',
       'must show its value as it moves, and send it only when released');
+    check(slider.getAttribute('aria-valuetext') === '60%', 'slider', 'its value must be read aloud with its unit');
     slider.dispatchEvent(new Event('change'));
     check(same(actions.pop(), ['test', 'a.slider', 60]), 'slider', 'the value must be sent when released');
     slider.dispatchEvent(new PointerEvent('pointerdown'));
@@ -788,6 +842,59 @@ function checkPanel() {
     for (const panel of [{ name: 'x' }, { name: '', sections: [] }, { sections: [] }, 'settings', 42]) {
       view.show(panel);
       check(root.hidden, 'panel', `${JSON.stringify(panel)} must show nothing`);
+    }
+
+    // Focus, as WAI-ARIA's modal dialog pattern moves it: into the panel as it opens, kept
+    // in it by Tab, to a question and back to what asked, and back out as the panel goes.
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    try {
+      opener.focus();
+      const english = catalogFor({ languages: ['en'] });
+      view.show(EVERY_KIND, english);
+      check(document.activeElement === $('.done'), 'focus', 'an opening panel must take focus, on its first control');
+      const tab = (shiftKey = false) => document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+      const controls = $$('button, input').filter((control) => control.getClientRects().length > 0);
+      tab(true);
+      check(document.activeElement === controls.at(-1), 'focus', 'Shift+Tab on the first control must go to the last');
+      tab();
+      check(document.activeElement === $('.done'), 'focus', 'Tab on the last control must go to the first');
+      const asker = $('.toggle .switch');
+      asker.focus();
+      asker.click();
+      check(document.activeElement === $('.question .no'), 'focus', 'a question must take focus, on its safe answer');
+      tab(true);
+      check(document.activeElement === $('.question .yes'), 'focus', 'Tab must stay within the question');
+      view.show(withValue(EVERY_KIND, 'a.info', 'meanwhile'), english); // updated in place, focus stays
+      check(document.activeElement === $('.question .yes'), 'focus', 'an update in place must leave focus where it is');
+      $('.question .no').focus();
+      $('.question .no').click();
+      check(document.activeElement === asker, 'focus', 'a question answered must give focus back to what asked');
+      $('.done').click();
+      check(document.activeElement === opener, 'focus', 'a panel that goes must give focus back to what had it');
+
+      // The panel's own words are the robot's, and change with its languages.
+      const vietnamese = catalogFor({ languages: ['vi'] });
+      view.show(EVERY_KIND, vietnamese);
+      $('.toggle .switch').click();
+      const said = [$('.done'), $('.question .no'), $('.question .yes')].map((button) => button?.textContent);
+      check(same(said, ['panel.done', 'panel.cancel', 'panel.yes'].map((id) => vietnamese.text(id)))
+        && !said.includes('Done'), 'panel', `its words must be the robot's: ${said}`);
+      view.show(EVERY_KIND, english);
+      check($('.done')?.textContent === 'Done' && $('.question').hidden, 'panel',
+        'a panel must be drawn anew in the robot\'s new language');
+      view.show(null);
+
+      // A help line describes its control.
+      view.show(EXAMPLE, english);
+      const helped = $$('.toggle').find((row) => row.querySelector('.help'));
+      const help = helped?.querySelector('.help');
+      check(Boolean(help?.id) && helped.querySelector('.switch').getAttribute('aria-describedby') === help.id,
+        'panel', 'a help line must describe its switch');
+      view.show(null);
+    } finally {
+      opener.remove();
     }
 
     // A long panel keeps its place when it is updated, and when it gains an item.
@@ -853,6 +960,12 @@ async function checkSleep() {
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
   };
   const face = (player) => player.animator.layers.at(-1).name;
+  // A player that draws frames while started (player.js).
+  const drawing = () => ({
+    animator: still(), status: {}, offset: 0, now: () => 2, running: true,
+    start() { this.running = true; },
+    stop() { this.running = false; },
+  });
 
   // Without sleep (the studio), asleep still shows the sleeping face, and no scene or panel.
   const shown = [];
@@ -869,8 +982,8 @@ async function checkSleep() {
   const wakeLock = fakeWakeLock();
   const page = new EventTarget();
   page.visibilityState = 'visible';
-  const player = { animator: still(), status: {}, offset: 0, now: () => 2 };
-  const sleep = new Sleep(player, { drowsy: 3, release: 2, grace: 30, wakeLock, page, timers });
+  const player = drawing();
+  const sleep = new Sleep(player, { drowsy: 3, release: 2, grace: 30, dark: 20, wakeLock, page, timers });
   const state = (asleep, expression = 'happy') => {
     apply({ type: 'state', face: { expression }, scene: { name: 'clock' }, asleep }, player, null, sleep);
   };
@@ -957,7 +1070,7 @@ async function checkSleep() {
   await flush();
   check(wakeLock.requests === before, 'sleep', 'without its link, the page must not ask for the lock');
   sleep.connected(false);
-  check(timers.pending.size === 0, 'sleep', 'a link gone must not be timed again');
+  check(![...timers.pending.values()].some((t) => t.ms === 30000), 'sleep', 'a link gone must not be timed again');
   sleep.connected(true);
   await flush();
   check(wakeLock.requests === before, 'sleep', 'a link back must wait for the robot to say it is awake');
@@ -973,10 +1086,99 @@ async function checkSleep() {
   check(wakeLock.held.length === 0, 'sleep', 'a lock granted without the link must go');
 
   // Without the Wake Lock API, sleep still shows.
-  const plain = { animator: still(), status: {}, offset: 0, now: () => 2 };
-  const without = new Sleep(plain, { drowsy: 3, release: 2, wakeLock: null, page: null, timers: fakeTimers() });
+  const plain = drawing();
+  const without = new Sleep(plain, { drowsy: 3, release: 2, dark: 20, wakeLock: null, page: null, timers: fakeTimers() });
   apply({ type: 'state', face: {}, asleep: true }, plain, null, without);
   check(face(plain) === SLEEPY, 'sleep', 'without a wake lock, the face must still fall asleep');
+
+  // A screen let go is dark once the kiosk's idle time has passed without a touch, and the
+  // page draws no frames then; a touch, or the robot's wake key, draws it again (ADR-0021).
+  const drawn = drawing();
+  const clock = fakeTimers();
+  const screen = new EventTarget();
+  screen.visibilityState = 'visible';
+  const dimming = new Sleep(drawn, { drowsy: 3, release: 2, grace: 30, dark: 20, wakeLock: fakeWakeLock(),
+    page: screen, timers: clock });
+  const waits = () => [...clock.pending.values()].map((t) => t.ms);
+  const touch = (type = 'pointerdown') => screen.dispatchEvent(new Event(type));
+  dimming.connected(true);
+  dimming.follow(false);
+  touch();
+  check(drawn.running && waits().length === 0, 'dark', 'a touch on a screen held on must time nothing');
+  dimming.follow(true);
+  clock.runAll(); // the eyes close, and the lock goes
+  check(drawn.running && same(waits(), [20000]), 'dark', 'a screen let go must be drawn until it is dark');
+  const timed = [...clock.pending.keys()];
+  touch();
+  check(drawn.running && same(waits(), [20000]) && !same([...clock.pending.keys()], timed), 'dark',
+    'a touch must keep the screen on for the idle time again, timed once');
+  clock.runAll();
+  check(!drawn.running, 'dark', 'a dark screen must not be drawn');
+  touch('keydown');
+  check(drawn.running && same(waits(), [20000]), 'dark', 'the wake key must draw the screen again, until dark again');
+  dimming.follow(false);
+  check(drawn.running && waits().length === 0, 'dark', 'woken, the screen must be drawn, and not go dark');
+  touch();
+  check(waits().length === 0, 'dark', 'a touch on a screen held on again must time nothing');
+  dimming.connected(false);
+  clock.runAll(); // grace
+  clock.runAll(); // dark
+  check(!drawn.running, 'dark', 'a screen without its link must go dark too');
+  dimming.connected(true);
+  dimming.follow(false);
+  check(drawn.running && waits().length === 0, 'dark', 'a robot back and awake must draw its screen');
+
+  // Dark no sooner than the kiosk turns the screen off, or the face would stand still on it.
+  const config = await (await fetch(KIOSK)).text();
+  const idle = Number(/^idle-timeout=(\d+)$/m.exec(config)?.[1]);
+  check(Number.isFinite(idle) && SETTINGS.sleep.dark >= idle, 'dark',
+    `dark, ${SETTINGS.sleep.dark} s, must not come before the kiosk's idle time, ${idle} s`);
+}
+
+// The player's display refreshes, on a display that refreshes when told to.
+function checkPlayer() {
+  const asked = new Map();
+  let id = 0;
+  let ms = 0;
+  const frames = {
+    request: (run) => {
+      id += 1;
+      asked.set(id, run);
+      return id;
+    },
+    cancel: (which) => asked.delete(which),
+    now: () => ms,
+  };
+  const refresh = (at) => {
+    ms = at;
+    const due = [...asked.values()];
+    asked.clear();
+    for (const run of due) run(at);
+  };
+  const player = new Player(document.createElement('canvas'), still(), { frames });
+  try {
+    player.start();
+    player.start();
+    check(asked.size === 1, 'player', `started twice, it must ask for one refresh, not ${asked.size}`);
+    player.stop();
+    check(asked.size === 0, 'player', 'stopped, it must ask for no refresh');
+    player.start();
+    player.stop();
+    player.start();
+    refresh(0);
+    check(asked.size === 1, 'player', `stopped and started again, it must draw once a refresh, not ${asked.size} times`);
+
+    // Frames four times a second: the clock holds each back to a tenth of a second, and a
+    // voice level is still timed in real time, silence after half a second.
+    player.animator.voice(1, player.real());
+    for (const at of [250, 500, 750, 1000]) refresh(at);
+    const { clock, animator } = player;
+    check(Math.abs(clock - 0.4) < 1e-9 && animator.real === 1 && animator.heard.level < 0.5, 'player',
+      `a voice level a second old must fade on a slow clock: clock ${clock}, level ${animator.heard.level.toFixed(2)}`);
+  } finally {
+    player.stop();
+    player.observer.disconnect();
+  }
 }
 
 function checkPress() {
@@ -1060,6 +1262,7 @@ function showSheet() {
     checkPanel();
     checkNotice();
     await checkSleep();
+    checkPlayer();
     checkPress();
     checkStatusRow();
     const cases = await checkCatalogs(check, fail);

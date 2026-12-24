@@ -10,7 +10,12 @@
      is lit by the software, or by the touch that woke it.
    - Without its link to the robot for a while, the page lets the lock go too, and the
      screen turns off as if the robot slept; a touch still lights it. The robot, back
-     and awake, says so, and the page holds the lock again. */
+     and awake, says so, and the page holds the lock again.
+   - A screen let go is dark once the kiosk's idle time has passed without a touch or a
+     key, and the page then draws no frames: Chromium does not learn that the screen is
+     off, and goes on drawing (ADR-0021). Whatever lights the dark screen reaches the page
+     as a key, the robot's wake key, and the page draws again. On a screen that no kiosk
+     turns off, such as a developer's, the face then stands still until touched. */
 
 export const SLEEPY = 'sleepy'; // the face as the robot falls asleep
 export const ASLEEP = 'asleep'; // its face once its eyes have closed
@@ -18,13 +23,16 @@ export const ASLEEP = 'asleep'; // its face once its eyes have closed
 export class Sleep {
   /** `player` shows the face (player.js). `drowsy` and `release` are the seconds of a
       sleepy face before the eyes close, and of closed eyes before the lock goes;
-      `grace`, of a link down before the lock goes (settings.js). `wakeLock` is the
-      browser's (navigator.wakeLock), or null where it has none; `page` is the
-      document, whose visibility the lock follows; `timers` sets and clears timeouts. */
+      `grace`, of a link down before the lock goes; `dark`, after the lock goes or the
+      last touch or key since, before the screen is dark (settings.js). `wakeLock` is the
+      browser's (navigator.wakeLock), or null where it has none; `page` is the document,
+      whose visibility the lock follows, and whose touches and keys light the screen;
+      `timers` sets and clears timeouts. */
   constructor(player, {
     drowsy,
     release,
     grace,
+    dark,
     wakeLock = globalThis.navigator?.wakeLock ?? null,
     page = globalThis.document ?? null,
     timers = { set: (run, ms) => setTimeout(run, ms), clear: (id) => clearTimeout(id) },
@@ -33,6 +41,7 @@ export class Sleep {
     this.drowsy = drowsy;
     this.release = release;
     this.grace = grace;
+    this.dark = dark;
     this.wakeLock = wakeLock;
     this.page = page;
     this.timers = timers;
@@ -42,7 +51,12 @@ export class Sleep {
     this.pending = []; // the timers of falling asleep
     this.linked = false; // linked to the robot, or not for less than `grace`
     this.dropping = null; // the timer of a link down, until the link opens
+    this.loose = false; // the screen let go: the kiosk may turn it off
+    this.darkening = null; // the timer of a screen let go, until it is dark
     page?.addEventListener('visibilitychange', () => this.hold());
+    for (const type of ['pointerdown', 'keydown']) {
+      page?.addEventListener(type, () => this.touched(), { capture: true, passive: true });
+    }
   }
 
   /** Follow the software's state: `asleep` as it says. Returns whether the face is
@@ -92,9 +106,15 @@ export class Sleep {
   }
 
   /** Hold the lock while awake, linked and shown; the browser refuses it to a hidden
-      page, and lets it go when the page hides. */
+      page, and lets it go when the page hides. The screen is the robot's again: the
+      face is drawn. */
   hold() {
-    if (this.asleep || !this.linked || this.lock || this.asking || !this.wakeLock) return;
+    if (this.asleep || !this.linked) return;
+    this.loose = false;
+    this.timers.clear(this.darkening); // with none, or one run, it does nothing
+    this.darkening = null;
+    this.player.start();
+    if (this.lock || this.asking || !this.wakeLock) return;
     if (this.page && this.page.visibilityState !== 'visible') return;
     this.asking = true;
     this.wakeLock.request('screen').then((lock) => {
@@ -118,5 +138,24 @@ export class Sleep {
 
   letGo() {
     this.lock?.release(); // its release event forgets it
+    this.loose = true;
+    this.darken();
+  }
+
+  /** A touch or a key on the page: on a screen let go, it lights the screen if it was
+      dark, and keeps it on for the kiosk's idle time again, as it does the kiosk. */
+  touched() {
+    if (!this.loose) return;
+    this.player.start();
+    this.darken();
+  }
+
+  /** Stop drawing once the screen let go is dark: `dark` seconds from now. */
+  darken() {
+    this.timers.clear(this.darkening);
+    this.darkening = this.timers.set(() => {
+      this.darkening = null;
+      this.player.stop();
+    }, this.dark * 1000);
   }
 }

@@ -15,10 +15,11 @@
      few seconds on one that is, when its owner asks for set-up.
    An unknown state reads as `closed`; a code or a link that is not one shows dashes
    or an empty frame. The QR code is drawn dark on light, without glow, so that
-   cameras read it. */
+   cameras read it. Its words are the catalogs' (catalog.js), each given its room. */
 
 import qrcodegen from '../../third_party/qrcodegen/qrcodegen.js';
 import { TAU } from '../math.js';
+import { SETTINGS } from '../settings.js';
 import { BACKGROUND, rgba } from '../tones.js';
 import { clip, digits, text } from '../text.js';
 import { CORNER, cached, spinner } from './kit.js';
@@ -31,9 +32,10 @@ export const LINK_LENGTH = 256; // characters, as in the protocol's vocabulary
 const CARD = { x: -72, y: 12, side: 136, r: 10 }; // the QR code's light square
 const QUIET = 4; // modules of light margin around a QR code (ISO/IEC 18004)
 const COLUMN = 80; // the x of the text beside the QR code
+const COLUMN_ROOM = 152; // its width: from the QR code's edge to the screen's
+const ROOM = 280; // the width of the text under the face, centred on x = -10
 
 const codes = new Map(); // link -> its QR code (null if it cannot be one), most recent last
-const CODES = 4;
 
 /** The QR code of `link`, encoded once. */
 function qrCode(link) {
@@ -45,7 +47,7 @@ function qrCode(link) {
     code = null; // too long to be a QR code
   }
   codes.set(link, code);
-  if (codes.size > CODES) codes.delete(codes.keys().next().value);
+  if (codes.size > SETTINGS.cache.codes) codes.delete(codes.keys().next().value);
   return code;
 }
 
@@ -79,13 +81,13 @@ function drawCard(ctx, link, pixels) {
   ctx.restore();
 }
 
-function drawCode(ctx, data, alpha, pixels) {
+function drawCode(ctx, data, alpha, pixels, catalog) {
   ctx.globalAlpha = alpha;
   drawCard(ctx, data.link, pixels);
   const code = typeof data.code === 'string' && /^[0-9]{8}$/.test(data.code) ? data.code : '-'.repeat(CODE_LENGTH);
   const half = CODE_LENGTH / 2;
   ctx.globalAlpha = alpha * 0.65;
-  text(ctx, 'Set me up in the app', COLUMN, -16, 12, { weight: 500 });
+  text(ctx, catalog.text('setup.code'), COLUMN, -16, 12, { weight: 500, room: COLUMN_ROOM });
   ctx.globalAlpha = alpha;
   digits(ctx, code.slice(0, half), COLUMN, 20, 32);
   digits(ctx, code.slice(half), COLUMN, 56, 32);
@@ -95,17 +97,17 @@ function drawCode(ctx, data, alpha, pixels) {
   }
 }
 
+// The catalogs' message of each state under a spinner.
 const WORDS = {
-  connected: 'Setting up with the app',
-  connecting: 'Connecting',
-  closed: 'Tap to set me up',
+  connected: 'setup.connected',
+  connecting: 'setup.connecting',
 };
 // What, why, then what to do: a note that stands out.
 const UNAVAILABLE = [
-  'I cannot be set up',
-  'A part inside me is not responding',
-  'Turn me off, then on again',
-  'If this keeps happening, I need service',
+  'setup.unavailable.title',
+  'setup.unavailable.why',
+  'setup.unavailable.act',
+  'setup.unavailable.service',
 ];
 
 const state = (data) => (STATES.includes(data.state) ? data.state : 'closed');
@@ -115,27 +117,27 @@ export default {
   slot: CORNER,
   example: { state: 'code', code: '12345678', discriminator: '3F7A', link: 'setup:2:3F7A:12345678' },
 
-  draw(ctx, t, { alpha, data, pixels }) {
+  draw(ctx, t, { alpha, data, pixels, catalog }) {
     const now = state(data);
     if (now === 'code') {
-      drawCode(ctx, data, alpha, pixels);
+      drawCode(ctx, data, alpha, pixels, catalog);
       return;
     }
     if (now === 'unavailable') {
       const [title, ...lines] = UNAVAILABLE;
       ctx.globalAlpha = alpha;
-      text(ctx, title, -10, -28, 22, { weight: 600 });
+      text(ctx, catalog.text(title), -10, -28, 22, { weight: 600, room: ROOM });
       ctx.globalAlpha = alpha * 0.65;
-      lines.forEach((line, i) => text(ctx, line, -10, 4 + 20 * i, 13, { weight: 500 }));
+      lines.forEach((line, i) => text(ctx, catalog.text(line), -10, 4 + 20 * i, 13, { weight: 500, room: ROOM }));
       return;
     }
     if (now === 'closed') {
       ctx.globalAlpha = alpha * (0.75 + 0.25 * Math.cos(TAU * t * 0.4)); // a slow breath
-      text(ctx, WORDS.closed, -10, 0, 22, { weight: 600 });
+      text(ctx, catalog.text('setup.closed'), -10, 0, 22, { weight: 600, room: ROOM });
       return;
     }
     spinner(ctx, -10, -10, 34, t, alpha);
     ctx.globalAlpha = alpha * 0.75;
-    text(ctx, WORDS[now], -10, 52, 18, { weight: 600 });
+    text(ctx, catalog.text(WORDS[now]), -10, 52, 18, { weight: 600, room: ROOM });
   },
 };

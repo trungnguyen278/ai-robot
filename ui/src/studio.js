@@ -212,7 +212,7 @@ voice.addEventListener('input', () => {
 });
 setInterval(() => {
   const level = Number(voice.value);
-  if (level > 0) animator.voice(level, player.now());
+  if (level > 0) animator.voice(level, player.real());
 }, 100);
 
 // Life, playback and status.

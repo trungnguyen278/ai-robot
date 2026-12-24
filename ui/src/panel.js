@@ -6,8 +6,13 @@
    panel as the robot took it: the view keeps nothing the software did not send.
 
    In HTML rather than on the canvas, for what the browser brings: scrolling, focus,
-   controls a finger can work, and reading aloud. */
+   controls a finger can work, and reading aloud. Focus follows WAI-ARIA's modal dialog
+   pattern (APG, Dialog (Modal) Pattern): it moves to the panel's first control as the
+   panel opens, Tab keeps it inside, and it goes back to where it was when the panel
+   goes; a question likewise takes it, and gives it back to the control that asked.
+   The panel's own words, its Done and its answers, are the catalogs' (catalog.js). */
 
+import { catalogFor } from './catalog.js';
 import { ROUND_INSET } from './layout.js';
 import { SETTINGS } from './settings.js';
 import { font } from './text.js';
@@ -126,9 +131,10 @@ function sectionsOf(panel) {
 }
 
 // All a panel shows but its values: a panel sent again with the same layout is
-// updated in place, where the owner left it; one with another is drawn anew.
-function layoutOf(panel, sections) {
-  return JSON.stringify([panel.name, text(panel.title), sections.map(({ title, items }) => [title,
+// updated in place, where the owner left it; one with another, or in other words of
+// its own (`done`, as the robot's languages change), is drawn anew.
+function layoutOf(panel, sections, done) {
+  return JSON.stringify([panel.name, text(panel.title), done, sections.map(({ title, items }) => [title,
     items.map((item) => [item.id, item.kind, item.label, item.help, item.min, item.max, item.step,
       item.unit, item.choices])])]);
 }
@@ -158,6 +164,10 @@ export class PanelView {
     this.body = null;
     this.question = null;
     this.dismiss = null; // takes a question away, while one is asked
+    this.asking = null; // the id of the item whose question is asked
+    this.catalog = null; // the words of the panel on screen
+    this.opener = null; // what had focus before the panel opened, to give it back
+    this.helps = 0; // help lines drawn, for their element ids
     if (!this.document.getElementById(STYLE)) {
       const sheet = this.document.createElement('style');
       sheet.id = STYLE;
@@ -175,6 +185,7 @@ export class PanelView {
       root.addEventListener(type, () => this.awake(), { capture: true, passive: true });
     }
     root.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab') this.keep(event);
       if (event.key !== 'Escape') return;
       if (this.dismiss) this.dismiss();
       else this.close();
@@ -186,31 +197,40 @@ export class PanelView {
     this.root.classList.toggle('round', shape === 'round');
   }
 
-  /** Show `panel` as the software sent it, or none (`null`). */
-  show(panel) {
+  /** Show `panel` as the software sent it, or none (`null`), with the panel's own words
+      from `catalog` (catalog.js), in the robot's languages. */
+  show(panel, catalog = catalogFor()) {
     if (!isObject(panel) || typeof panel.name !== 'string' || !panel.name || !Array.isArray(panel.sections)) {
       this.hide();
       return;
     }
+    this.catalog = catalog;
     const sections = sectionsOf(panel);
-    const layout = layoutOf(panel, sections);
+    const layout = layoutOf(panel, sections, catalog.text('panel.done'));
     const opening = this.panel?.name !== panel.name;
+    if (this.panel === null) this.opener = this.within() ? null : this.document.activeElement;
     if (layout === this.layout) {
       for (const { items } of sections) for (const item of items) this.updates.get(item.id)?.(item);
     } else {
       const scroll = opening ? 0 : this.body.scrollTop;
+      // Drawn anew, focus goes back to the item that had it, if it is still there.
+      const focused = opening ? null : this.focusedItem();
       this.draw(panel, sections);
       this.layout = layout;
       this.root.hidden = false;
       this.body.scrollTop = scroll;
+      if (opening) this.first()?.focus();
+      else if (focused !== undefined) (this.controlOf(focused) ?? this.first())?.focus();
     }
     this.panel = panel;
     this.root.hidden = false;
     if (opening) this.awake();
   }
 
-  /** Take the panel away, without a word to the software. */
+  /** Take the panel away, without a word to the software. Focus, if it was on the
+      panel, goes back to what had it before. */
   hide() {
+    const focused = this.within();
     if (this.timer !== null) this.timers.clear(this.timer);
     this.timer = null;
     this.panel = null;
@@ -219,8 +239,11 @@ export class PanelView {
     this.body = null;
     this.question = null;
     this.dismiss = null;
+    this.asking = null;
     this.root.hidden = true;
     this.root.replaceChildren();
+    if (focused && this.opener?.isConnected) this.opener.focus();
+    this.opener = null;
   }
 
   /** The owner closes the panel: it goes at once, and the software is told. */
@@ -238,6 +261,52 @@ export class PanelView {
 
   act(id, value) {
     if (this.panel) this.onAction(this.panel.name, id, value);
+  }
+
+  // ---- focus ----
+
+  /** Whether focus is on the panel. */
+  within() {
+    return this.root.contains(this.document.activeElement);
+  }
+
+  /** The id of the item whose control has focus, null if focus is elsewhere on the panel,
+      or undefined if it is off the panel. A question's focus is its item's. */
+  focusedItem() {
+    if (!this.within()) return undefined;
+    if (this.question?.contains(this.document.activeElement)) return this.asking;
+    return this.document.activeElement.closest('[data-item]')?.dataset.item ?? null;
+  }
+
+  /** The controls focus may move to, in order: a question's while one is asked. */
+  targets() {
+    const scope = this.dismiss ? this.question : this.root;
+    return [...scope.querySelectorAll('button, input')].filter((target) => !target.disabled
+      && target.getClientRects().length > 0 && (this.dismiss !== null || !this.question.contains(target)));
+  }
+
+  /** The first control, which takes focus as the panel opens: its Done. */
+  first() {
+    return this.targets()[0] ?? null;
+  }
+
+  /** The control of the item `id`: its row, if a button, or the first control in it. */
+  controlOf(id) {
+    const row = [...this.root.querySelectorAll('[data-item]')].find((element) => element.dataset.item === id);
+    if (!row) return null;
+    return row.matches('button') ? row : row.querySelector('button, input');
+  }
+
+  /** Keep Tab inside the panel, or inside its question: from the last control to the
+      first, and back with Shift. */
+  keep(event) {
+    const targets = this.targets();
+    if (!targets.length) return;
+    const active = this.document.activeElement;
+    const edge = event.shiftKey ? targets[0] : targets[targets.length - 1];
+    if (active !== edge && targets.includes(active)) return;
+    event.preventDefault();
+    (event.shiftKey ? targets[targets.length - 1] : targets[0]).focus();
   }
 
   // ---- drawing ----
@@ -259,10 +328,11 @@ export class PanelView {
   draw(panel, sections) {
     this.updates.clear();
     this.dismiss = null;
+    this.asking = null;
     const title = this.element('h1', '', text(panel.title));
     title.id = `${this.id}-title`;
     const header = this.element('header');
-    header.append(title, this.control('done', 'Done', () => this.close()));
+    header.append(title, this.control('done', this.catalog.text('panel.done'), () => this.close()));
     this.body = this.element('div', 'body');
     for (const section of sections) {
       const group = this.element('section');
@@ -291,11 +361,22 @@ export class PanelView {
       `button` element, the others a `div`. */
   row(item, tag = 'div') {
     const row = this.element(tag, `item ${item.kind}`);
+    row.dataset.item = item.id;
     const words = this.element('div', 'text');
     words.append(this.element('div', 'label', text(item.label)));
-    if (text(item.help)) words.append(this.element('div', 'help', item.help));
+    if (text(item.help)) {
+      const help = this.element('div', 'help', item.help);
+      help.id = `${this.id}-help-${++this.helps}`;
+      words.append(help);
+    }
     row.append(words);
     return row;
+  }
+
+  /** Have `control` described by the help line of its `row`, if it has one. */
+  describe(control, row) {
+    const help = row.querySelector('.help');
+    if (help) control.setAttribute('aria-describedby', help.id);
   }
 
   toggle(item) {
@@ -305,6 +386,7 @@ export class PanelView {
     control.type = 'button';
     control.setAttribute('role', 'switch');
     control.setAttribute('aria-label', text(item.label));
+    this.describe(control, row);
     const set = (on) => control.setAttribute('aria-checked', String(on));
     set(item.value === true);
     control.addEventListener('click', () => {
@@ -313,7 +395,7 @@ export class PanelView {
         set(on);
         this.act(item.id, on);
       };
-      if (on && text(current.confirm)) this.ask(current, go);
+      if (on && text(current.confirm)) this.ask(current, go, control);
       else go();
     });
     this.updates.set(item.id, (next) => {
@@ -330,14 +412,17 @@ export class PanelView {
     const input = this.element('input');
     input.type = 'range';
     input.setAttribute('aria-label', text(item.label));
+    this.describe(input, row);
     const low = Number.isFinite(item.min) ? item.min : 0;
     const high = Number.isFinite(item.max) && item.max > low ? item.max : low + 1;
     input.min = String(low);
     input.max = String(high);
     input.step = Number.isFinite(item.step) && item.step > 0 ? String(item.step) : 'any';
     const unit = text(item.unit);
+    // Shown, and read aloud, with its unit.
     const shown = () => {
       output.textContent = `${input.value}${unit}`;
+      input.setAttribute('aria-valuetext', output.textContent);
     };
     const set = (value) => {
       input.value = String(Number.isFinite(value) ? value : low);
@@ -373,6 +458,7 @@ export class PanelView {
     const group = this.element('div', 'choices');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', text(item.label));
+    this.describe(group, row);
     const options = (Array.isArray(item.choices) ? item.choices : [])
       .filter((option) => isObject(option) && 'value' in option);
     let chosen = item.value;
@@ -402,7 +488,7 @@ export class PanelView {
     row.type = 'button';
     row.addEventListener('click', () => {
       const go = () => this.act(item.id, undefined);
-      if (text(current.confirm)) this.ask(current, go);
+      if (text(current.confirm)) this.ask(current, go, row);
       else go();
     });
     this.updates.set(item.id, (next) => {
@@ -422,12 +508,16 @@ export class PanelView {
   }
 
   /** Ask the question of `item` over the panel, with the lines under it and the label
-      of the answer that goes ahead; `then` runs if the owner goes ahead. */
-  ask(item, then) {
+      of the answer that goes ahead; `then` runs if the owner goes ahead. Focus goes back
+      to `from`, the control that asked, when the question goes. */
+  ask(item, then, from) {
     const end = () => {
+      const focused = this.question.contains(this.document.activeElement);
       this.dismiss = null;
+      this.asking = null;
       this.question.hidden = true;
       this.question.replaceChildren();
+      if (focused && from.isConnected) from.focus();
     };
     const words = this.element('p', '', item.confirm);
     words.id = `${this.id}-question`;
@@ -436,8 +526,8 @@ export class PanelView {
     for (const line of Array.isArray(item.confirm_lines) ? item.confirm_lines : []) {
       if (text(line)) lines.append(this.element('p', '', line));
     }
-    const no = this.control('no', 'Cancel', end);
-    const yes = this.control('yes', text(item.confirm_label) || 'Yes', () => {
+    const no = this.control('no', this.catalog.text('panel.cancel'), end);
+    const yes = this.control('yes', text(item.confirm_label) || this.catalog.text('panel.yes'), () => {
       end();
       then();
     });
@@ -456,6 +546,7 @@ export class PanelView {
     this.question.replaceChildren(box);
     this.question.hidden = false;
     this.dismiss = end;
+    this.asking = item.id;
     no.focus(); // the safe answer, for a key pressed without looking
   }
 }

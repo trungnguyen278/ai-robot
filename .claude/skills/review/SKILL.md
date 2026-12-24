@@ -147,7 +147,7 @@ A failing check is a finding; fix it before reading further.
 - Every drawing path copes with missing or malformed data (the tests' `NONSENSE`), and keeps inside the 180-unit disc and clear of the face's `CORNER`.
 - A number that becomes a `Date` is taken only when the `Date` is valid: past ECMA-262's ±8.64e15 ms, it is an Invalid Date, on which `Intl` throws, and a throw in a frame stops the frame loop for good. A `time` of 1e300 would have frozen the face (the review of #87).
 - Text is measured with the font it is drawn with (`text.js`) and cut by characters (`clip`), not by UTF-16 units.
-- Texts come from the catalogs (`catalog.text(id, values)`, `src/catalog.js`), and dates and times from `:date` and `:time` placeholders of a `Date`, never written by hand: the clock once wrote its hours with `getHours()` and its days and months from English lists.
+- Texts come from the catalogs (`catalog.text(id, values)`, `src/catalog.js`), the HTML panels' own words (Done, Cancel, Yes) and a scene's fallback words too, and dates and times from `:date` and `:time` placeholders of a `Date`, never written by hand: the clock once wrote its hours with `getHours()` and its days and months from English lists.
 - An instant shows in the robot's time zone, which the catalog gives it, never in the browser's: a `Date`'s local getters (`getHours`, `getDay`) and `toLocale…String` without `timeZone` read the zone of the device the page runs on. The clock's hands take `catalog.wall()`.
 - A text drawn in a fixed space may be wider in another language, or in a 12-hour clock ("12:35 PM"): it gets its room (`text()`'s `room`, `digits()`'s), and the tests draw it in more than one language.
 - Numbers and dates take their form from the ICU of the Chromium in the robot's image, which CI's headless Chrome does not share. A change to how the renderer formats them, its first catalog module included, and an image that changes Chromium, are checked on the Pi, in that Chromium (ai-platform's `catalogs/README.md` at `d1c0ee8`, check 5).
@@ -156,6 +156,11 @@ A failing check is a finding; fix it before reading further.
 - A test page that reports no result failed to load: a syntax error, such as a `const` declared twice in one scope, stops the module before any check. `node --check` a copy of each changed file, named `.mjs`.
 - What lies over a panel, such as a notice, lets touches through (`pointer-events: none`), or the panel's controls stop answering under it; the studio's overlay rule gives touch back to its children, so such a layer is excluded there too.
 - What the page holds for the robot (a wake lock, a panel, a notice) goes when its link does, at once or after a grace period: a page that lost its link kept the screen lit for good.
+- A rule of the protocol timed in real time, such as a voice level's half second, takes `player.real()`, not the animator's clock: the clock holds a slow frame back to a tenth of a second, and the studio slows it, so a level once stayed fresh for over a second at 4 frames a second.
+- Work that runs every frame, or on a timer, stops while the screen is dark: Chromium on the kiosk stays `visible` then (ADR-0021), so `visibilitychange` never says it; `sleep.js` stops the frame loop once `dark` has passed. Nothing once stopped it, and every frame blurs the face (the audit of 2026-12-25).
+- A loop that stops and starts cancels what it asked for: a `Player` stopped and started within one frame once ran two loops of display refreshes, each asking for the next, and drew every frame twice.
+- The animator's layers go once they cannot show: one replaced at the same time it was asked for, and one faded out, as the next change comes. A hidden tab's frames stop, and its layers once piled up by the hundred.
+- A view that takes input over the face, a panel or its question, moves focus as WAI-ARIA's modal dialog pattern: in as it opens, kept in by Tab, and back to what had it as it goes.
 
 ### System services and the Pi's set-up (`adapters/`, `tools/pi/`)
 

@@ -14,8 +14,13 @@
      share a slot.
 
    Time is passed in (seconds) and randomness comes from a seeded generator, so the
-   same calls give the same frames; the tests rely on it. How the face moves is tuned
-   in settings.js.
+   same calls give the same frames; the tests rely on it. Real time may be passed too,
+   where the player slows its clock or holds back a slow frame: the voice's levels are
+   timed by it, as the protocol's half second of silence is real time. How the face moves
+   is tuned in settings.js.
+
+   A change asked for at the very time another began replaces it, which never showed:
+   changes asked for while no frame runs, as in a hidden tab, would otherwise pile up.
 */
 
 import { DEFAULT_EXPRESSION, EXPRESSIONS } from './expressions.js';
@@ -33,6 +38,11 @@ const NO_LIFE = { blink: 0, glance: 0, breathe: 0 };
 // The screen protocol's rule: a voice level older than this counts as silence
 // (protocol/screen/README.md, voice).
 const VOICE_HOLD = 0.5;
+
+// The layers that still show at `time`, when another is asked for: those not yet faded
+// out over `span`, less one that began entering at `time` itself, which never showed.
+const settled = (layers, time, span) => layers.filter((layer) => (layer.leave === null
+  ? layer.enter !== time : time - layer.leave < span));
 
 // Moves `value` towards `target`, `tau` being the time it takes to cover about 63 %.
 const approach = (value, target, dt, tau) => target + (value - target) * Math.exp(-dt / tau);
@@ -60,6 +70,7 @@ export class Animator {
     this.library = library;
     this.random = generator(seed);
     this.time = time;
+    this.real = time; // real time, in seconds, as of the latest frame
     this.layers = []; // the expressions on screen, the newest last
     this.sceneLayers = []; // the scenes on screen, the newest last
     this.held = { until: -Infinity, next: null }; // a scene that plays to its end first
@@ -94,6 +105,7 @@ export class Animator {
     const toneName = tone && TONES[tone] ? tone : spec.tone;
     const top = this.layers[this.layers.length - 1];
     if (top && top.name === known && top.tone === toneName) return known;
+    this.layers = settled(this.layers, time, TRANSITION);
     for (const layer of this.layers) if (layer.leave === null) layer.leave = time;
     const layer = {
       name: known,
@@ -138,6 +150,7 @@ export class Animator {
       }
       return known;
     }
+    this.sceneLayers = settled(this.sceneLayers, time, SCENE_TRANSITION);
     for (const layer of this.sceneLayers) if (layer.leave === null) layer.leave = time;
     if (known) {
       const enter = instant ? -Infinity : time;
@@ -152,10 +165,11 @@ export class Animator {
     this.gaze.target = target ? { x: clamp(target.x, -1, 1), y: clamp(target.y, -1, 1) } : null;
   }
 
-  /** The loudness, from 0 to 1, of the voice the face reacts to. */
-  voice(level, time = this.time) {
+  /** The loudness, from 0 to 1, of the voice the face reacts to, heard at `real`, in
+      real time (seconds, on the clock of `frame`'s `real`). */
+  voice(level, real = this.real) {
     this.heard.target = clamp(level, 0, 1);
-    this.heard.at = time;
+    this.heard.at = real;
   }
 
   blink(time = this.time) {
@@ -168,10 +182,12 @@ export class Animator {
     return enter * leave;
   }
 
-  /** The face at `time`, in seconds; calls must not go back in time. */
-  frame(time) {
+  /** The face at `time`, in seconds, and `real`, in real time if it runs apart from
+      `time`; calls must not go back in time. */
+  frame(time, real = time) {
     const dt = clamp(time - this.time, 0, 0.1);
     this.time = Math.max(this.time, time);
+    this.real = Math.max(this.real, real);
     this.layers = this.layers.filter((layer) => layer.leave === null || time - layer.leave < TRANSITION);
     const layers = this.layers.map((layer) => ({ layer, weight: this.weight(layer, time) }));
     let total = layers.reduce((sum, entry) => sum + entry.weight, 0);
@@ -246,7 +262,7 @@ export class Animator {
     // The voice: the eyes swell while listening; the mouth moves while talking, on
     // made-up syllables when no voice level arrives.
     const heard = this.heard;
-    const fresh = time - heard.at < VOICE_HOLD;
+    const fresh = this.real - heard.at < VOICE_HOLD;
     const target = fresh ? heard.target : talk > 0 ? babble(time) : 0;
     heard.level = approach(heard.level, target, dt, target > heard.level ? VOICE.rise : VOICE.fall);
     for (const eye of eyes) {

@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: MIT
 /* Player: plays an animator (animator.js) on a canvas. It sizes the canvas to its box
-   and to the screen's pixel density, and draws a frame on every display refresh. Its
-   clock, in seconds, is the animator's time; `speed` slows it down to study a
-   transition. The time it shows is the software's (`offset`, set by link.js), in the
-   robot's languages and time zone (`locale`, set by link.js too). */
+   and to the screen's pixel density, and draws a frame on every display refresh while it
+   runs (sleep.js stops it while the screen is dark). Its clock, in seconds, is the
+   animator's time: it advances by at most a tenth of a second a frame, so that a slow
+   frame never makes the face jump, and `speed` slows it down to study a transition. Real
+   time (`real()`) is kept apart, for the protocol's rules about what the software sends,
+   such as a voice level's half second. The time it shows is the software's (`offset`,
+   set by link.js), in the robot's languages and time zone (`locale`, set by link.js too). */
 
 import { catalogFor } from './catalog.js';
 import { drawFrame } from './draw.js';
 import { fit } from './layout.js';
 
+// The browser's display refreshes, and its clock of them, in milliseconds.
+const DISPLAY = {
+  request: (run) => requestAnimationFrame(run),
+  cancel: (id) => cancelAnimationFrame(id),
+  now: () => performance.now(),
+};
+
 export class Player {
-  constructor(canvas, animator, { shape = 'rect', status = true } = {}) {
+  /** `frames` asks for the next display refresh (`request`, `cancel`) and tells the
+      time (`now`), in milliseconds, as the browser's do. */
+  constructor(canvas, animator, { shape = 'rect', status = true, frames = DISPLAY } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.animator = animator;
+    this.frames = frames;
     this.shape = shape;
     this.showStatus = status;
     this.status = { battery: null, charging: null };
@@ -24,6 +37,7 @@ export class Player {
     this.clock = 0;
     this.last = null;
     this.running = false;
+    this.request = null; // the display refresh asked for, while running
     this.tick = this.tick.bind(this);
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -33,6 +47,11 @@ export class Player {
   /** The animator's present time, in seconds. */
   now() {
     return this.clock;
+  }
+
+  /** Real time, in seconds, by which the voice's levels are timed. */
+  real() {
+    return this.frames.now() / 1000;
   }
 
   /** The time of day, on the software's clock. */
@@ -56,7 +75,7 @@ export class Player {
   }
 
   draw() {
-    const frame = this.animator.frame(this.clock);
+    const frame = this.animator.frame(this.clock, this.real());
     drawFrame(this.ctx, this.layout, frame, {
       status: this.status,
       statusRow: this.showStatus,
@@ -67,15 +86,20 @@ export class Player {
     return frame;
   }
 
+  /** Draw a frame on every display refresh, from where the face is. */
   start() {
     if (this.running) return;
     this.running = true;
     this.last = null;
-    requestAnimationFrame(this.tick);
+    this.request = this.frames.request(this.tick);
   }
 
+  /** Draw no more frames. The refresh asked for goes too: a start soon after would
+      otherwise leave two of them asking, each for the next, and every frame drawn twice. */
   stop() {
     this.running = false;
+    if (this.request !== null) this.frames.cancel(this.request);
+    this.request = null;
   }
 
   tick(ms) {
@@ -87,6 +111,6 @@ export class Player {
     }
     this.last = ms;
     this.draw();
-    requestAnimationFrame(this.tick);
+    this.request = this.frames.request(this.tick);
   }
 }

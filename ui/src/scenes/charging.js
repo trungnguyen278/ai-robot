@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Charging: a large battery filling up, with its level, while the robot is plugged
-   in. It reads the battery from the status (no data of its own). */
+   in. It reads the battery from the status (no data of its own). Its words, and the
+   level, are the catalogs' (catalog.js). */
 
 import { TAU } from '../math.js';
 import { text } from '../text.js';
@@ -8,13 +9,14 @@ import { CORNER, batteryPercent, boltPath, cached, cutOut } from './kit.js';
 
 const BODY = { x: -90, y: -32, w: 160, h: 76, r: 16 };
 const INSET = 9;
+const ROOM = 280; // the width of the text under the battery, centred on it
 
 export default {
   tone: 'green',
   slot: CORNER,
   example: {},
 
-  draw(ctx, t, { alpha, status, pixels }) {
+  draw(ctx, t, { alpha, status, pixels, catalog }) {
     const percent = batteryPercent(status);
     const { x, w, h, r } = BODY;
     const y = BODY.y + 14 * (1 - alpha);
@@ -61,6 +63,7 @@ export default {
     cutOut(ctx, 3);
 
     ctx.globalAlpha = alpha * 0.75;
-    text(ctx, percent === null ? 'Charging' : `${percent}%`, x + w / 2, y + h + 26, 20, { weight: 600 });
+    const words = percent === null ? catalog.text('charging.title') : catalog.text('battery.level', { level: percent / 100 });
+    text(ctx, words, x + w / 2, y + h + 26, 20, { weight: 600, room: ROOM });
   },
 };

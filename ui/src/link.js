@@ -10,9 +10,13 @@ import { catalogFor, languagesOf, zoneOf } from './catalog.js';
 import { EXPRESSIONS } from './expressions.js';
 import { NOTICES } from './notices/index.js';
 import { SCENES } from './scenes/index.js';
+import { SETTINGS } from './settings.js';
 import { ASLEEP } from './sleep.js';
 
 export const PROTOCOL = 1;
+// Seconds between two attempts to reconnect, at most: the protocol's "growing delays up
+// to 5 s" (protocol/screen/README.md, Connection).
+export const RETRY_MOST = 5;
 // The key that lights a dark screen, as a KeyboardEvent's code (UI Events KeyboardEvent
 // code Values, "WakeUp"): Linux's KEY_WAKEUP, which Chromium maps to it
 // (ui/events/keycodes/dom/dom_code_data.inc). The robot's wake helper presses it when a
@@ -57,8 +61,9 @@ export function apply(message, player, panel = null, sleep = null, notice = null
       };
       // The robot's languages and time zone; missing or malformed, the page's own.
       player.locale = { languages: languagesOf(message.languages), zone: zoneOf(message.time_zone) };
-      panel?.show(asleep ? null : message.panel ?? null);
-      notice?.show(asleep ? null : message.notice ?? null, catalogFor(player.locale));
+      const catalog = catalogFor(player.locale);
+      panel?.show(asleep ? null : message.panel ?? null, catalog);
+      notice?.show(asleep ? null : message.notice ?? null, catalog);
       return true;
     }
     case 'look': {
@@ -67,7 +72,8 @@ export function apply(message, player, panel = null, sleep = null, notice = null
       return true;
     }
     case 'voice':
-      animator.voice(Number.isFinite(message.level) ? message.level : 0, player.now());
+      // Timed in real time, as the protocol's half second of silence is.
+      animator.voice(Number.isFinite(message.level) ? message.level : 0, player.real());
       return true;
     default:
       return false;
@@ -83,10 +89,12 @@ export function defaultUrl() {
 export class Link {
   /** `panel` draws the panels (panel.js) and `notice` the notices (notice.js), if this
       page shows them; `sleep` (sleep.js) keeps the screen on while the robot is awake,
-      if this page is its screen. */
+      if this page is its screen. It waits `retry` seconds to reconnect, then `backoff`
+      times longer each time, up to RETRY_MOST (settings.js); `timers` sets the waits. */
   constructor(player, {
     url = defaultUrl(), panel = null, notice = null, sleep = null, onChange = () => {},
-    reload = () => location.reload(),
+    reload = () => location.reload(), retry = SETTINGS.link.retry, backoff = SETTINGS.link.backoff,
+    timers = { set: (run, ms) => setTimeout(run, ms) },
   } = {}) {
     this.player = player;
     this.panel = panel;
@@ -95,9 +103,12 @@ export class Link {
     this.url = url;
     this.onChange = onChange;
     this.reload = reload;
+    this.retry = retry;
+    this.backoff = backoff;
+    this.timers = timers;
     this.revision = null; // of the renderer's files, as the software served them
     this.connected = false;
-    this.delay = 0.5;
+    this.delay = retry; // seconds before the next attempt to reconnect
     this.socket = null;
   }
 
@@ -105,7 +116,7 @@ export class Link {
     const socket = new WebSocket(this.url);
     this.socket = socket;
     socket.onopen = () => {
-      this.delay = 0.5;
+      this.delay = this.retry;
       this.connected = true;
       this.onChange(true);
       this.sleep?.connected(true);
@@ -132,8 +143,8 @@ export class Link {
       this.sleep?.connected(false);
       if (this.connected) this.onChange(false);
       this.connected = false;
-      setTimeout(() => this.connect(), this.delay * 1000);
-      this.delay = Math.min(this.delay * 2, 5);
+      this.timers.set(() => this.connect(), this.delay * 1000);
+      this.delay = Math.min(this.delay * this.backoff, RETRY_MOST);
     };
     socket.onerror = () => socket.close();
   }

@@ -4,6 +4,7 @@
 
 import { MINUTE_MS } from '../catalog.js';
 import { TAU, clamp } from '../math.js';
+import { SETTINGS } from '../settings.js';
 import { BACKGROUND, rgba } from '../tones.js';
 
 // Where the face waits while a scene fills the screen: small, in the top right
@@ -69,8 +70,7 @@ export function cutOut(ctx, gap) {
   ctx.fill();
 }
 
-const bitmaps = new Map(); // most recently used last
-const BITMAPS = 16;
+const bitmaps = new Map(); // most recently used last, SETTINGS.cache.bitmaps of them
 
 /** Draw something that never changes, glow included, from a bitmap made once.
 
@@ -96,7 +96,7 @@ export function cached(ctx, key, box, pixels, paint) {
     paint(c);
   }
   bitmaps.set(id, bitmap);
-  if (bitmaps.size > BITMAPS) bitmaps.delete(bitmaps.keys().next().value);
+  if (bitmaps.size > SETTINGS.cache.bitmaps) bitmaps.delete(bitmaps.keys().next().value);
   ctx.save();
   ctx.shadowBlur = 0; // the glow is in the bitmap
   const edge = margin / pixels;
