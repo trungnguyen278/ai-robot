@@ -963,6 +963,7 @@ def test_set_up_gives_the_robot_its_first_settings_through_system_and_settings()
             double_press=0.3,
             refused_expression="confused",
             refused_seconds=2.0,
+            refused_blockers=3,
         )
         settings = SettingsModule(context("settings", {"settings": store}))
         modules = [system, settings, robot.module]

@@ -27,6 +27,7 @@ from ai_robot.ports import (
     Action,
     Close,
     Hold,
+    Notice,
     Opened,
     Panel,
     PanelItem,
@@ -391,6 +392,7 @@ def test_serves_the_renderer_and_drives_its_pages(ui_dir: Path) -> None:
                     "scene": None,
                     "status": {"battery": 50.0, "charging": False, "low": False, "muted": None},
                     "panel": None,
+                    "notice": None,
                     "asleep": False,
                 }
                 assert await receive(page) == {"type": "look", "target": None}
@@ -450,8 +452,9 @@ def test_warns_about_names_no_page_knows(ui_dir: Path, caplog: pytest.LogCapture
                     await receive(page)
                 await page.send_json(ready(expressions=["neutral"]))  # an older page: no scenes
                 assert await within(screen.event(), TIMEOUT) == Opened()  # handled
+                notice = Notice("shutdown_refused")
                 for _ in range(2):
-                    await screen.show(ScreenState(expression="sad", scene="clock"))
+                    await screen.show(ScreenState(expression="sad", scene="clock", notice=notice))
                     await receive(page)
 
     with caplog.at_level(logging.WARNING, logger="ai_robot.adapters.web.screen"):
@@ -460,7 +463,70 @@ def test_warns_about_names_no_page_knows(ui_dir: Path, caplog: pytest.LogCapture
     assert warnings == [
         "no screen page knows the expression 'sad'; it shows its default expression",
         "no screen page knows the scene 'clock'; it shows no scene",
+        "no screen page knows the notice 'shutdown_refused'; it shows no notice",
     ]
+
+
+# A page's lists of what it draws, each with a name the state below asks for.
+LISTS = {"expressions": ["sad"], "scenes": ["clock"], "notices": ["shutdown_refused"]}
+
+
+@pytest.mark.parametrize("kind", list(LISTS))
+@pytest.mark.parametrize("value", [1, True, 2.5, None, "sad clock shutdown_refused", {"sad": 1}])
+def test_a_ready_whose_list_is_not_one_knows_none_of_that_kind(
+    ui_dir: Path, caplog: pytest.LogCaptureFixture, kind: str, value: Any
+) -> None:
+    async def main() -> None:
+        async with serving(ui_dir) as (screen, base), aiohttp.ClientSession() as session:
+            await screen.show(ScreenState(expression="sad"))  # only names the lists give
+            async with session.ws_connect(f"{base}/ws") as page:
+                for _ in range(3):
+                    await receive(page)
+                await page.send_json(ready(**LISTS) | {kind: value})
+                assert await within(screen.event(), TIMEOUT) == Opened()  # handled
+                notice = Notice("shutdown_refused")
+                await screen.show(ScreenState(expression="sad", scene="clock", notice=notice))
+                state = await receive_state(page)
+                assert (state["face"]["expression"], state["notice"]) == (
+                    "sad",
+                    {"name": notice.name, "data": {}},
+                )
+
+    with caplog.at_level(logging.WARNING, logger="ai_robot.adapters.web.screen"):
+        asyncio.run(main())
+    one = {"expressions": "expression 'sad'", "scenes": "scene 'clock'"}.get(
+        kind, "notice 'shutdown_refused'"
+    )
+    warnings = [record.getMessage() for record in caplog.records]
+    assert (
+        warnings[0]
+        == f"screen page lists its {kind} as a {type(value).__name__}, not a list: it knows none"
+    )
+    assert warnings[1].startswith(f"no screen page knows the {one};")
+    assert len(warnings) == 2
+
+
+@pytest.mark.parametrize("kind", list(LISTS))
+def test_a_ready_s_list_names_only_with_its_strings(
+    ui_dir: Path, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    async def main() -> None:
+        async with serving(ui_dir) as (screen, base), aiohttp.ClientSession() as session:
+            await screen.show(ScreenState(expression="sad"))
+            async with session.ws_connect(f"{base}/ws") as page:
+                for _ in range(3):
+                    await receive(page)
+                others = [{"name": LISTS[kind][0]}, LISTS[kind], 1, None]
+                await page.send_json(ready(**LISTS) | {kind: others})
+                assert await within(screen.event(), TIMEOUT) == Opened()  # handled
+                notice = Notice("shutdown_refused")
+                await screen.show(ScreenState(expression="sad", scene="clock", notice=notice))
+                await receive_state(page)
+
+    with caplog.at_level(logging.WARNING, logger="ai_robot.adapters.web.screen"):
+        asyncio.run(main())
+    warnings = [record.getMessage() for record in caplog.records]
+    assert [warning.split(";")[0].split(" ")[-2] for warning in warnings] == [kind[:-1]]
 
 
 def test_the_revision_follows_the_renderers_files(ui_dir: Path) -> None:
@@ -545,6 +611,22 @@ PANEL = Panel(
         ),
     ),
 )
+
+
+def test_a_notice_is_sent_as_the_protocol_has_it(ui_dir: Path) -> None:
+    async def main() -> None:
+        async with (
+            serving(ui_dir) as (screen, base),
+            aiohttp.ClientSession() as session,
+            session.ws_connect(f"{base}/ws") as page,
+        ):
+            await receive(page)  # hello
+            data = {"blockers": [{"who": "Backup", "why": "Copying"}, {"reason": "power_key"}]}
+            await screen.show(ScreenState(notice=Notice("shutdown_refused", {**data, "more": 1})))
+            state = await receive_state(page)
+            assert state["notice"] == {"name": "shutdown_refused", "data": {**data, "more": 1}}
+
+    asyncio.run(main())
 
 
 def test_a_panel_is_sent_as_the_protocol_has_it(ui_dir: Path) -> None:

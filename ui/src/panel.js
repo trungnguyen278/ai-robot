@@ -8,6 +8,7 @@
    In HTML rather than on the canvas, for what the browser brings: scrolling, focus,
    controls a finger can work, and reading aloud. */
 
+import { ROUND_INSET } from './layout.js';
 import { SETTINGS } from './settings.js';
 import { font } from './text.js';
 import { BACKGROUND, TONES, rgba } from './tones.js';
@@ -16,9 +17,6 @@ export const KINDS = Object.freeze(['toggle', 'slider', 'choice', 'button', 'inf
 
 // The smallest touch target, in CSS pixels: Material Design asks for 48 × 48 dp.
 export const TARGET = 48;
-// On a round screen the content keeps to the square inside the circle, which leaves
-// this fraction of the diameter on each side.
-const ROUND_INSET = (1 - Math.SQRT1_2) / 2;
 const ACCENT = TONES.cyan.rgb; // the calm default tone
 const INK = TONES.white.rgb;
 const STYLE = 'panel-style'; // the id of the style sheet, added once to a page

@@ -4,9 +4,11 @@
    `#<scene>` or `#<screen id>` to the address opens the studio on it. */
 
 import { Animator } from './animator.js';
-import { CATALOGS } from './catalog.js';
+import { CATALOGS, catalogFor } from './catalog.js';
 import { EXPRESSIONS } from './expressions.js';
 import { PROFILES } from './layout.js';
+import { NoticeView } from './notice.js';
+import { NOTICES } from './notices/index.js';
 import { EXAMPLE, PanelView } from './panel.js';
 import { Player } from './player.js';
 import { SCENES, sceneTone } from './scenes/index.js';
@@ -33,6 +35,13 @@ let screenWidth = 1; // CSS pixels
 const scaleOverlay = () => overlay.style.setProperty('--k', String($('face').clientWidth / screenWidth));
 new ResizeObserver(scaleOverlay).observe($('face'));
 $('settings').addEventListener('change', (event) => panel.show(event.target.checked ? EXAMPLE : null));
+
+// A notice over the face and the settings, with its example data, in the robot's
+// language, as the software would send it. It stays until it is turned off.
+const notice = new NoticeView($('notice'));
+const NOTICE = { name: 'shutdown_refused', data: NOTICES.shutdown_refused.example };
+const showNotice = () => notice.show($('notice-shown').checked ? NOTICE : null, catalogFor(player.locale));
+$('notice-shown').addEventListener('change', showNotice);
 
 let tone = null; // null: each expression's own colour
 
@@ -149,6 +158,7 @@ function setScreen(id) {
   overlay.style.setProperty('--w', String(width));
   overlay.style.setProperty('--h', String(height));
   panel.setShape(shape);
+  notice.setShape(shape);
   scaleOverlay();
 }
 screenSelect.addEventListener('change', () => setScreen(screenSelect.value));
@@ -164,6 +174,7 @@ for (const tag of Object.keys(CATALOGS)) {
 for (const zone of Intl.supportedValuesOf('timeZone')) zoneSelect.add(new Option(zone, zone));
 function updateLocale() {
   player.locale = { languages: languageSelect.value ? [languageSelect.value] : null, zone: zoneSelect.value || null };
+  showNotice();
 }
 for (const select of [languageSelect, zoneSelect]) select.addEventListener('change', updateLocale);
 

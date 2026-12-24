@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import os
 import socket
 import struct
@@ -24,6 +25,7 @@ from waiting import until, within
 from ai_robot.ports.buttons import Button, ButtonEvent
 
 TIMEOUT = 5.0
+VOCABULARY = Path(__file__).resolve().parents[2] / "protocol" / "screen" / "vocabulary.json"
 EVENT = struct.Struct("@llHHi")  # struct input_event, as include/uapi/linux/input.h has it
 # include/uapi/linux/input-event-codes.h
 EV_SYN, EV_KEY, EV_MSC = 0x00, 0x01, 0x04
@@ -136,7 +138,8 @@ async def written(node: Path) -> AsyncIterator[int]:
 def test_the_power_button_is_read_while_logind_lets_it_go(
     bus: str, tmp_path: Path, clocks: Clocks
 ) -> None:
-    from ai_robot.adapters.evdev.buttons import POWER_KEY_LOCK, WHY
+    from ai_robot.adapters.evdev.buttons import POWER_KEY_LOCK
+    from ai_robot.adapters.systemd.logind import REASONS
 
     # A name need not be text: a program names its own uinput device.
     nodes = devices(tmp_path, {0: "vc4-hdmi-0", 1: b"\xffpwr_button", 3: "pwr_button"})
@@ -146,7 +149,9 @@ def test_the_power_button_is_read_while_logind_lets_it_go(
             before = open_descriptors()
             buttons = evdev(tmp_path, bus)
             await buttons.open()
-            assert logind.calls == [("Inhibit", [POWER_KEY_LOCK, "ai-robot", WHY, "block"])]
+            assert logind.calls == [
+                ("Inhibit", [POWER_KEY_LOCK, "ai-robot", REASONS["power_key"], "block"])
+            ]
             (lock,) = logind.locks
             assert lock.held()
             # Each event has its own time, on the event loop's clock.
@@ -304,6 +309,17 @@ def test_a_bus_that_cannot_be_reached_fails_each_call(
     assert len(warnings) == 1 and "cannot ask logind" in warnings[0]
 
 
+def test_the_robot_s_own_locks_are_the_reasons_the_screen_names() -> None:
+    pytest.importorskip("dbus_fast")
+    from ai_robot.adapters.evdev.buttons import POWER_KEY_REASON
+    from ai_robot.adapters.systemd.logind import REASONS
+
+    vocabulary = json.loads(VOCABULARY.read_text(encoding="utf-8"))
+    blocker = vocabulary["notices"]["shutdown_refused"]["data"]["blockers"]["items"]
+    assert sorted(REASONS) == sorted(blocker["reason"]["values"])
+    assert POWER_KEY_REASON in REASONS
+
+
 def logind_shutdown(bus: str, *, timeout: float = TIMEOUT) -> Any:
     from ai_robot.adapters.systemd.logind import LogindShutdown
 
@@ -323,16 +339,87 @@ def test_the_robot_shuts_down_through_logind(bus: str, caplog: pytest.LogCapture
     assert not [r for r in caplog.records if r.levelname == "WARNING"]  # it may shut down
 
 
-@pytest.mark.parametrize("answer", ["refuse", "silent"])
-def test_a_shutdown_logind_refuses_or_does_not_answer_fails(bus: str, answer: str) -> None:
+def test_a_shutdown_logind_does_not_answer_fails_without_a_refusal(bus: str) -> None:
+    from ai_robot.ports.shutdown import ShutdownRefused
+
     async def main() -> None:
         async with logind_on(bus) as logind:
-            getattr(logind, answer).add("PowerOff")
+            logind.silent.add("PowerOff")
             shutdown = logind_shutdown(bus, timeout=0.2)
-            with pytest.raises(ConnectionError):
+            with pytest.raises(ConnectionError) as raised:
                 await shutdown.power_off()
+            assert not isinstance(raised.value, ShutdownRefused)
+            assert [member for member, _ in logind.calls] == ["PowerOff"]  # nothing to list
 
     asyncio.run(main())
+
+
+def test_a_refused_shutdown_names_the_locks_that_block_it_by_logind_s_rule(bus: str) -> None:
+    from fake_logind import BLOCKED
+
+    from ai_robot.adapters.systemd.logind import REASONS
+    from ai_robot.ports.shutdown import Blocker, ShutdownRefused
+
+    me = os.geteuid()
+    other = me + 1
+    own = REASONS["power_key"]
+
+    async def main() -> None:
+        async with logind_on(bus) as logind:
+            logind.refuse.add("PowerOff")
+            logind.refusal = BLOCKED
+            logind.inhibitors = [
+                ("shutdown", "Backup", "Copying the photos", "block", other, 10),
+                ("sleep:shutdown:idle", "Updater", "", "block", 0, 11),  # one among several
+                ("sleep", "Player", "Playing", "block", other, 12),  # not a shutdown's
+                ("shutdownish", "Odd", "Not a name", "block", other, 13),  # a whole name only
+                ("shutdown", "Mail", "Sending", "delay", other, 14),  # delays, never blocks
+                ("shutdown", "Weak", "Mine", "block-weak", me, 15),  # the asker's own weak lock
+                ("shutdown", "Theirs", "Weak", "block-weak", other, 16),
+                ("shutdown", "ai-robot", own, "block", me, 17),  # the robot's own
+                ("shutdown", "ai-robot", own, "block", other, 18),  # another user's
+                ("shutdown", "ai-robot", "Not a reason", "block", me, 19),
+                ("shutdown", "Other", own, "block", me, 20),  # who is not the robot
+                ("handle-power-key", "ai-robot", own, "block", me, 21),  # never a shutdown's
+            ]
+            shutdown = logind_shutdown(bus)
+            with pytest.raises(ShutdownRefused) as raised:
+                await shutdown.power_off()
+            assert logind.calls == [("PowerOff", [False]), ("ListInhibitors", [])]
+            assert raised.value.blockers == (
+                Blocker("Backup", "Copying the photos"),
+                Blocker("Updater", ""),
+                Blocker("Theirs", "Weak"),
+                Blocker(reason="power_key"),
+                Blocker("ai-robot", own),
+                Blocker("ai-robot", "Not a reason"),
+                Blocker("Other", own),
+            )
+            assert BLOCKED in str(raised.value)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_refusal_that_names_no_lock_has_no_blockers(
+    bus: str, caplog: pytest.LogCaptureFixture, listed: bool
+) -> None:
+    from ai_robot.ports.shutdown import ShutdownRefused
+
+    async def main() -> None:
+        async with logind_on(bus) as logind:
+            logind.refuse.add("PowerOff")  # polkit's no: no lock blocks it
+            if not listed:
+                logind.silent.add("ListInhibitors")
+            shutdown = logind_shutdown(bus, timeout=0.2)
+            with pytest.raises(ShutdownRefused) as raised:
+                await shutdown.power_off()
+            assert raised.value.blockers == ()
+
+    asyncio.run(main())
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    said = [] if listed else ["cannot ask logind what blocks the shutdown"]
+    assert [warning.split(":")[0] for warning in warnings] == said
 
 
 @pytest.mark.parametrize(

@@ -5,5 +5,16 @@
   "drop_in.hang_up": "Listening. Touch the screen to hang up",
   "drop_in.someone": "From someone of the home",
   "drop_in.title": "Drop In",
+  "notice.shutdown_refused.item": "{$who}: {$why}",
+  "notice.shutdown_refused.item_who": "{$who}",
+  "notice.shutdown_refused.more": "And {$count :integer} more",
+  "notice.shutdown_refused.one": "{$who} is currently blocking shutdown: {$why}",
+  "notice.shutdown_refused.one_who": "{$who} is currently blocking shutdown.",
+  "notice.shutdown_refused.reason.power_key": "Two presses of its power button open set-up",
+  "notice.shutdown_refused.robot": "The robot",
+  "notice.shutdown_refused.several": "The following applications are currently blocking shutdown:",
+  "notice.shutdown_refused.title": "Cannot shut down",
+  "notice.shutdown_refused.unknown": "Something on the robot is preventing it.",
+  "notice.shutdown_refused.unnamed": "An unknown application",
   "status.time": "{$now :time}"
 }

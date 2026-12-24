@@ -81,7 +81,16 @@ double_press = 0.3
 # The face when the system refuses the shutdown a press asked for: the robot's cue,
 # without words, as voice's offline_expression is.
 refused_expression = "confused"
-refused_seconds = 2.0  # how long it shows
+# How long the face and the notice of a refused shutdown show (docs/decisions/0034): long
+# enough to read its title and three blockers whose reasons are as short as Microsoft asks
+# them to be ("A CD burn is in progress.", ShutdownBlockReasonCreate), about 37 words, at
+# 238 words a minute, how fast adults read non-fiction silently (Brysbaert 2019, Journal
+# of Memory and Language 109, 104047): about 9 seconds.
+refused_seconds = 10.0
+# The most blockers the notice names, each on its own line, as Windows lists the apps that
+# block a shutdown; it says how many more there are. Three fit the 7" screen's notice and
+# keep it to a few seconds' reading.
+refused_blockers = 3
 
 [modules.behavior]
 idle_minutes = 5.0  # with no tap or conversation for this long, the screen shows the clock

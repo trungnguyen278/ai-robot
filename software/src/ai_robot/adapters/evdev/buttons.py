@@ -52,7 +52,7 @@ MICROSECONDS = 1_000_000  # in a second, the unit of an event's time after its s
 # argument's size from bit 16, the type from bit 8, the number from bit 0 (Linux v7.0).
 EVIOCSCLOCKID = (1 << 30) | (struct.calcsize("@i") << 16) | (ord("E") << 8) | 0xA0
 POWER_KEY_LOCK = "handle-power-key"
-WHY = "Two presses of the power button open set-up, one shuts the robot down"
+POWER_KEY_REASON = "power_key"  # of logind.REASONS
 
 
 class EvdevButtons(Buttons):
@@ -82,7 +82,9 @@ class EvdevButtons(Buttons):
         try:
             _keep_monotonic_time(device)
             # Only once the robot can read the key does logind stop handling it.
-            lock = await logind.inhibit(self.bus_address, POWER_KEY_LOCK, WHY, self.timeout)
+            lock = await logind.inhibit(
+                self.bus_address, POWER_KEY_LOCK, POWER_KEY_REASON, self.timeout
+            )
         except BaseException:
             os.close(device)
             raise

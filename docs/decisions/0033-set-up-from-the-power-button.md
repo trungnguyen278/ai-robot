@@ -6,6 +6,7 @@
 - **Date:** 2026-12-24
 - **Supersedes:** [ADR-0019](0019-setup-button.md), wholly.
 - **Amends:** [ADR-0015](0015-set-up.md): the owner opens set-up on the robot from its settings panel or with two presses of its power button, and a bound robot that has lost its network opens it by itself once set-up's protocol allows it (decision 3).
+- **Amended by:** [ADR-0034](0034-the-words-of-a-refused-shutdown.md): a refused shutdown also shows a notice of the screen's protocol, which says the robot cannot shut down and names what blocks it.
 
 ## Context
 

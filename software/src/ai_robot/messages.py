@@ -139,6 +139,30 @@ class SceneRequest(Message):
 
 
 @dataclass(frozen=True, slots=True)
+class NoticeRequest(Message):
+    """Ask the screen for a notice over the face for ``duration`` seconds: a short message,
+    such as why the robot cannot shut down. Published by any module, read by screen.
+
+    One per ``source``; ``notice=None`` withdraws it, and the newest that has not expired
+    shows. Notices and the ``data`` each takes are listed in the screen protocol
+    (protocol/screen/vocabulary.json), and ``data`` is kept as a scene's is. A notice
+    always has a time: something to show until it goes is a scene or a panel.
+    """
+
+    source: str
+    notice: str | None
+    data: Mapping[str, Any] = field(default_factory=dict)
+    duration: float | None = None  # seconds; required with a notice
+
+    def __post_init__(self) -> None:
+        if self.duration is not None:
+            positive("duration", self.duration)
+        elif self.notice is not None:
+            raise ValueError("a notice must have a duration")
+        object.__setattr__(self, "data", frozen("notice data", self.data))
+
+
+@dataclass(frozen=True, slots=True)
 class LookAt(Message):
     """Where the eyes should look. Published by vision (planned), read by screen."""
 

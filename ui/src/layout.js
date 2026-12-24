@@ -14,6 +14,11 @@
 import { FACE_H, FACE_W } from './pose.js';
 
 export const ROUND_DESIGN = 360;
+// A rectangular screen's status row, as a share of its height.
+export const STATUS_SHARE = 1 / 12;
+// On a round screen a panel or a notice keeps to the square inside the circle, which
+// leaves this fraction of the diameter on each side.
+export const ROUND_INSET = (1 - Math.SQRT1_2) / 2;
 
 export const PROFILES = [
   { id: 'lcd-1024x600', label: '7" LCD · 1024 × 600', shape: 'rect', width: 1024, height: 600 },
@@ -35,7 +40,7 @@ export function fit(width, height, shape = 'rect') {
       radius: diameter / 2,
     };
   }
-  const statusH = height / 12;
+  const statusH = height * STATUS_SHARE;
   return {
     shape, width, height,
     scale: Math.min(width / FACE_W, (height - statusH) / FACE_H),

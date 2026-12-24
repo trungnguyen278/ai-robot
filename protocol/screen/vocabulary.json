@@ -81,6 +81,27 @@
       }
     }
   },
+  "notices": {
+    "shutdown_refused": {
+      "description": "The system refused, or did not answer, the shutdown that a press of the power button asked for: that the robot cannot shut down, then each program that blocks it, in its own words, or that something prevents it when none is named, as when the system did not answer (docs/decisions/0034-the-words-of-a-refused-shutdown.md)",
+      "data": {
+        "blockers": {
+          "type": "array",
+          "description": "The programs that block the shutdown, in the order the system lists them, up to the robot's count: each another program's lock, with who and why as it gave them, or one of the robot's own, by its reason. Missing or empty: none is named",
+          "items": {
+            "who": {"type": "string", "max_length": 64, "description": "The program that holds the lock, as it names itself (logind's who)"},
+            "why": {"type": "string", "max_length": 160, "description": "Why it holds it, in its own words (logind's why); empty if it gave none"},
+            "reason": {
+              "type": "string",
+              "values": ["power_key"],
+              "description": "Instead of who and why, one of the robot's own locks, whose words the renderer writes: power_key, the lock that takes the power button from the system"
+            }
+          }
+        },
+        "more": {"type": "number", "description": "How many more block it, beyond those listed: a whole number; 0 when missing"}
+      }
+    }
+  },
   "tones": ["cyan", "warm", "rose", "red", "blue", "green", "purple", "orange", "white"],
   "panel_items": {
     "toggle": "On or off; it may ask before it is switched on",

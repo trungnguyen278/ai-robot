@@ -92,7 +92,7 @@
     position: absolute; left: 0; top: 0; width: calc(var(--w, 1024) * 1px); height: calc(var(--h, 600) * 1px);
     transform: scale(var(--k, 1)); transform-origin: 0 0; pointer-events: none;
   }
-  .overlay > :not([hidden]) { pointer-events: auto; }
+  .overlay > :not([hidden], .notice) { pointer-events: auto; }
   .device.round .overlay { border-radius: 50%; overflow: hidden; }
   .readout { margin: 0; font: 13px/1.4 "IBM Plex Mono", ui-monospace, monospace; color: var(--muted); text-align: center; }
 
@@ -155,7 +155,7 @@
       <div class="device" id="device">
         <div class="glass">
           <canvas id="face" aria-label="The face"></canvas>
-          <div class="overlay" id="overlay"><div id="panel"></div></div>
+          <div class="overlay" id="overlay"><div id="panel"></div><div id="notice"></div></div>
         </div>
       </div>
       <p class="readout" id="readout"></p>
@@ -246,6 +246,7 @@
           </label>
           <label><input type="checkbox" id="status" checked> Status row</label>
           <label><input type="checkbox" id="settings"> Settings</label>
+          <label><input type="checkbox" id="notice-shown"> Notice</label>
         </div>
         <div class="row">
           <label>Battery <input type="number" id="battery" min="0" max="100" value="82"> %</label>

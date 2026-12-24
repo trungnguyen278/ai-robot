@@ -5,5 +5,16 @@
   "drop_in.hang_up": "Đang nghe. Chạm vào màn hình để kết thúc",
   "drop_in.someone": "Từ một người trong nhà",
   "drop_in.title": "Ghé thăm",
+  "notice.shutdown_refused.item": "{$who}: {$why}",
+  "notice.shutdown_refused.item_who": "{$who}",
+  "notice.shutdown_refused.more": "Và {$count :integer} mục khác",
+  "notice.shutdown_refused.one": "{$who} hiện đang chặn việc tắt máy: {$why}",
+  "notice.shutdown_refused.one_who": "{$who} hiện đang chặn việc tắt máy.",
+  "notice.shutdown_refused.reason.power_key": "Nhấn nút nguồn hai lần sẽ mở phần thiết lập",
+  "notice.shutdown_refused.robot": "Robot",
+  "notice.shutdown_refused.several": "Các ứng dụng sau hiện đang chặn việc tắt máy:",
+  "notice.shutdown_refused.title": "Không thể tắt máy",
+  "notice.shutdown_refused.unknown": "Có gì đó trên robot đang ngăn việc này.",
+  "notice.shutdown_refused.unnamed": "Một ứng dụng không rõ",
   "status.time": "{$now :time}"
 }

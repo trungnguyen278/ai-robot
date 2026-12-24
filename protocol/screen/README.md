@@ -4,7 +4,7 @@ Between the robot software (`software/`: the `screen` module and the `web` adapt
 
 The software decides **what** the screen shows; the renderer decides **how**. The renderer runs the animation on its own (transitions, blinking, glances, breathing), so the face stays alive while the software is busy, and it lays the face out for whatever screen it runs on. The software therefore sends changes, never frames.
 
-[`vocabulary.json`](vocabulary.json) holds the version, the expressions and scenes every renderer must draw, the data each scene takes (types, allowed values, lengths in characters), the colour names, and the kinds of items a panel holds. Both sides test against it (`software/tests/test_screen.py`, `test_system.py`, `test_web_screen.py`; `ui/tests/runtime.js`).
+[`vocabulary.json`](vocabulary.json) holds the version, the expressions and scenes every renderer must draw, the data each scene takes (types, allowed values, lengths in characters), the notices and the data each takes, the colour names, and the kinds of items a panel holds. Both sides test against it (`software/tests/test_screen.py`, `test_system.py`, `test_web_screen.py`; `ui/tests/runtime.js`).
 
 The renderer also plays a start-up animation of its own when a page opens (the `boot` scene), before it shows the software's state; it is not part of the protocol.
 
@@ -45,6 +45,7 @@ What to show. Sent on connection and on every change, with the software's `time`
  "scene": {"name": "weather", "data": {"condition": "rain", "temperature": 18}},
  "status": {"battery": 82.0, "charging": false, "low": false, "muted": false},
  "panel": null,
+ "notice": null,
  "asleep": false,
  "languages": ["vi", "en"],
  "time_zone": "Asia/Ho_Chi_Minh",
@@ -61,6 +62,7 @@ What to show. Sent on connection and on every change, with the software's `time`
 | `status.low` | `true` when the robot judges the battery low (the renderer shows it in red), `false`, or `null` if unknown. Optional: a missing field means `null`. The robot decides, by its own threshold; the renderer has none. |
 | `status.muted` | `true` while the microphones are off: the status row shows it. `false`, or `null` if unknown. Optional: a missing field means `null`. |
 | `panel` | An interactive panel over the face, such as the settings ([Panels](#panels)), or `null` for none. Optional: a missing field means `null`. |
+| `notice` | A short message over the face, such as why the robot cannot shut down ([Notices](#notices)), or `null` for none. Optional: a missing field means `null`. |
 | `asleep` | `true` while the robot sleeps ([Sleep](#sleep)), else `false`. Optional: a missing field means `false`. |
 | `languages` | The robot's languages, BCP 47 tags in the owner's order ([ai-platform ADR-0002](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0002-languages.md)). The renderer writes each text in the first of them that has it, then in English, and formats dates and times by the language it writes in. Optional: a missing field, or one without a well-formed tag, means the page's own, its browser's languages; the software sends it once the robot's `system` module tells them. |
 | `time_zone` | The robot's time zone, an IANA name, in which the renderer shows the time of day and dates. Optional: a missing field, or a zone its browser does not know, means the page's own; the software sends it with `languages`. |
@@ -89,8 +91,8 @@ The software decides when the robot sleeps, and says so with `asleep` ([ADR-0021
 
 - While `asleep` is `false`, a renderer that is the robot's screen holds a [Screen Wake Lock](https://www.w3.org/TR/screen-wake-lock/), so that the system keeps the screen on. It asks for it again whenever the page shows again.
 - When `asleep` turns `true`, the face grows sleepy and then closes its eyes, with an expression of the renderer's own (`asleep`, outside the vocabulary). Then the renderer releases the lock, and the system turns the screen off a while later.
-- While asleep, `face`, `scene` and `panel` are kept but not shown.
-- When `asleep` turns `false`, the face, scene and panel show again, and the lock is held again.
+- While asleep, `face`, `scene`, `panel` and `notice` are kept but not shown.
+- When `asleep` turns `false`, the face, scene, panel and notice show again, and the lock is held again.
 
 A tap on a sleeping robot only wakes it: the software does not act on it. A tap on a dark screen does not reach the page at all: the robot's kiosk lights the screen with a key instead, and the page reports it as `wake`. The software also lights a dark screen itself when the robot wakes from anything else, such as its wake word, and when a page sends `ready` while the robot is awake.
 
@@ -136,6 +138,35 @@ A panel is a screen the owner acts on, drawn over the face: the settings, for on
 - Touch targets are at least 48 pixels high.
 - After a while without a touch (the renderer's setting, a minute as shipped), the renderer closes the panel itself, with `close`.
 
+### Notices
+
+A notice is a short message over the face: a title and a few lines, which the software shows for a time and then takes away, such as why the robot cannot shut down ([ADR-0034](../../docs/decisions/0034-the-words-of-a-refused-shutdown.md)). The software names the notice and gives its data; the renderer writes its words, in the robot's languages, as it writes a scene's.
+
+```json
+{"name": "shutdown_refused", "data": {
+  "blockers": [
+    {"who": "Backup", "why": "Copying the photos to the server"},
+    {"reason": "power_key"}],
+  "more": 2}}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | A notice of the vocabulary. An unknown name shows no notice. |
+| `data` | Its data, as the vocabulary lists it. Optional: a missing field means `{}`. |
+
+- The renderer shows the notice at the top of the screen, where GNOME shows its notifications, over the face, the scene and a panel. It takes no touch: a tap lands on what lies under it.
+- The software takes the notice away once its time has passed, with a state without it; the renderer does not time it. A notice sent again is updated in place.
+- While the connection is down, the renderer hides the notice, since the software could no longer take it away; the state sent on reconnection shows it again if it still stands.
+- A renderer draws a notice even with missing or malformed data, as it draws a scene: an item of a list that it cannot read is left out.
+- Every notice is the robot's own: the cloud cannot ask for one. The software sends none over a Drop In's sign, which shows alone ([ADR-0031](../../docs/decisions/0031-drop-in-chime-and-sign.md)).
+
+The notices and their data:
+
+| Notice | Data |
+|---|---|
+| `shutdown_refused` | `blockers` (optional): the programs that block the shutdown, in the order the system lists them, up to the robot's count. Each is another program's lock, with `who` (up to 64 characters) and `why` (up to 160, empty if it gave none) as it gave them, or one of the robot's own, with its `reason` (`power_key`), whose words are the renderer's. `more` (optional, a whole number): how many more block it. The renderer writes "Cannot shut down", then, in KDE Plasma's two forms, "*who* is currently blocking shutdown: *why*" when one blocks it, or "The following applications are currently blocking shutdown:" and a "*who*: *why*" line for each when several do, then how many more; with none named, that something on the robot is preventing it. The software sends it too when the system does not answer the shutdown, with none named. |
+
 ### `look`
 
 Where the eyes look. Sent on connection and on every change.
@@ -163,10 +194,11 @@ Sent on every connection, after it opens.
 
 ```json
 {"type": "ready", "protocol": 1, "width": 1024, "height": 600, "shape": "rect",
- "expressions": ["neutral", "listening", "…"], "scenes": ["boot", "clock", "…"]}
+ "expressions": ["neutral", "listening", "…"], "scenes": ["boot", "clock", "…"],
+ "notices": ["shutdown_refused"]}
 ```
 
-`width` and `height` are in CSS pixels; `shape` is `rect` or `round`. `expressions` and `scenes` list every expression and scene the renderer can draw, which may be more than the vocabulary requires. The software warns when it asks for one that no connected page knows.
+`width` and `height` are in CSS pixels; `shape` is `rect` or `round`. `expressions`, `scenes` and `notices` list every expression, scene and notice the renderer can draw, which may be more than the vocabulary requires. The software warns when it asks for one that no connected page knows.
 
 ### `touch`
 

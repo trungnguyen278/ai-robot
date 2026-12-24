@@ -28,6 +28,7 @@ from ai_robot.messages import (
     LocaleChanged,
     LookAt,
     MicrophonesChanged,
+    NoticeRequest,
     PanelAction,
     PanelClosed,
     PanelRequest,
@@ -43,7 +44,7 @@ from ai_robot.modules.screen import (
     Arbiter,
     ScreenModule,
 )
-from ai_robot.ports import BatteryStatus, Panel, PanelItem, PanelSection
+from ai_robot.ports import BatteryStatus, Notice, Panel, PanelItem, PanelSection
 from ai_robot.ports.screen import PANEL_KINDS
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "protocol" / "screen" / "vocabulary.json"
@@ -430,6 +431,78 @@ def test_the_sign_of_a_drop_in_shows_alone_above_everything() -> None:
             assert screen.state.panel == panel("help")
 
     asyncio.run(main())
+
+
+def test_the_newest_notice_shows_over_everything_until_its_time_has_passed() -> None:
+    async def main() -> None:
+        bus, screen, module = make()
+        async with running(module):
+            bus.publish(SceneRequest("weather", "clock"))
+            bus.publish(PanelRequest("settings", panel("settings")))
+            bus.publish(NoticeRequest("system", "shutdown_refused", {"more": 1}, duration=0.2))
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused", {"more": 1})
+            assert (screen.state.scene, screen.state.panel) == ("clock", panel("settings"))
+            bus.publish(NoticeRequest("other", "shutdown_refused", {"more": 2}, duration=0.05))
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused", {"more": 2})  # the newest
+            await asyncio.sleep(0.1)
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused", {"more": 1})  # the other's
+            bus.publish(NoticeRequest("system", "shutdown_refused", {"more": 3}, duration=0.05))
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused", {"more": 3})  # in place
+            await asyncio.sleep(0.1)
+            await settle()
+            assert screen.state.notice is None  # its time has passed, with no one else's
+            bus.publish(NoticeRequest("system", "shutdown_refused", duration=10.0))
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused")
+            bus.publish(NoticeRequest("system", None))  # withdrawn
+            await settle()
+            assert screen.state.notice is None
+
+    asyncio.run(main())
+
+
+def test_no_notice_shows_over_a_drop_in_s_sign() -> None:
+    async def main() -> None:
+        bus, screen, module = make()
+        async with running(module):
+            bus.publish(NoticeRequest("system", "shutdown_refused", duration=10.0))
+            bus.publish(SceneRequest("voice", "drop_in", {"name": "Linh"}, ScreenPriority.PRIVACY))
+            await settle()
+            assert (screen.state.scene, screen.state.notice) == ("drop_in", None)
+            bus.publish(SceneRequest("voice", None))
+            await settle()
+            assert screen.state.notice == Notice("shutdown_refused")  # it still stands
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("notice", "data", "duration"),
+    [
+        ("shutdown_refused", {}, None),  # a notice always has a time
+        ("shutdown_refused", {}, 0.0),
+        ("shutdown_refused", {}, math.inf),
+        ("shutdown_refused", {"more": math.nan}, 1.0),
+        (None, {}, -1.0),
+    ],
+)
+def test_a_notice_request_is_checked(
+    notice: str | None, data: dict[str, object], duration: float | None
+) -> None:
+    with pytest.raises(ValueError, match=r"duration|notice"):
+        NoticeRequest("system", notice, data, duration=duration)
+
+
+def test_a_notice_s_data_is_a_deep_read_only_copy() -> None:
+    blockers = [{"who": "Backup", "why": "Copying"}]
+    request = NoticeRequest("system", "shutdown_refused", {"blockers": blockers}, duration=1.0)
+    blockers[0]["who"] = "changed"
+    assert request.data["blockers"][0]["who"] == "Backup"
+    assert NoticeRequest("system", None) == NoticeRequest("system", None, duration=None)
 
 
 def test_a_panel_asked_for_again_is_sent_again() -> None:

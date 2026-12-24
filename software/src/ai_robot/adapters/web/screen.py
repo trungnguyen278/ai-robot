@@ -29,6 +29,7 @@ from ai_robot.ports.screen import (
     Action,
     Close,
     Hold,
+    Notice,
     Opened,
     Panel,
     PanelItem,
@@ -44,6 +45,8 @@ log = logging.getLogger(__name__)
 PROTOCOL = 1
 PAGE = "screen.html"
 MAX_NAME = 64  # characters in a panel's or an item's name, as a page reports it
+# What a page's ready lists that it can draw (protocol/screen/README.md, ready).
+LISTED = ("expressions", "scenes", "notices")
 REFUSED_HOST = (
     "The robot's screen does not answer to this host name. To reach it by this name, add\n"
     "the name to allowed_hosts under [ports.screen.web] in software/config/local.toml.\n"
@@ -70,11 +73,24 @@ def _name(value: Any) -> bool:
     return isinstance(value, str) and 0 < len(value) <= MAX_NAME
 
 
+def _listed(value: Any) -> frozenset[str]:
+    """The names that a list of a page's ``ready`` gives: its strings; none if it is not
+    a list, as from an older page that does not list that kind."""
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(item for item in value if isinstance(item, str))
+
+
 def _scalar(value: Any) -> bool:
     """A value a panel's item takes: a boolean, a finite number, a text, or none."""
     if isinstance(value, float):
         return math.isfinite(value)
     return value is None or isinstance(value, bool | int | str)
+
+
+def notice_message(notice: Notice | None) -> dict[str, Any] | None:
+    """``notice`` as the protocol has it (protocol/screen/README.md, Notices)."""
+    return None if notice is None else {"name": notice.name, "data": notice.data}
 
 
 def panel_message(panel: Panel | None) -> dict[str, Any] | None:
@@ -335,6 +351,7 @@ class WebScreen(Screen):
                 "muted": state.muted,
             },
             "panel": panel_message(state.panel),
+            "notice": notice_message(state.notice),
             "asleep": state.asleep,
             "time": time.time(),
         }
@@ -409,6 +426,13 @@ class WebScreen(Screen):
         kind = message.get("type") if isinstance(message, dict) else None
         if kind == "ready":
             self.pages[page] = message
+            for kind in LISTED:
+                if kind in message and not isinstance(message[kind], list):
+                    log.warning(
+                        "screen page lists its %s as a %s, not a list: it knows none",
+                        kind,
+                        type(message[kind]).__name__,
+                    )
             if message.get("protocol") != PROTOCOL:
                 log.warning(
                     "screen page speaks protocol %r, not %d", message.get("protocol"), PROTOCOL
@@ -443,8 +467,8 @@ class WebScreen(Screen):
             self._events.put_nowait(Woken())
 
     def _check_names(self) -> None:
-        """Warn once per name about an expression or a scene no ready page knows. A
-        page that lists none of a kind (an older renderer) knows none of it."""
+        """Warn once per name about an expression, a scene or a notice no ready page
+        knows. A page that lists none of a kind (an older renderer) knows none of it."""
         state = self.state
         ready = [message for message in self.pages.values() if message]
         if state is None or not ready:
@@ -452,8 +476,10 @@ class WebScreen(Screen):
         wanted = [("expressions", state.expression, "its default expression")]
         if state.scene is not None:
             wanted.append(("scenes", state.scene, "no scene"))
+        if state.notice is not None:
+            wanted.append(("notices", state.notice.name, "no notice"))
         for kind, name, instead in wanted:
-            known = any(name in (page.get(kind) or ()) for page in ready)
+            known = any(name in _listed(page.get(kind)) for page in ready)
             if not known and (kind, name) not in self._unknown:
                 self._unknown.add((kind, name))
                 log.warning("no screen page knows the %s %r; it shows %s", kind[:-1], name, instead)
