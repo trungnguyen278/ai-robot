@@ -12,6 +12,7 @@
 |---|---|---|
 | Chassis | TZTMOTOR R3 High-End | 2 MG540 motors with encoders, tracks, suspension |
 | Brain | Raspberry Pi 5 (8 GB) + Active Cooler | [notes](components/raspberry-pi-5.md) |
+| Power button | The Pi 5's own, or a normally open push button on its J2 pads, planned | Two presses open set-up, one shuts down ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)) — [notes](components/pi5-j2-power-button.md) |
 | Identity | LetsTrust TPM (Infineon SLB 9672) on SPI0 | Required by [ADR-0010](../docs/decisions/0010-device-identity.md); module proposed — [notes](components/letstrust-tpm.md) |
 | Body controller | ESP32-S3-DevKitC-1 | Firmware: [`firmware/body-controller/`](../firmware/body-controller/README.md) |
 | Neck and arms | 8 × FEETECH STS3215 (bus servo, 12 V version) | 2-DOF neck, 3-DOF per arm — [notes](components/feetech-sts3215.md) |

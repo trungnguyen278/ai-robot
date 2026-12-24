@@ -1,0 +1,6 @@
+# The power button's input device for root to read and write, and for the ai-robot-buttons
+# group, which only the robot's service has, to read: two presses open set-up, one shuts the
+# robot down (docs/decisions/0033-set-up-from-the-power-button.md). Its name is the robot's
+# [ports.buttons.evdev] power; ATTRS finds it on the input device above the event node
+# (udev(7), systemd v259). This GROUP replaces the "input" of 50-udev-default.rules.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="@POWER@", GROUP="ai-robot-buttons", MODE="0640"

@@ -16,7 +16,9 @@ adapters is selected:
 - ``bluez/``, with dbus-fast: Bluetooth LE, for set-up (Linux);
 - ``networkmanager/``, with dbus-fast: the robot's Wi-Fi (Linux);
 - ``timedated/``, with dbus-fast: the robot's time zone (Linux);
-- ``systemd/``, with dbus-fast: the factory reset of the robot's image (Linux);
+- ``systemd/``, with dbus-fast: the factory reset of the robot's image, and its shutdown
+  through logind (Linux);
+- ``evdev/``, with dbus-fast: the power button, read from its input device (Linux);
 - ``sun/``: sunrise and sunset;
 - ``wake/``: the screen woken by the kiosk's helper, ``ai-robot-wake`` (Linux);
 - later, Picamera2 or the body link.
@@ -105,6 +107,14 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.factory_reset:SimFactoryReset",
         "files": "ai_robot.adapters.files.factory_reset:FileFactoryReset",
         "systemd": "ai_robot.adapters.systemd.factory_reset:SystemdFactoryReset",
+    },
+    "buttons": {
+        "sim": "ai_robot.adapters.sim.buttons:SimButtons",
+        "evdev": "ai_robot.adapters.evdev.buttons:EvdevButtons",
+    },
+    "shutdown": {
+        "sim": "ai_robot.adapters.sim.shutdown:SimShutdown",
+        "logind": "ai_robot.adapters.systemd.logind:LogindShutdown",
     },
     "drive": {"sim": "ai_robot.adapters.sim.body:SimDriveBase"},
     "joints": {"sim": "ai_robot.adapters.sim.body:SimJoints"},

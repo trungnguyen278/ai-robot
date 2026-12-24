@@ -49,6 +49,7 @@ from ai_robot.messages import (
     SettingKind,
     SettingSection,
     SettingsOpened,
+    SetupRequested,
 )
 from ai_robot.ports.network import (
     JoinError,
@@ -110,9 +111,11 @@ class SetupModule(Module):
 
     - **When.** Set-up opens when the robot is unbound, as ``cloud`` says
       (``BindingChanged``): at start, or when the server stops accepting it. It also
-      opens from the settings (``setup.start``), and, while the robot is unbound, on a
-      tap on the screen. It closes after ``window`` seconds without a session, when the
-      app finishes, or after ``attempts`` failed attempts.
+      opens from the settings (``setup.start``), on two presses of the power button
+      (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md), and,
+      while the robot is unbound, on a tap on the screen. It closes after ``window``
+      seconds without a session, when the app finishes, or after ``attempts`` failed
+      attempts.
     - **Settings** (docs/decisions/0016): the action that opens set-up, and the network
       the robot is on, read again each time the settings open.
     - **The code.** Each opening draws a discriminator and a code; each attempt with
@@ -179,6 +182,7 @@ class SetupModule(Module):
         self._touches = self.bus.subscribe(ScreenTouched)
         self._settings_opened = self.bus.subscribe(SettingsOpened)
         self._resets = self.bus.subscribe(Resetting)
+        self._asks = self.bus.subscribe(SetupRequested)
         self.resetting = False  # a factory reset began: set-up stays closed
         self.settings = SettingsHost(self)
         self.settings.add(
@@ -190,7 +194,7 @@ class SetupModule(Module):
                 help="For a new Wi-Fi network or a new phone: shows a code to scan",
                 closes=True,
             ),
-            self._start_from_settings,
+            self._asked,
         )
         self._signatures = self.bus.subscribe(RegistrationSigned)
         self._locales = self.bus.subscribe(LocaleChanged)
@@ -244,6 +248,7 @@ class SetupModule(Module):
             tasks.create_task(self._watch_link())
             tasks.create_task(self._watch_time())
             tasks.create_task(self._watch_resets())
+            tasks.create_task(self._watch_asks())
 
     async def stop(self) -> None:
         self.settings.close()
@@ -390,7 +395,14 @@ class SetupModule(Module):
             await self._settings_opened.get()
             self.settings.update("setup.network", await self._network_text())
 
-    async def _start_from_settings(self, _: None) -> None:
+    async def _watch_asks(self) -> None:
+        """The owner asked on the robot other than on its panel: with two presses of its
+        power button."""
+        async for _ in self._asks:
+            await self._asked(None)
+
+    async def _asked(self, _: None) -> None:
+        """The owner asked on the robot to open set-up, as the panel's action does."""
         if self.unidentified:
             self._note_until = self._now() + self.note
             self._show()

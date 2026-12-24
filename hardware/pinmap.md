@@ -20,6 +20,8 @@ Only pins that are used or planned are listed. GPIO is 3.3 V and **not 5 V toler
 
 Not on the header: display → DSI port; camera → CSI port; microphones and speaker → USB, any that PipeWire offers, such as the XVF3800 array ([ADR-0011](../docs/decisions/0011-audio-voice-processor.md), [ADR-0032](../docs/decisions/0032-echo.md)); fan → fan connector; RTC battery → BAT connector.
 
+The power button, the board's or a switch on its J2 pads, is not on the header either: it is GPIO 20 of the BCM2712's `gio` controller, while the header's GPIOs are the RP1's ([J2 button notes](components/pi5-j2-power-button.md)).
+
 ### I2C addresses on the Pi's I2C1 bus
 
 None: nothing on the header uses I2C1.

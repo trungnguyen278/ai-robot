@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The system module: battery reports, the charging scene, and the robot's locale."""
+"""The system module: battery reports, the charging scene, the robot's locale, and its
+power button."""
 
 from __future__ import annotations
 
@@ -7,31 +8,41 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
+import tomllib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TypeVar
 
 import pytest
-from waiting import within
+from waiting import until, within
 
 from ai_robot.adapters.sim.body import SimLights, SimPower
+from ai_robot.adapters.sim.buttons import SimButtons
+from ai_robot.adapters.sim.shutdown import SimShutdown
 from ai_robot.adapters.sim.time_zone import SimTimeZone
 from ai_robot.core.bus import Bus, Message, Subscription
 from ai_robot.core.module import ModuleContext, RobotInfo
 from ai_robot.messages import (
     BatteryReport,
+    ExpressionRequest,
     LocaleApplied,
     LocaleChanged,
     LocaleRequested,
+    PortOpened,
     SceneRequest,
     SettingChanged,
     SettingOffered,
     SettingRequested,
+    SetupRequested,
+    WakeReason,
+    WakeUp,
 )
 from ai_robot.modules.system import CHARGING_SCENE, LANGUAGES_SETTING, SystemModule
 from ai_robot.ports import BatteryStatus
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "protocol" / "screen" / "vocabulary.json"
+BASE = Path(__file__).resolve().parents[1] / "config" / "base.toml"
 INTERVAL = 0.01
 CHARGING_SECONDS = 4.0
 SETTINGS = {
@@ -41,7 +52,11 @@ SETTINGS = {
     "low_battery_percent": 15.0,
     "language_names": {"vi": "Vietnamese", "en": "English"},
     "languages": ["vi"],
+    "double_press": 0.05,
+    "refused_expression": "confused",
+    "refused_seconds": 2.0,
 }
+WINDOW = SETTINGS["double_press"]
 TIMEOUT = 5.0
 
 
@@ -50,16 +65,21 @@ def ports() -> dict[str, object]:
         "power": SimPower(voltage=7.4, percent=50.0, charging=False),
         "lights": SimLights(),
         "time_zone": SimTimeZone(zone="UTC"),
+        "buttons": SimButtons(),
+        "shutdown": SimShutdown(),
     }
 
 
-def context(bus: Bus, ports: dict[str, object]) -> ModuleContext:
+def context(
+    bus: Bus, ports: dict[str, object], unopened: frozenset[str] = frozenset()
+) -> ModuleContext:
     return ModuleContext(
         name="system",
         bus=bus,
         ports=ports,  # type: ignore[arg-type]
         robot=RobotInfo(display_name="Robot", kind="robot", model="concept-v0"),
         log=logging.getLogger("test"),
+        unopened=unopened,
     )
 
 
@@ -109,9 +129,11 @@ def test_unknown_readings_change_nothing() -> None:
     assert scenes_for([None, True, None]) == []
 
 
-def test_the_charging_scene_is_in_the_protocol() -> None:
+def test_the_charging_scene_and_the_refused_face_are_in_the_protocol() -> None:
     vocabulary = json.loads(VOCABULARY.read_text(encoding="utf-8"))
     assert CHARGING_SCENE in vocabulary["scenes"]
+    system = tomllib.loads(BASE.read_text(encoding="utf-8"))["modules"]["system"]
+    assert system["refused_expression"] in vocabulary["expressions"]
 
 
 @pytest.mark.parametrize(
@@ -143,11 +165,15 @@ async def next_of(subscription: Subscription[M]) -> M:
 
 @contextlib.asynccontextmanager
 async def running_system(
-    bus: Bus, adapters: dict[str, object], kept: str | None = None
+    bus: Bus,
+    adapters: dict[str, object],
+    kept: str | None = None,
+    unopened: frozenset[str] = frozenset(),
 ) -> AsyncIterator[SystemModule]:
     """The system module, running. ``kept`` is the owner's languages, kept from before a
-    restart: the settings module sends them once every module exists."""
-    module = SystemModule(context(bus, adapters), **SETTINGS)
+    restart: the settings module sends them once every module exists. ``unopened``, the
+    ports that did not open."""
+    module = SystemModule(context(bus, adapters, unopened), **SETTINGS)
     if kept is not None:
         bus.publish(SettingChanged(LANGUAGES_SETTING, kept))
     await module.start()
@@ -260,3 +286,221 @@ def test_the_languages_are_checked(names: dict[str, str], languages: list[str]) 
     settings = {**SETTINGS, "language_names": names, "languages": languages}
     with pytest.raises(ValueError, match="language"):
         SystemModule(context(Bus(), ports()), **settings)
+
+
+# ---- the power button (docs/decisions/0033-set-up-from-the-power-button.md) ----
+
+
+class PowerButton:
+    """The system module, running with its simulated power button and shutdown."""
+
+    def __init__(self, unopened: frozenset[str] = frozenset()) -> None:
+        self.bus = Bus()
+        self.adapters = ports()
+        buttons, shutdown = self.adapters["buttons"], self.adapters["shutdown"]
+        assert isinstance(buttons, SimButtons) and isinstance(shutdown, SimShutdown)
+        self.buttons, self.shutdown = buttons, shutdown
+        self.asks = self.bus.subscribe(SetupRequested)
+        self.wakes = self.bus.subscribe(WakeUp)
+        self.faces = self.bus.subscribe(ExpressionRequest)
+        self.unopened = unopened
+
+    def running(self) -> contextlib.AbstractAsyncContextManager[SystemModule]:
+        return running_system(self.bus, self.adapters, unopened=self.unopened)
+
+    def press(self, times: int = 1) -> None:
+        for _ in range(times):
+            self.buttons.press()
+            self.buttons.release()
+
+    async def shut_down(self, times: int = 1) -> None:
+        """Wait until the system has been asked to shut down ``times`` times."""
+        await until(lambda: self.shutdown.asked >= times, TIMEOUT)
+
+
+def test_one_press_of_the_power_button_shuts_the_robot_down_once_the_window_has_passed() -> None:
+    async def main() -> None:
+        button = PowerButton()
+        async with button.running():
+            button.buttons.press()
+            await asyncio.sleep(3 * WINDOW)
+            assert button.shutdown.asked == 0  # held: nothing until it is released
+            button.buttons.release()
+            since = asyncio.get_running_loop().time()
+            await button.shut_down()
+            assert asyncio.get_running_loop().time() - since >= WINDOW * 0.5
+            button.press()  # a press after the window is one of its own
+            await button.shut_down(2)
+            assert button.asks.pending == button.wakes.pending == button.faces.pending == 0
+
+    asyncio.run(main())
+
+
+def test_two_presses_open_set_up_at_once_and_do_not_shut_the_robot_down() -> None:
+    async def main() -> None:
+        button = PowerButton()
+        async with button.running():
+            button.press()
+            button.buttons.press()  # its release has not come yet
+            assert await next_of(button.asks) == SetupRequested()
+            assert await next_of(button.wakes) == WakeUp("system", WakeReason.BUTTON)
+            button.buttons.release()
+            button.press()  # within the window of the second: nothing
+            await asyncio.sleep(4 * WINDOW)
+            assert button.shutdown.asked == 0 and button.asks.pending == 0
+            button.press(2)  # a new series
+            assert await next_of(button.asks) == SetupRequested()
+            await asyncio.sleep(4 * WINDOW)
+            assert button.shutdown.asked == 0
+
+    asyncio.run(main())
+
+
+def test_presses_whose_release_or_press_was_lost_make_no_double_press() -> None:
+    """A press seen while one is held starts a series: its release was lost. A release
+    whose press was lost is no press."""
+
+    async def main() -> None:
+        button = PowerButton()
+        async with button.running():
+            button.buttons.release()
+            await asyncio.sleep(3 * WINDOW)
+            assert button.shutdown.asked == 0
+            button.buttons.press()
+            button.buttons.press()
+            button.buttons.release()
+            await button.shut_down()
+            assert button.asks.pending == 0
+
+    asyncio.run(main())
+
+
+def test_presses_count_from_one_press_to_the_next_not_from_a_release() -> None:
+    """The second press counts within the window from the first press, as Android's
+    detector counts: past it, even soon after a long press's release, two presses are two
+    single presses, and the first stands as soon as the second comes."""
+
+    async def main() -> None:
+        button = PowerButton()
+        async with button.running():
+            released = asyncio.get_running_loop().time()
+            button.buttons.press(at=released - 0.8 * WINDOW)
+            button.buttons.release(at=released)
+            await asyncio.sleep(0.4 * WINDOW)
+            button.buttons.press()  # 1.2 windows after the first press, or later
+            await button.shut_down()
+            button.buttons.release()
+            await button.shut_down(2)
+            assert button.asks.pending == 0
+
+    asyncio.run(main())
+
+
+def test_a_press_read_as_the_window_closes_counts_by_its_own_time() -> None:
+    """The loop, busy past the window's end, takes the second press in the same turn as
+    the timeout that ends the wait for it: the press, left unread by the cancellation,
+    still counts."""
+
+    async def main() -> None:
+        button = PowerButton()
+        loop = asyncio.get_running_loop()
+        async with button.running():
+            released = loop.time()
+            button.buttons.press(at=released - 0.2 * WINDOW)
+            button.buttons.release(at=released)  # the window ends one window after
+            second = released + 0.7 * WINDOW  # 0.9 windows after the first press
+            loop.call_at(released + 0.5 * WINDOW, time.sleep, WINDOW)  # busy past its end
+            loop.call_at(second, lambda: button.buttons.press(at=second))
+            assert await next_of(button.asks) == SetupRequested()
+            await asyncio.sleep(4 * WINDOW)
+            assert button.shutdown.asked == 0
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(("apart", "opens"), [(1.0, False), (0.5 * WINDOW, True)])
+def test_presses_made_before_the_button_is_read_count_by_their_times(
+    apart: float, opens: bool
+) -> None:
+    """Presses that wait in the adapter while the robot starts count by when they came:
+    two a second apart are two single presses, not a double press."""
+
+    async def main() -> None:
+        button = PowerButton()
+        first = asyncio.get_running_loop().time() - 2.0
+        for press in (first, first + apart):
+            button.buttons.press(at=press)
+            button.buttons.release(at=press + 0.1 * WINDOW)
+        async with button.running():
+            if opens:
+                assert await next_of(button.asks) == SetupRequested()
+                await asyncio.sleep(4 * WINDOW)
+                assert button.shutdown.asked == 0
+            else:
+                await button.shut_down(2)
+                assert button.asks.pending == 0
+
+    asyncio.run(main())
+
+
+def test_a_shutdown_the_system_refuses_is_answered_on_the_screen(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        button = PowerButton()
+        button.shutdown.refusing = True
+        async with button.running():
+            button.press()
+            await button.shut_down()
+            assert await next_of(button.wakes) == WakeUp("system", WakeReason.BUTTON)
+            face = await next_of(button.faces)
+            assert face == ExpressionRequest("system", "confused", duration=2.0)
+            button.press(2)  # the button still works
+            assert await next_of(button.asks) == SetupRequested()
+
+    asyncio.run(main())
+    assert "the system did not shut down" in caplog.text
+
+
+def test_a_power_button_that_did_not_open_is_read_once_it_opens() -> None:
+    async def main() -> None:
+        button = PowerButton(unopened=frozenset({"buttons"}))
+        async with button.running():
+            button.press()
+            button.bus.publish(PortOpened("identity"))
+            await asyncio.sleep(3 * WINDOW)
+            assert button.shutdown.asked == 0
+            button.bus.publish(PortOpened("buttons"))
+            await button.shut_down()
+
+    asyncio.run(main())
+
+
+def test_a_power_button_that_can_no_longer_be_read_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        button = PowerButton()
+        reports = button.bus.subscribe(BatteryReport)
+        async with button.running():
+            button.buttons.lose()
+            await until(lambda: "the power button can no longer be read" in caplog.text, TIMEOUT)
+            for _ in range(reports.pending):
+                await reports.get()
+            await next_of(reports)  # the rest of the module goes on
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("double_press", 0.0),
+        ("double_press", -0.3),
+        ("refused_seconds", 0.0),
+        ("refused_expression", ""),
+    ],
+)
+def test_the_power_buttons_settings_are_checked(setting: str, value: object) -> None:
+    with pytest.raises(ValueError, match=setting):
+        SystemModule(context(Bus(), ports()), **{**SETTINGS, setting: value})

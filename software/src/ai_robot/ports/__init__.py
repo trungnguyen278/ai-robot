@@ -23,6 +23,7 @@ from ai_robot.ports.body import (
     RangeSensor,
     Safety,
 )
+from ai_robot.ports.buttons import Button, ButtonEvent, Buttons
 from ai_robot.ports.camera import Camera, Frame
 from ai_robot.ports.clock import Clock
 from ai_robot.ports.cloud import (
@@ -87,6 +88,7 @@ from ai_robot.ports.screen import (
 )
 from ai_robot.ports.settings import SettingsStore
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
+from ai_robot.ports.shutdown import Shutdown
 from ai_robot.ports.time_zone import TimeZone
 from ai_robot.ports.updates import (
     Install,
@@ -128,6 +130,8 @@ PORT_TYPES: dict[str, type[Port]] = {
     "daylight": Daylight,
     "time_zone": TimeZone,
     "clock": Clock,
+    "buttons": Buttons,
+    "shutdown": Shutdown,
     "drive": DriveBase,
     "joints": Joints,
     "range": RangeSensor,
@@ -145,6 +149,9 @@ __all__ = [
     "BatteryStatus",
     "Binding",
     "BindingStore",
+    "Button",
+    "ButtonEvent",
+    "Buttons",
     "CallCancelled",
     "Camera",
     "Capability",
@@ -214,6 +221,7 @@ __all__ = [
     "Security",
     "SettingsStore",
     "SetupLink",
+    "Shutdown",
     "Speech",
     "SpeechEnd",
     "SunTimes",

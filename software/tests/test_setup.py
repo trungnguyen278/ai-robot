@@ -18,11 +18,13 @@ from waiting import until, within
 from ai_robot import software_version
 from ai_robot.adapters.sim.binding import SimBindingStore
 from ai_robot.adapters.sim.body import SimLights, SimPower
+from ai_robot.adapters.sim.buttons import SimButtons
 from ai_robot.adapters.sim.cloud import SimCloud
 from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.sim.network import ADDRESS, SimNetwork
 from ai_robot.adapters.sim.settings import SimSettingsStore
 from ai_robot.adapters.sim.setup import SimSetupLink
+from ai_robot.adapters.sim.shutdown import SimShutdown
 from ai_robot.adapters.sim.time_zone import SimTimeZone
 from ai_robot.core.bus import Bus, Message, Subscription
 from ai_robot.core.config import ConfigError, protocol_dir
@@ -43,6 +45,7 @@ from ai_robot.messages import (
     SettingOffered,
     SettingPressed,
     SettingsOpened,
+    SetupRequested,
 )
 from ai_robot.modules import setup
 from ai_robot.modules.cloud import CloudModule
@@ -738,6 +741,37 @@ def test_a_bound_robot_opens_set_up_when_asked_but_refuses_a_registration() -> N
     asyncio.run(main())
 
 
+def test_two_presses_of_the_power_button_open_set_up_as_the_settings_do() -> None:
+    """On a bound robot, as from its settings (docs/decisions/0033); on one without its
+    identity, it says that it cannot be set up."""
+
+    async def main() -> None:
+        robot = Robot()
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bus.publish(SetupRequested())
+            session = await app.open((await robot.code_shown())["code"])
+            assert (await app.ask(session, "info"))["bound"] is True
+            assert (await app.ask(session, "finish"))["type"] == "finished"
+            await app.gone()
+            assert await robot.until(None) is None
+
+    asyncio.run(main())
+
+    async def unidentified() -> None:
+        robot = Robot(note=0.2)
+        async with running(robot):
+            robot.bind(True, robot=None)
+            assert await robot.scene() is None
+            robot.bus.publish(SetupRequested())
+            assert await robot.scene() == {"state": "unavailable"}
+            assert not robot.link.offered
+
+    asyncio.run(unidentified())
+
+
 def test_a_registration_the_cloud_refuses() -> None:
     async def main() -> None:
         robot = Robot()
@@ -916,6 +950,8 @@ def test_set_up_gives_the_robot_its_first_settings_through_system_and_settings()
                     "power": SimPower(voltage=7.4, percent=50.0, charging=False),
                     "lights": SimLights(),
                     "time_zone": zone,
+                    "buttons": SimButtons(),
+                    "shutdown": SimShutdown(),
                 },
             ),
             battery_interval=1.0,
@@ -924,6 +960,9 @@ def test_set_up_gives_the_robot_its_first_settings_through_system_and_settings()
             low_battery_percent=15.0,
             language_names={"vi": "Vietnamese", "en": "English"},
             languages=["vi"],
+            double_press=0.3,
+            refused_expression="confused",
+            refused_seconds=2.0,
         )
         settings = SettingsModule(context("settings", {"settings": store}))
         modules = [system, settings, robot.module]

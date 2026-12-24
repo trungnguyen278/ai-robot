@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""System: the robot's own health, and its locale."""
+"""System: the robot's own health, its locale, and its power button."""
 
 from __future__ import annotations
 
@@ -13,16 +13,31 @@ from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.messages import (
     BatteryReport,
+    ExpressionRequest,
     LocaleApplied,
     LocaleChanged,
     LocaleRequested,
+    PortOpened,
     SceneRequest,
     Setting,
     SettingKind,
     SettingRequested,
     SettingSection,
+    SetupRequested,
+    WakeReason,
+    WakeUp,
 )
-from ai_robot.ports import BatteryStatus, Color, Lights, Power, TimeZone
+from ai_robot.ports import (
+    BatteryStatus,
+    Button,
+    ButtonEvent,
+    Buttons,
+    Color,
+    Lights,
+    Power,
+    Shutdown,
+    TimeZone,
+)
 from ai_robot.ports.image import check_color
 
 OFF: Color = (0, 0, 0)
@@ -49,7 +64,7 @@ def _joined(languages: Sequence[str]) -> str:
 
 class SystemModule(Module):
     """Looks after the robot itself: battery reports, with whether the battery is low,
-    the status light, and the robot's locale.
+    the status light, the robot's locale, and its power button.
 
     It also shows the charging scene for ``charging_scene_seconds`` when the robot is
     plugged in:
@@ -70,11 +85,27 @@ class SystemModule(Module):
       ``en``), or its own if it supports none; and a time zone it cannot take changes
       nothing.
 
+    **The power button** (docs/decisions/0033-set-up-from-the-power-button.md), its
+    presses counted as Android's SingleKeyGestureDetector counts a key's, by the times
+    the button changed, not those the robot read it at: a press that goes down within
+    ``double_press`` seconds of the last one counted is the next of its series. The
+    second opens set-up (``SetupRequested``) at once; one alone shuts the robot down
+    ``double_press`` seconds after its release, or at once when a press comes too late
+    to count, since nothing can change it then. Presses that follow the second, each
+    within that time of the one before, do nothing, and a press held does nothing until
+    it is released. A shutdown the system refuses is answered on the screen: the face
+    shows ``refused_expression`` for ``refused_seconds``, the robot's cue, without
+    words. The buttons' port is optional: the robot runs without it, and reads the
+    button once it opens, counting the presses that came before by their times; one
+    that can no longer be read has given the key back to the system, which then shuts
+    the robot down on a press.
+
     Planned: a clean shutdown on low battery (hardware/README.md, open issue 6), the
     Pi's temperature and throttling.
     """
 
-    owns = ("power", "lights", "time_zone")
+    owns = ("power", "lights", "time_zone", "buttons", "shutdown")
+    optional = ("buttons",)
 
     def __init__(
         self,
@@ -86,8 +117,16 @@ class SystemModule(Module):
         low_battery_percent: float,
         language_names: Mapping[str, str],
         languages: list[str],
+        double_press: float,
+        refused_expression: str,
+        refused_seconds: float,
     ) -> None:
         super().__init__(ctx)
+        self.double_press = positive("double_press", double_press)
+        if not refused_expression:
+            raise ValueError("refused_expression must name an expression")
+        self.refused_expression = refused_expression
+        self.refused_seconds = positive("refused_seconds", refused_seconds)
         self.battery_interval = positive("battery_interval", battery_interval)
         self.charging_scene_seconds = positive("charging_scene_seconds", charging_scene_seconds)
         self.ready_color = check_color(ready_color)  # the status light while the robot runs
@@ -97,9 +136,12 @@ class SystemModule(Module):
         self.power = self.port("power", Power)
         self.lights = self.port("lights", Lights)
         self.time_zone = self.port("time_zone", TimeZone)
+        self.buttons = self.port("buttons", Buttons)
+        self.shutdown = self.port("shutdown", Shutdown)
         self.zone: str | None = None  # the time zone, once read
         self._charging: bool | None = None  # the last known charging state
         self._requests = self.bus.subscribe(LocaleRequested)
+        self._opened = self.bus.subscribe(PortOpened)
         self.settings = SettingsHost(self)
         choices = [
             {
@@ -137,9 +179,11 @@ class SystemModule(Module):
             tasks.create_task(self._watch_battery())
             tasks.create_task(self._serve_requests())
             tasks.create_task(self.settings.serve())
+            tasks.create_task(self._watch_buttons())
 
     async def stop(self) -> None:
         self._requests.close()
+        self._opened.close()
         self.settings.close()
         await self.lights.fill(OFF)
 
@@ -169,6 +213,81 @@ class SystemModule(Module):
         elif not charging and self._charging:
             self.bus.publish(SceneRequest(self.name, None))
         self._charging = charging
+
+    # ---- the power button ----
+
+    async def _watch_buttons(self) -> None:
+        """Read the power button, once its port is open, for as long as it can be read."""
+        if not self.opened("buttons"):
+            async for message in self._opened:
+                if message.port == "buttons":
+                    break
+        self._opened.close()
+        try:
+            await self._read_buttons()
+        except ConnectionError as error:
+            self.log.error("the power button can no longer be read: %s", error)
+
+    async def _read_buttons(self) -> None:
+        """Count the presses by the times they came, as SingleKeyGestureDetector counts
+        a key's (frameworks/base at 1cdfff5,
+        services/core/java/com/android/server/policy/SingleKeyGestureDetector.java,
+        lines 282-323 and 379-386; read 2026-12-24)."""
+        presses = 0  # in the series under way
+        last = 0.0  # when the series' last press went down
+        down = False
+        due: float | None = None  # when a single press acts, once it has been released
+        while True:
+            event = await self._next(due)
+            if due is not None and (event is None or event.time >= due):
+                due, presses = None, 0  # its time came with no press before it
+                await self._shut_down()
+            if event is None or event.button is not Button.POWER:
+                continue
+            if event.pressed:
+                if down:  # the last release was lost: this press starts a series
+                    presses = 0
+                down = True
+                if presses and event.time - last < self.double_press:
+                    presses, due = presses + 1, None
+                    if presses == 2:
+                        self._open_setup()
+                else:
+                    if due is not None:  # too late to count: the single press stands
+                        due = None
+                        await self._shut_down()
+                    presses = 1
+                last = event.time
+            elif down:  # a release whose press was lost is no press
+                down = False
+                if presses == 1:
+                    due = event.time + self.double_press
+
+    async def _next(self, due: float | None) -> ButtonEvent | None:
+        """The next press or release, or ``None`` once ``due`` has come without one. One
+        that came as the time did, which the timeout's cancellation left unread, is
+        taken still: its own time says whether it came before."""
+        try:
+            async with asyncio.timeout_at(due):
+                return await self.buttons.event()
+        except TimeoutError:
+            return self.buttons.event_nowait()
+
+    def _open_setup(self) -> None:
+        self.log.info("the power button, pressed twice: set-up opens")
+        self.bus.publish(WakeUp(self.name, WakeReason.BUTTON))  # someone is there to look
+        self.bus.publish(SetupRequested())
+
+    async def _shut_down(self) -> None:
+        self.log.info("the power button, pressed once: the robot shuts down")
+        try:
+            await self.shutdown.power_off()
+        except ConnectionError as error:
+            self.log.error("the system did not shut down: %s", error)
+            self.bus.publish(WakeUp(self.name, WakeReason.BUTTON))  # someone is there to look
+            self.bus.publish(
+                ExpressionRequest(self.name, self.refused_expression, duration=self.refused_seconds)
+            )
 
     # ---- the locale ----
 
