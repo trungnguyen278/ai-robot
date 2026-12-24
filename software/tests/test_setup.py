@@ -49,7 +49,6 @@ from ai_robot.messages import (
     SetupOpenRequested,
     SetupRequested,
 )
-from ai_robot.modules import setup
 from ai_robot.modules.cloud import CloudModule
 from ai_robot.modules.settings import SettingsModule
 from ai_robot.modules.setup import LINK_LENGTH, SCENE, SetupModule
@@ -79,6 +78,8 @@ SETTINGS: dict[str, Any] = {
     "bind_timeout": 30.0,
     "note": 30.0,
     "link": "{setup}",
+    "registration_timeout": 10.0,
+    "configure_timeout": 10.0,
 }
 
 
@@ -692,13 +693,10 @@ def test_a_session_that_goes_silent_ends() -> None:
     ],
 )
 def test_a_request_that_the_robot_does_not_answer_in_time_is_refused(
-    monkeypatch: pytest.MonkeyPatch, kind: str, fields: dict[str, Any], code: str
+    kind: str, fields: dict[str, Any], code: str
 ) -> None:
-    monkeypatch.setattr(setup, "CONFIGURE_TIMEOUT", 0.1)
-    monkeypatch.setattr(setup, "REGISTRATION_TIMEOUT", 0.1)
-
     async def main() -> None:
-        robot = Robot()
+        robot = Robot(registration_timeout=0.1, configure_timeout=0.1)
         robot.answering = False
         app = App(robot)
         async with running(robot):
@@ -861,6 +859,8 @@ def test_settings_are_checked() -> None:
         ({"join_timeout": 0}, "join_timeout must be a positive number"),
         ({"bind_timeout": 0}, "bind_timeout must be a positive number"),
         ({"note": 0}, "note must be a positive number"),
+        ({"registration_timeout": 0}, "registration_timeout must be a positive number"),
+        ({"configure_timeout": 0}, "configure_timeout must be a positive number"),
         ({"link": "https://app.example/setup"}, "link must contain"),
         ({"link": "https://app.example/" + "x" * 230 + "#{setup}"}, "the screen takes 256"),
     ]:
@@ -898,6 +898,7 @@ def test_set_up_end_to_end_with_the_cloud_module() -> None:
             ),
             allowed_classes=["informational"],
             call_timeout=5.0,
+            conversation_backlog=1000,
         )
         await identity.open()
         await robot.module.start()

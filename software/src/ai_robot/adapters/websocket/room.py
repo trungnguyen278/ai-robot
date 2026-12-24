@@ -21,7 +21,7 @@ from typing import Any
 
 from livekit import rtc
 
-from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED, Bucket
+from ai_robot.adapters.websocket.session import MAX_MESSAGE, Bucket
 from ai_robot.core.data import Schema, encode, read_json
 from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
@@ -46,10 +46,6 @@ PRE_CONNECT_TOPIC = "lk.agent.pre-connect-audio-buffer"
 MICROPHONE = "microphone"  # the name of the robot's track
 AGENT = rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
 
-# How this implementation works, which nobody needs to tune.
-VOICE_FRAME_MS = 20  # an agent's voice is handed over in pieces this long
-PERMISSIONS_AGAIN = 0.5  # seconds after a change of permissions to send them once more
-
 
 class ConversationRoom:
     """The room of ``conversation``, at ``url``, joined with ``token``.
@@ -64,6 +60,9 @@ class ConversationRoom:
     In a Drop In, ``person`` is the identity of the one participant who hears the robot
     and whom it plays. It publishes its microphone once ``announced``, drops what it
     hears until the person listens, and ends ``no_person`` as it would ``no_agent``.
+
+    The other settings are the link's, explained in ``config/base.toml``
+    (``[ports.cloud.websocket]``).
     """
 
     def __init__(
@@ -83,6 +82,9 @@ class ConversationRoom:
         rate: float,
         burst: int,
         backlog: int,
+        most_warned: int,
+        permissions_again: float,
+        voice_frame_ms: int,
         person: str | None = None,
     ) -> None:
         self.conversation = conversation
@@ -95,6 +97,9 @@ class ConversationRoom:
         self.agent_timeout = agent_timeout
         self.connect_timeout = connect_timeout
         self.most_kept = most_kept
+        self.most_warned = most_warned
+        self.permissions_again = permissions_again
+        self.voice_frame_ms = voice_frame_ms
         self.person = person  # in a Drop In, who alone hears the robot
         self.kept = bytearray(kept if person is None else b"")  # heard before an agent
         self.live = False  # an agent listens: what the robot hears goes to its track
@@ -272,7 +277,7 @@ class ConversationRoom:
         if self._again is not None:
             self._again.cancel()
         loop = asyncio.get_running_loop()
-        self._again = loop.call_later(PERMISSIONS_AGAIN, self._send_permissions)
+        self._again = loop.call_later(self.permissions_again, self._send_permissions)
 
     def _send_permissions(self) -> None:
         permissions = [
@@ -371,7 +376,7 @@ class ConversationRoom:
             track=track,
             sample_rate=voice.sample_rate,
             num_channels=voice.channels,
-            frame_size_ms=VOICE_FRAME_MS,
+            frame_size_ms=self.voice_frame_ms,
         )
         try:
             async for event in stream:
@@ -461,7 +466,7 @@ class ConversationRoom:
         task.add_done_callback(self._tasks.discard)
 
     def _once(self, key: str, text: str, *args: object) -> None:
-        if key not in self._warned and len(self._warned) < MAX_WARNED:
+        if key not in self._warned and len(self._warned) < self.most_warned:
             self._warned.add(key)
             log.info(text, *args)
 

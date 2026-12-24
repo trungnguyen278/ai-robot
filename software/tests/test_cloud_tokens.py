@@ -25,9 +25,10 @@ from ai_robot.adapters.websocket.tokens import (
     access_token,
     assertion,
 )
-from ai_robot.core.jose import b64url, thumbprint
+from ai_robot.core.jose import JTI_BYTES, b64url, b64url_decode, thumbprint
 
 TIMEOUT = 5.0
+LIFETIME = 45  # seconds an assertion is valid: not the shipped 60, to see it is used
 DAY = 86400
 
 
@@ -48,7 +49,9 @@ async def server_and_robot(
 
 
 async def token(server: FakeCloud, identity: SimIdentity, http: aiohttp.ClientSession) -> str:
-    return await access_token(http, server.url, identity, schema("token_response"), TIMEOUT)
+    return await access_token(
+        http, server.url, identity, schema("token_response"), TIMEOUT, LIFETIME
+    )
 
 
 def test_a_robot_the_server_knows_gets_its_token() -> None:
@@ -59,7 +62,8 @@ def test_a_robot_the_server_knows_gets_its_token() -> None:
             (claims,) = server.assertions
             assert claims["iss"] == claims["sub"] == robot
             assert claims["aud"] == server.endpoint
-            assert claims["exp"] - claims["iat"] == 60
+            assert claims["exp"] - claims["iat"] == LIFETIME
+            assert len(b64url_decode(claims["jti"])) == JTI_BYTES
             assert await token(server, identity, http) == "access-2"
             assert server.assertions[0]["jti"] != server.assertions[1]["jti"]
 
@@ -70,7 +74,7 @@ def test_the_assertion_is_a_standard_es256_jwt() -> None:
     async def main() -> None:
         identity = SimIdentity()
         await identity.open()
-        signed = await assertion(identity, "https://cloud.example/device/token")
+        signed = await assertion(identity, "https://cloud.example/device/token", LIFETIME)
         jwk = await identity.public_key()
         header = jwt.get_unverified_header(signed)
         assert header == {"alg": "ES256", "typ": "JWT", "kid": thumbprint(jwk)}

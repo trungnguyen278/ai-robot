@@ -49,8 +49,8 @@ from ai_robot.adapters.websocket.conversations import Conversations
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.adapters.websocket.room import ConversationRoom
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, Session, instant
-from ai_robot.adapters.websocket.tokens import NoToken, NotSetUp, access_token
-from ai_robot.core.checks import finite, positive
+from ai_robot.adapters.websocket.tokens import ASSERTION_MOST, NoToken, NotSetUp, access_token
+from ai_robot.core.checks import count, finite, positive
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, plain
 from ai_robot.core.tasks import start_task
@@ -177,6 +177,12 @@ class WebSocketCloud(Cloud):
         start_timeout: float,
         agent_timeout: float,
         leave_timeout: float,
+        assertion_lifetime: int,
+        drop_report: float,
+        most_warned: int,
+        permissions_again: float,
+        ended_kept: int,
+        voice_frame_ms: int,
     ) -> None:
         self.server = check_url("server", server, ("https", "http"))
         self.connect_timeout = positive("connect_timeout", connect_timeout)
@@ -188,16 +194,26 @@ class WebSocketCloud(Cloud):
         # How often the wait doubles before it is the longest. Doubling on would change
         # nothing, and after some 1,000 failures no float would hold the wait.
         self._doublings = math.ceil(math.log2(self.reconnect_max / self.reconnect_first))
-        self.replay = _count("replay", replay)
+        self.replay = count("replay", replay)
         self.rate = positive("rate", rate)
-        self.burst = _count("burst", burst)
-        self.backlog = _count("backlog", backlog)
+        self.burst = count("burst", burst)
+        self.backlog = count("backlog", backlog)
         self.catalogue_ttl = finite("catalogue_ttl", catalogue_ttl)
         if self.catalogue_ttl < 0:
             raise ValueError(f"catalogue_ttl must not be negative, got {catalogue_ttl}")
         self.start_timeout = positive("start_timeout", start_timeout)
         self.agent_timeout = positive("agent_timeout", agent_timeout)
         self.leave_timeout = positive("leave_timeout", leave_timeout)
+        self.assertion_lifetime = count("assertion_lifetime", assertion_lifetime)
+        if self.assertion_lifetime > ASSERTION_MOST:
+            raise ValueError(
+                f"assertion_lifetime must not exceed the protocol's {ASSERTION_MOST} seconds"
+            )
+        self.drop_report = positive("drop_report", drop_report)
+        self.most_warned = count("most_warned", most_warned)
+        self.permissions_again = positive("permissions_again", permissions_again)
+        self.ended_kept = count("ended_kept", ended_kept)
+        self.voice_frame_ms = count("voice_frame_ms", voice_frame_ms)
         self.capabilities: dict[str, Capability] = {}
         self.event_kinds: list[EventKind] = []
         self.audio: ConversationAudio | None = None  # offered for conversations, if any
@@ -220,7 +236,7 @@ class WebSocketCloud(Cloud):
         self._offered = asyncio.Event()
         # Events that happened while no connection carried a session: (name, data, when).
         self._waiting: deque[tuple[str, Mapping[str, Any], float]] = deque(
-            maxlen=_count("waiting_events", waiting_events)
+            maxlen=count("waiting_events", waiting_events)
         )
         self._requests: asyncio.Queue[Request] = asyncio.Queue()
         self._statuses: asyncio.Queue[LinkStatus] = asyncio.Queue()
@@ -568,7 +584,12 @@ class WebSocketCloud(Cloud):
         assert self._http is not None and self._token_schema is not None
         assert self.schema is not None and self.identity is not None
         token = await access_token(
-            self._http, self.server, self.identity, self._token_schema, self.connect_timeout
+            self._http,
+            self.server,
+            self.identity,
+            self._token_schema,
+            self.connect_timeout,
+            self.assertion_lifetime,
         )
         self._known(True)
         try:
@@ -810,12 +831,6 @@ async def _refuse_redirect(
     """A redirect would carry the robot's token where it never chose to send it: the
     robot follows none (SEC-1), and takes one as a refusal."""
     raise Refused(params.response.status, None)
-
-
-def _count(name: str, value: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a whole number from 1, got {value!r}")
-    return value
 
 
 def _load_schemas(path: Path) -> tuple[Schema, Schema, Schema]:

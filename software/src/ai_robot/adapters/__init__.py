@@ -120,12 +120,10 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.shutdown:SimShutdown",
         "logind": "ai_robot.adapters.systemd.logind:LogindShutdown",
     },
-    "drive": {"sim": "ai_robot.adapters.sim.body:SimDriveBase"},
-    "joints": {"sim": "ai_robot.adapters.sim.body:SimJoints"},
+    "body": {"sim": "ai_robot.adapters.sim.body:SimBody"},
     "range": {"sim": "ai_robot.adapters.sim.body:SimRangeSensor"},
     "power": {"sim": "ai_robot.adapters.sim.body:SimPower"},
     "lights": {"sim": "ai_robot.adapters.sim.body:SimLights"},
-    "safety": {"sim": "ai_robot.adapters.sim.body:SimSafety"},
 }
 
 

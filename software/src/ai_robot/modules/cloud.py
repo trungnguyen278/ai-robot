@@ -5,15 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import math
-import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, fields, replace
 from typing import Any, TypeVar
 
 from ai_robot.core.bus import Message, Subscription
-from ai_robot.core.checks import positive
+from ai_robot.core.checks import count, positive
 from ai_robot.core.data import Schema
-from ai_robot.core.jose import b64url, b64url_json
+from ai_robot.core.jose import b64url, b64url_json, jwt_id
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.core.tasks import start_task
@@ -69,10 +68,6 @@ from ai_robot.ports.identity import Identity
 from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateState
 
 M = TypeVar("M", bound=Message)
-
-# Unread parts of the robot's conversation the module keeps: far more than can pile up,
-# since the link takes each part as it comes, and drops those of a session that is gone.
-CONVERSATION_BACKLOG = 1000
 
 # Fixed by the protocol (platform/protocols/setup/README.md, The registration).
 REGISTRATION_TYPE = "device-registration+jwt"
@@ -135,7 +130,7 @@ async def registration(identity: Identity, challenge: str, server: str) -> str:
         "sub": robot,
         "aud": server,
         "nonce": challenge,
-        "jti": secrets.token_urlsafe(16),
+        "jti": jwt_id(),
     }
     signed = f"{b64url_json(header)}.{b64url_json(claims)}"
     return f"{signed}.{b64url(await identity.sign(signed.encode('ascii')))}"
@@ -212,7 +207,12 @@ class CloudModule(Module):
     optional = ("identity",)
 
     def __init__(
-        self, ctx: ModuleContext, *, allowed_classes: list[str], call_timeout: float
+        self,
+        ctx: ModuleContext,
+        *,
+        allowed_classes: list[str],
+        call_timeout: float,
+        conversation_backlog: int,
     ) -> None:
         super().__init__(ctx)
         known = {safety.value for safety in SafetyClass}
@@ -265,7 +265,9 @@ class CloudModule(Module):
         self.robot_events = self._subscribe(RobotEvent)
         self.results = self._subscribe(CapabilityResult)
         self.conversation_offers = self._subscribe(ConversationOffered)
-        self.said = self._subscribe(ConversationToCloud, maxsize=CONVERSATION_BACKLOG)
+        self.said = self._subscribe(
+            ConversationToCloud, maxsize=count("conversation_backlog", conversation_backlog)
+        )
         self.batteries = self._subscribe(BatteryReport)
         self.registrations = self._subscribe(RegistrationRequested)
         self.locales = self._subscribe(LocaleChanged)

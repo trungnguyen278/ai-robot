@@ -6,11 +6,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 from collections.abc import Mapping
 from typing import Any
 
 # Bytes in a P-256 coordinate, and in each half of an ES256 signature (RFC 7518, §3.4).
 COORDINATE = 32
+# Random bytes in a JWT's ``jti``: RFC 7519 (§4.1.7) asks only that a value come twice
+# with a negligible probability. 128 random bits are more than the 122 of a random UUID
+# (RFC 9562, §5.4), which MSAL, Microsoft's library, puts in its client assertions'
+# ``jti`` (msal/oauth2cli/assertion.py).
+JTI_BYTES = 16
 
 
 def b64url(data: bytes) -> str:
@@ -35,6 +41,11 @@ def b64url_decode(text: str) -> bytes:
 def b64url_json(value: Any) -> str:
     """``value`` as compact JSON, then base64url: a part of a JWS."""
     return b64url(json.dumps(value, separators=(",", ":")).encode())
+
+
+def jwt_id() -> str:
+    """A new ``jti`` for a JWT: ``JTI_BYTES`` random bytes, in base64url."""
+    return secrets.token_urlsafe(JTI_BYTES)
 
 
 def p256_jwk(x: int, y: int) -> dict[str, str]:

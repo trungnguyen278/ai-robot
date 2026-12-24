@@ -21,9 +21,6 @@ from ai_robot.ports.audio import AudioFormat, AudioIn, AudioOut, EchoCanceller
 
 log = logging.getLogger(__name__)
 
-# How this implementation works, which nobody needs to tune.
-BACKLOG_SECONDS = 2.0  # captured audio kept for a reader that falls behind; older is dropped
-
 
 def _device(device: str) -> str | None:
     """PortAudio's device: ``default`` is the system's own, PipeWire's on the robot."""
@@ -51,6 +48,7 @@ class PortAudioIn(AudioIn):
         chunk_ms: int,
         echo_canceller: str,
         pipewire: Mapping[str, Any],
+        backlog: float,
     ) -> None:
         self.device = _device(device)
         self._format = AudioFormat(sample_rate, channels)
@@ -70,7 +68,7 @@ class PortAudioIn(AudioIn):
         if self._frames < 1:
             raise ValueError(f"chunk_ms is shorter than a frame at {sample_rate} Hz")
         self._chunks: asyncio.Queue[bytes] = asyncio.Queue(
-            max(1, round(BACKLOG_SECONDS * 1000 / chunk_ms))
+            max(1, round(positive("backlog", backlog) * 1000 / chunk_ms))
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stream: sounddevice.RawInputStream | None = None

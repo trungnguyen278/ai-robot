@@ -17,13 +17,13 @@ from test_websocket_cloud import (
     LAMP,
     OTHER_SESSION,
     SESSION,
+    SETTINGS,
     reconnection,
     robot_and_cloud,
 )
 from waiting import within
 
 from ai_robot.adapters.websocket.cloud import TERMS, WebSocketCloud
-from ai_robot.adapters.websocket.conversations import ENDED_KEPT
 from ai_robot.ports import (
     AudioFormat,
     CloudPart,
@@ -567,12 +567,14 @@ def test_the_clouds_end_sent_again_ends_the_conversation() -> None:
 
 
 def test_the_robot_remembers_the_last_conversations_over_only() -> None:
-    """A late conversation.start of one of the last ``ENDED_KEPT`` conversations over
+    """A late conversation.start of one of the last ``ended_kept`` conversations over
     crosses its end; an older one is forgotten, so that what the robot holds is bounded,
     and is taken as a conversation that the cloud opens."""
 
     async def main() -> None:
-        ended = [f"01a18086-9160-765a-a90f-{number:012x}" for number in range(ENDED_KEPT + 1)]
+        ended = [
+            f"01a18086-9160-765a-a90f-{number:012x}" for number in range(SETTINGS["ended_kept"] + 1)
+        ]
         async with robot_and_cloud() as (link, cloud):
             rooms_of(link)
             side, _ = await talking(link, cloud)

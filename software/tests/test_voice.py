@@ -100,6 +100,10 @@ SETTINGS = {
     "drop_in_least_volume": 50,
     "echo_db": -50.0,
     "echo_tail": 0.1,  # 5 chunks
+    "volume_step": 5,
+    "idle_step": 5,
+    "from_cloud_backlog": 1000,
+    "ended_kept": 16,
 }
 DROP_IN = "01a18086-9160-765a-a90f-9dd0604d45f3"  # a Drop In the cloud opens
 CHIME = chime(FORMAT, [659.26, 987.77], 0.01, 0.001, 0.5)
@@ -720,6 +724,10 @@ def test_a_conversation_lost_on_its_way_gets_the_robots_cue() -> None:
         ("echo_db", 3.0),  # above full scale
         ("echo_db", float("-inf")),
         ("echo_tail", 0.0),
+        ("volume_step", 0),
+        ("idle_step", 0),
+        ("from_cloud_backlog", 0),
+        ("ended_kept", 0),
     ],
 )
 def test_settings_are_checked(setting: str, value: Any) -> None:
@@ -773,6 +781,21 @@ def test_it_offers_its_settings() -> None:
             assert idle.schema is not None
             assert (idle.schema["minimum"], idle.schema["maximum"]) == (5, 30)
             assert await microphones(robot) == [True]
+
+    asyncio.run(main())
+
+
+def test_the_volume_and_the_silence_move_by_their_configured_steps() -> None:
+    async def main() -> None:
+        robot = settings_robot(volume_step=25, volume=50, idle_step=1, idle=7)
+        async with running(robot):
+            offered = {}
+            while robot.offered.pending:
+                setting = (await robot.offered.get()).setting
+                offered[setting.name] = setting
+            schemas = offered["voice.volume"].schema, offered["voice.idle"].schema
+            assert schemas[0] is not None and schemas[1] is not None
+            assert (schemas[0]["multipleOf"], schemas[1]["multipleOf"]) == (25, 1)
 
     asyncio.run(main())
 

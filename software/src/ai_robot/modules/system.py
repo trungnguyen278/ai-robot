@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from ai_robot.core.checks import positive, within
+from ai_robot.core.checks import count, positive, within
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.messages import (
@@ -154,15 +154,7 @@ class SystemModule(Module):
             raise ValueError("refused_expression must name an expression")
         self.refused_expression = refused_expression
         self.refused_seconds = positive("refused_seconds", refused_seconds)
-        if (
-            isinstance(refused_blockers, bool)
-            or not isinstance(refused_blockers, int)
-            or refused_blockers < 1
-        ):
-            raise ValueError(
-                f"refused_blockers must be a whole number from 1, got {refused_blockers!r}"
-            )
-        self.refused_blockers = refused_blockers
+        self.refused_blockers = count("refused_blockers", refused_blockers)
         self.battery_interval = positive("battery_interval", battery_interval)
         self.charging_scene_seconds = positive("charging_scene_seconds", charging_scene_seconds)
         self.ready_color = check_color(ready_color)  # the status light while the robot runs

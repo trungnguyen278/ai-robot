@@ -14,14 +14,18 @@ from ai_robot.ports.base import Port
 from ai_robot.ports.binding import Binding, BindingStore
 from ai_robot.ports.body import (
     BatteryStatus,
+    Body,
     DriveBase,
+    EmergencyStop,
+    EmergencyStopEngaged,
     JointInfo,
     Joints,
     Lights,
+    MotionRefused,
     Pose,
     Power,
     RangeSensor,
-    Safety,
+    RestartNeeded,
 )
 from ai_robot.ports.buttons import Button, ButtonEvent, Buttons
 from ai_robot.ports.camera import Camera, Frame
@@ -144,12 +148,10 @@ PORT_TYPES: dict[str, type[Port]] = {
     "clock": Clock,
     "buttons": Buttons,
     "shutdown": Shutdown,
-    "drive": DriveBase,
-    "joints": Joints,
+    "body": Body,
     "range": RangeSensor,
     "power": Power,
     "lights": Lights,
-    "safety": Safety,
 }
 
 __all__ = [
@@ -162,6 +164,7 @@ __all__ = [
     "Binding",
     "BindingStore",
     "Blocker",
+    "Body",
     "Button",
     "ButtonEvent",
     "Buttons",
@@ -186,6 +189,8 @@ __all__ = [
     "DropIn",
     "DropInAnnounced",
     "DropInRequest",
+    "EmergencyStop",
+    "EmergencyStopEngaged",
     "EventKind",
     "FactoryReset",
     "Frame",
@@ -205,6 +210,7 @@ __all__ = [
     "Lights",
     "LinkEvent",
     "LinkStatus",
+    "MotionRefused",
     "Network",
     "NetworkState",
     "NetworkStatus",
@@ -226,8 +232,8 @@ __all__ = [
     "ResponseStop",
     "ResponseText",
     "Restart",
+    "RestartNeeded",
     "RobotPart",
-    "Safety",
     "SafetyClass",
     "Screen",
     "ScreenEvent",

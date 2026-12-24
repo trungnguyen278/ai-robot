@@ -26,6 +26,7 @@ from ai_robot.core.bus import Bus
 from ai_robot.core.capabilities import CapabilityHost
 from ai_robot.core.config import ConfigError
 from ai_robot.core.factory import create
+from ai_robot.core.jose import JTI_BYTES, b64url_decode
 from ai_robot.core.module import Module, ModuleContext, RobotInfo
 from ai_robot.messages import (
     BatteryReport,
@@ -91,6 +92,7 @@ from ai_robot.ports import (
 )
 
 TIMEOUT = 2.0
+BACKLOG = 1000  # config/base.toml's [modules.cloud] conversation_backlog
 
 until = partial(waiting.until, timeout=TIMEOUT)
 
@@ -192,7 +194,10 @@ def cloud_module(
         "binding": store or SimBindingStore(bound=True),
     }
     module = CloudModule(
-        context("cloud", bus, ports), allowed_classes=["informational"], call_timeout=timeout
+        context("cloud", bus, ports),
+        allowed_classes=["informational"],
+        call_timeout=timeout,
+        conversation_backlog=BACKLOG,
     )
     if locale:
         bus.publish(LocaleChanged(("vi",), "UTC"))
@@ -528,9 +533,33 @@ def test_settings_are_checked() -> None:
         {"cloud": SimCloud(), "identity": SimIdentity(), "binding": SimBindingStore(bound=True)},
     )
     with pytest.raises(ConfigError, match=r"allowed_classes: unknown classes \['flying'\]"):
-        create(CloudModule, "modules.cloud", ctx, allowed_classes=["flying"], call_timeout=1.0)
+        create(
+            CloudModule,
+            "modules.cloud",
+            ctx,
+            allowed_classes=["flying"],
+            call_timeout=1.0,
+            conversation_backlog=BACKLOG,
+        )
     with pytest.raises(ConfigError, match="call_timeout must be a positive number"):
-        create(CloudModule, "modules.cloud", ctx, allowed_classes=[], call_timeout=0)
+        create(
+            CloudModule,
+            "modules.cloud",
+            ctx,
+            allowed_classes=[],
+            call_timeout=0,
+            conversation_backlog=BACKLOG,
+        )
+    for backlog in (0, 1.5, True):
+        with pytest.raises(ConfigError, match="conversation_backlog must be"):
+            create(
+                CloudModule,
+                "modules.cloud",
+                ctx,
+                allowed_classes=[],
+                call_timeout=1.0,
+                conversation_backlog=backlog,
+            )
 
 
 # ---- the screen's capabilities ----
@@ -707,7 +736,8 @@ def test_a_registration_is_a_jwt_signed_by_the_robots_key() -> None:
             robot = await identity.robot_id()
             assert (claims["iss"], claims["sub"]) == (robot, robot)
             assert claims["nonce"] == "a-challenge-from-the-server"
-            assert len(claims["jti"]) >= 16 and "iat" not in claims and "exp" not in claims
+            assert len(b64url_decode(claims["jti"])) == JTI_BYTES
+            assert "iat" not in claims and "exp" not in claims
             # From now on the robot asks the server it was registered with.
             assert store.binding == Binding("https://cloud.example", False)
             assert cloud.server == "https://cloud.example"
@@ -822,6 +852,7 @@ def test_without_its_identity_the_robot_has_no_cloud_and_says_why() -> None:
                 context("cloud", bus, ports, unopened={"identity"}),
                 allowed_classes=["informational"],
                 call_timeout=TIMEOUT,
+                conversation_backlog=BACKLOG,
             )
             bus.publish(LocaleChanged(("vi",), "UTC"))
             async with running(module):
@@ -858,6 +889,7 @@ def test_once_its_identity_opens_the_robot_has_its_cloud_and_set_up() -> None:
                 context("cloud", bus, ports, unopened={"identity"}),
                 allowed_classes=["informational"],
                 call_timeout=TIMEOUT,
+                conversation_backlog=BACKLOG,
             )
             async with running(module):
                 assert await within(bindings.get(), TIMEOUT) == BindingChanged(None, bound)

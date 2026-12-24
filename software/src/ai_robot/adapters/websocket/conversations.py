@@ -33,9 +33,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# How this implementation works, which nobody needs to tune.
-ENDED_KEPT = 64  # conversations remembered once over, so that what crosses their end is known
-
 # Why the robot refuses a Drop In that its privacy class, its setting or its mute does
 # not allow, in the error's message: the same for each, so that the person learns no
 # more than that it takes none now (Drop In, Opening one; ADR-0027, decision 5.2).
@@ -337,6 +334,9 @@ class Conversations:
             rate=link.rate,
             burst=link.burst,
             backlog=link.backlog,
+            most_warned=link.most_warned,
+            permissions_again=link.permissions_again,
+            voice_frame_ms=link.voice_frame_ms,
             person=conversation.person,
         )
         conversation.kept = bytearray()
@@ -373,7 +373,7 @@ class Conversations:
         if tell_cloud:
             told = self._tell_cloud(conversation.id, reason)
         self._ended[conversation.id] = told
-        if len(self._ended) > ENDED_KEPT:
+        if len(self._ended) > self.link.ended_kept:
             del self._ended[next(iter(self._ended))]
         if tell_robot:
             self._tell(ConversationEnd(conversation.id, reason))

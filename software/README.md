@@ -25,7 +25,7 @@ ports      audio_in · audio_out · wake_word · voice_activity · camera · scr
            setup_link · network · setup_record · cloud · identity · binding · settings · factory_reset
            buttons · shutdown
            daylight · time_zone · clock · update_channels · updater · update_record
-           drive · joints · range · power · lights · safety
+           body (chassis · joints · emergency stop) · range · power · lights
              │  implemented by
 adapters   sim (any computer, CI)  |  real (on the robot), chosen per profile
 ```
@@ -33,7 +33,7 @@ adapters   sim (any computer, CI)  |  real (on the robot), chosen per profile
 | Module | Owns ports | Responsibility (planned) |
 |---|---|---|
 | `system` | `power`, `lights`, `time_zone`, `buttons`, `shutdown` | Battery reports, with whether the battery is low; status light; the charging scene when plugged in; the robot's languages, a setting, and its time zone, the system's, both of which set-up can give; the power button: two presses open set-up, one shuts the robot down ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)), and a shutdown the system refuses is named on the screen, with what blocks it ([ADR-0034](../docs/decisions/0034-the-words-of-a-refused-shutdown.md)); planned: clean shutdown on low battery |
-| `motion` | `drive`, `joints`, `range`, `safety` | Tracks, neck and arms; obstacle and emergency-stop checks |
+| `motion` | `body`, `range` | Tracks, neck and arms, which the body refuses to move from the press of its emergency stop until a person restarts it ([ADR-0036](../docs/decisions/0036-the-emergency-stop.md)); obstacle checks |
 | `voice` | `audio_in`, `audio_out`, `wake_word`, `voice_activity` | Conversations with the cloud: the wake word opens them, the robot streams what it hears and plays the answers, barge-in, the limits that end them; where the conversation is (the interaction state). Any microphone and speaker that PipeWire offers; PipeWire's canceller, the device's own or none clears the echo, as the configuration says ([ADR-0011](../docs/decisions/0011-audio-voice-processor.md), [ADR-0013](../docs/decisions/0013-listening-on-the-robot.md), [ADR-0018](../docs/decisions/0018-conversations.md), [ADR-0032](../docs/decisions/0032-echo.md)) |
 | `vision` | `camera` | People and object detection, face tracking |
 | `screen` | `screen`, `display_power` | What the screen shows: the expression and the scene asked with the highest priority, the gaze, the voice, the battery and whether the microphones are off; the robot's languages and time zone, in which the renderer writes; panels over the face, such as the settings; notices over everything, the newest shown, for the time asked; taps and holds; when the robot sleeps, and lighting a dark screen when it wakes ([ADR-0021](../docs/decisions/0021-sleep-and-wake.md)) |
@@ -267,8 +267,7 @@ Settings become keyword arguments of the adapter's or module's constructor, so a
 
 What stays in the code, named once at the top of its file:
 - values a protocol fixes, with a pointer to its spec in `protocol/`;
-- facts, with their source;
-- details nobody needs to tune, such as how many message ids the cloud link remembers.
+- facts, with their source.
 
 ## Extending
 

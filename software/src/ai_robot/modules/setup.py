@@ -72,10 +72,6 @@ T = TypeVar("T")
 
 _NOTHING_YET = object()  # what the screen was asked to show before anything
 
-# How this implementation works, which nobody needs to tune.
-REGISTRATION_TIMEOUT = 10.0  # seconds cloud has to sign a registration
-CONFIGURE_TIMEOUT = 10.0  # seconds system has to take the languages and the time zone
-
 
 def _load_schema() -> SetupSchema:
     path = platform_dir() / "setup" / "schema.json"
@@ -172,6 +168,8 @@ class SetupModule(Module):
         bind_timeout: float,
         note: float,
         link: str,
+        registration_timeout: float,
+        configure_timeout: float,
     ) -> None:
         super().__init__(ctx)
         self.window = positive("window", window)
@@ -183,6 +181,8 @@ class SetupModule(Module):
         self.join_timeout = positive("join_timeout", join_timeout)
         self.bind_timeout = positive("bind_timeout", bind_timeout)
         self.note = positive("note", note)
+        self.registration_timeout = positive("registration_timeout", registration_timeout)
+        self.configure_timeout = positive("configure_timeout", configure_timeout)
         if LINK_PLACEHOLDER not in link:
             raise ValueError(f"link must contain {LINK_PLACEHOLDER}, got {link!r}")
         longest = link.replace(
@@ -843,7 +843,7 @@ class SetupModule(Module):
                 )
             )
             try:
-                async with asyncio.timeout(CONFIGURE_TIMEOUT):
+                async with asyncio.timeout(self.configure_timeout):
                     applied = await future
             except TimeoutError:
                 raise Refusal("time_zone", "the robot did not take its settings in time") from None
@@ -862,7 +862,7 @@ class SetupModule(Module):
         try:
             self.bus.publish(RegistrationRequested(number, request["challenge"], request["server"]))
             try:
-                async with asyncio.timeout(REGISTRATION_TIMEOUT):
+                async with asyncio.timeout(self.registration_timeout):
                     signed = await future
             except TimeoutError:
                 raise Refusal("identity", "the robot did not sign in time") from None
