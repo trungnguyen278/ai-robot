@@ -76,6 +76,7 @@ from ai_robot.ports.screen import (
     Action,
     Close,
     Hold,
+    Notice,
     Opened,
     Panel,
     PanelItem,
@@ -88,7 +89,7 @@ from ai_robot.ports.screen import (
 )
 from ai_robot.ports.settings import SettingsStore
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received, SetupLink
-from ai_robot.ports.shutdown import Shutdown
+from ai_robot.ports.shutdown import Blocker, Shutdown, ShutdownRefused
 from ai_robot.ports.time_zone import TimeZone
 from ai_robot.ports.updates import (
     Install,
@@ -149,6 +150,7 @@ __all__ = [
     "BatteryStatus",
     "Binding",
     "BindingStore",
+    "Blocker",
     "Button",
     "ButtonEvent",
     "Buttons",
@@ -195,6 +197,7 @@ __all__ = [
     "Network",
     "NetworkState",
     "NetworkStatus",
+    "Notice",
     "Opened",
     "Origin",
     "Panel",
@@ -222,6 +225,7 @@ __all__ = [
     "SettingsStore",
     "SetupLink",
     "Shutdown",
+    "ShutdownRefused",
     "Speech",
     "SpeechEnd",
     "SunTimes",

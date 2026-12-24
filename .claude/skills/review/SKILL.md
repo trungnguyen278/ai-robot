@@ -83,10 +83,13 @@ A failing check is a finding; fix it before reading further.
 - A WebSocket that drives the robot checks `Origin` against `Host`, as Tornado's `check_origin` does: a page of any site can open one to a local address (RFC 6455, 4.1). A client with no `Origin` is no browser.
 - That check alone lets DNS rebinding through: the attacker's name, pointed at the robot's address, is in both headers. A server the robot runs answers, on every route, only to the host names it knows (an IP address, `localhost`, its own `.local` name, a listed one), as Vite's `server.allowedHosts` does. A test sends a foreign `Host` to the page, a file and the WebSocket.
 - Every check of a request reads the same host. aiohttp's `request.host` reads it as RFC 9112 says (3.2.2): from the target when the target is a whole URL, else from `Host`; a check that reads the `Host` header while another reads `request.host` disagrees with it on such a request. A test sends one, with the target and `Host` naming different hosts.
+- Each field of a message from a page or a peer is checked for its type before it is used, not only for its presence: `name in (ready.get("notices") or ())` raised a `TypeError` on `"notices": 1`, in the call that shows the next state, and found `'sad'` inside the string `"sad clock"`. A field of the wrong type counts as missing, with one warning.
 - A page that drives the robot by touch must not be framed by another site, which would lay it under a decoy (clickjacking): every response of its server says `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, from the response hook, so that a 403 and a file carry them too.
 - A network's name is bytes, and may hold a NUL byte, which no D-Bus string can (dbus-fast raises `InvalidMessageError`) and no text the robot sends may hold. Show it with `ports.network.shown_name`, and send it as bytes or `ssid_hex`.
 - What a receiver holds is bounded by what was announced, before it appends: count bytes, not fragments, and let an empty fragment cost nothing. Fragments also fit the longest attribute value, 512 bytes, at any MTU.
 - An address that a redirect gives expires: a GitHub release asset answers with a signed link of about an hour, and RAUC's streaming kept it for every later request (ADR-0029). A download asks the original address again at each attempt, and resumes with `If-Match` and the strong tag that began the file, never `If-Range`, which GitHub ignored.
+
+- Text that another program wrote, such as a lock's `who` and `why` from logind, reaches the screen bounded: the software cuts it to the vocabulary's lengths, by code points, with "…", and the renderer clips it again and shows it through `shown()` (`names.js`), never through a catalog's raw value. The robot's own strings go by an ID whose words are in the catalogs, not as the English it gave the other program (ADR-0034).
 
 ### Python modules (`software/src/ai_robot/`)
 
@@ -150,7 +153,8 @@ A failing check is a finding; fix it before reading further.
 - The glow is costly: static shapes go through `cached()` (`scenes/kit.js`); look for blurred shapes redrawn every frame.
 - Modules keep to the import and export forms `ui/tools/single_file.py` lists. What it inlines into a `<script>` escapes every `<`: escaping only `</` left `<!--` then `<script`, which change where the script ends (the HTML standard's restrictions for contents of script elements).
 - A test page that reports no result failed to load: a syntax error, such as a `const` declared twice in one scope, stops the module before any check. `node --check` a copy of each changed file, named `.mjs`.
-- What the page holds for the robot (a wake lock, a panel) goes when its link does, at once or after a grace period: a page that lost its link kept the screen lit for good.
+- What lies over a panel, such as a notice, lets touches through (`pointer-events: none`), or the panel's controls stop answering under it; the studio's overlay rule gives touch back to its children, so such a layer is excluded there too.
+- What the page holds for the robot (a wake lock, a panel, a notice) goes when its link does, at once or after a grace period: a page that lost its link kept the screen lit for good.
 
 ### System services and the Pi's set-up (`adapters/`, `tools/pi/`)
 
@@ -184,6 +188,8 @@ A failing check is a finding; fix it before reading further.
 - An example's step that is not a message (an `audio` step of the cloud link's examples) is passed over by the replay's helpers, which otherwise read a `message` it lacks (`tests/examples.py`, 3.15).
 - A test that a broad `except` catches what a narrow one would not raises an error outside the narrow one: `TimeoutError`, `ConnectionError` and `PermissionError` are `OSError`s (PEP 3151).
 - No fixed sleeps to wait for readiness: wait for the condition, with a timeout.
+- A message's data is frozen (`core.data.frozen`), its lists made tuples: a test compares a whole message with the one it expects, built the same way, not its `data` with a dict that holds lists, which never matches.
+- A test file that a script edited keeps every test it had: compare its test names with `main`'s. A replacement whose anchor occurred twice once dropped every test between the two.
 - A server that a test runs stops through `local_servers.stop`, which kills it if it outlives its wait: a `Popen` collected while its process runs warns (`ResourceWarning`), and `filterwarnings = error` then fails whatever test runs. LiveKit's server, asked to stop, waits for its rooms' participants without limit (#89's CI).
 - A test of what follows a step waits until the step is complete, as `link.connection is not None` after the cloud's `hello`: an action sent at once may land within the step, on another path, and the test passes for the wrong reason. An end sent right after the cloud's `hello` was held for the exchange, and hid a robot that stayed down after a resume.
 - A test that reads more than 100 messages of a kind from the bus subscribes with a `maxsize` that holds them: a subscription keeps the newest 100 and drops the oldest, and the update example's changes then began midway.

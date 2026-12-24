@@ -29,6 +29,7 @@ from ai_robot.messages import (
     LocaleApplied,
     LocaleChanged,
     LocaleRequested,
+    NoticeRequest,
     PortOpened,
     SceneRequest,
     SettingChanged,
@@ -38,8 +39,16 @@ from ai_robot.messages import (
     WakeReason,
     WakeUp,
 )
-from ai_robot.modules.system import CHARGING_SCENE, LANGUAGES_SETTING, SystemModule
-from ai_robot.ports import BatteryStatus
+from ai_robot.modules.system import (
+    CHARGING_SCENE,
+    CUT,
+    LANGUAGES_SETTING,
+    SHUTDOWN_REFUSED,
+    WHO_LENGTH,
+    WHY_LENGTH,
+    SystemModule,
+)
+from ai_robot.ports import BatteryStatus, Blocker
 
 VOCABULARY = Path(__file__).resolve().parents[2] / "protocol" / "screen" / "vocabulary.json"
 BASE = Path(__file__).resolve().parents[1] / "config" / "base.toml"
@@ -55,6 +64,7 @@ SETTINGS = {
     "double_press": 0.05,
     "refused_expression": "confused",
     "refused_seconds": 2.0,
+    "refused_blockers": 2,
 }
 WINDOW = SETTINGS["double_press"]
 TIMEOUT = 5.0
@@ -129,11 +139,13 @@ def test_unknown_readings_change_nothing() -> None:
     assert scenes_for([None, True, None]) == []
 
 
-def test_the_charging_scene_and_the_refused_face_are_in_the_protocol() -> None:
+def test_the_charging_scene_and_the_refused_face_and_notice_are_in_the_protocol() -> None:
     vocabulary = json.loads(VOCABULARY.read_text(encoding="utf-8"))
     assert CHARGING_SCENE in vocabulary["scenes"]
     system = tomllib.loads(BASE.read_text(encoding="utf-8"))["modules"]["system"]
     assert system["refused_expression"] in vocabulary["expressions"]
+    items = vocabulary["notices"][SHUTDOWN_REFUSED]["data"]["blockers"]["items"]
+    assert (items["who"]["max_length"], items["why"]["max_length"]) == (WHO_LENGTH, WHY_LENGTH)
 
 
 @pytest.mark.parametrize(
@@ -303,6 +315,7 @@ class PowerButton:
         self.asks = self.bus.subscribe(SetupRequested)
         self.wakes = self.bus.subscribe(WakeUp)
         self.faces = self.bus.subscribe(ExpressionRequest)
+        self.notices = self.bus.subscribe(NoticeRequest)
         self.unopened = unopened
 
     def running(self) -> contextlib.AbstractAsyncContextManager[SystemModule]:
@@ -455,11 +468,90 @@ def test_a_shutdown_the_system_refuses_is_answered_on_the_screen(
             assert await next_of(button.wakes) == WakeUp("system", WakeReason.BUTTON)
             face = await next_of(button.faces)
             assert face == ExpressionRequest("system", "confused", duration=2.0)
+            notice = await next_of(button.notices)  # it names nothing: the fixed text
+            assert notice == NoticeRequest(
+                "system", SHUTDOWN_REFUSED, {"blockers": [], "more": 0}, duration=2.0
+            )
             button.press(2)  # the button still works
             assert await next_of(button.asks) == SetupRequested()
 
     asyncio.run(main())
     assert "the system did not shut down" in caplog.text
+
+
+LONG_WHO = "w" * (WHO_LENGTH + 1)
+LONG_WHY = "y" * (WHY_LENGTH + 1)
+
+
+@pytest.mark.parametrize(
+    ("blockers", "data"),
+    [
+        (
+            [Blocker("Backup", "Copying the photos")],
+            {"blockers": [{"who": "Backup", "why": "Copying the photos"}], "more": 0},
+        ),
+        (  # as many as the notice names
+            [Blocker("A", "1"), Blocker("B", "")],
+            {"blockers": [{"who": "A", "why": "1"}, {"who": "B", "why": ""}], "more": 0},
+        ),
+        (  # more than it names: how many more
+            [Blocker("A", "1"), Blocker("B", "2"), Blocker("C", "3"), Blocker("D", "4")],
+            {"blockers": [{"who": "A", "why": "1"}, {"who": "B", "why": "2"}], "more": 2},
+        ),
+        (  # the robot's own lock, by its reason
+            [Blocker(reason="power_key"), Blocker("A", "1")],
+            {"blockers": [{"reason": "power_key"}, {"who": "A", "why": "1"}], "more": 0},
+        ),
+        (  # another program's words, cut to what the notice takes
+            [Blocker(LONG_WHO, LONG_WHY), Blocker(LONG_WHO[1:], LONG_WHY[1:])],
+            {
+                "blockers": [
+                    {
+                        "who": LONG_WHO[: WHO_LENGTH - 1] + CUT,
+                        "why": LONG_WHY[: WHY_LENGTH - 1] + CUT,
+                    },
+                    {"who": LONG_WHO[1:], "why": LONG_WHY[1:]},
+                ],
+                "more": 0,
+            },
+        ),
+        ([], {"blockers": [], "more": 0}),  # none named: the fixed text
+    ],
+)
+def test_a_refused_shutdown_s_notice_names_what_blocks_it(
+    blockers: list[Blocker], data: dict[str, object]
+) -> None:
+    async def main() -> None:
+        button = PowerButton()
+        button.shutdown.refusing = True
+        button.shutdown.blockers = blockers
+        async with button.running():
+            button.press()
+            await button.shut_down()
+            notice = await next_of(button.notices)
+            assert notice == NoticeRequest("system", SHUTDOWN_REFUSED, data, duration=2.0)
+
+    asyncio.run(main())
+
+
+def test_a_shutdown_the_system_does_not_answer_names_nothing() -> None:
+    async def main() -> None:
+        button = PowerButton()
+
+        async def unanswered() -> None:
+            button.shutdown.asked += 1
+            raise ConnectionError("logind did not answer PowerOff")
+
+        button.shutdown.power_off = unanswered  # type: ignore[method-assign]
+        async with button.running():
+            button.press()
+            await button.shut_down()
+            notice = await next_of(button.notices)
+            assert notice == NoticeRequest(
+                "system", SHUTDOWN_REFUSED, {"blockers": [], "more": 0}, duration=2.0
+            )
+
+    asyncio.run(main())
 
 
 def test_a_power_button_that_did_not_open_is_read_once_it_opens() -> None:
@@ -499,6 +591,9 @@ def test_a_power_button_that_can_no_longer_be_read_is_logged(
         ("double_press", -0.3),
         ("refused_seconds", 0.0),
         ("refused_expression", ""),
+        ("refused_blockers", 0),
+        ("refused_blockers", 1.5),
+        ("refused_blockers", True),
     ],
 )
 def test_the_power_buttons_settings_are_checked(setting: str, value: object) -> None:

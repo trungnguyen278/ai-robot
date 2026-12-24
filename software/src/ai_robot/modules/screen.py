@@ -27,6 +27,7 @@ from ai_robot.messages import (
     LocaleChanged,
     LookAt,
     MicrophonesChanged,
+    NoticeRequest,
     PanelAction,
     PanelClosed,
     PanelRequest,
@@ -48,6 +49,7 @@ from ai_robot.ports import (
     DisplayPower,
     EventKind,
     Hold,
+    Notice,
     Opened,
     Panel,
     SafetyClass,
@@ -60,6 +62,7 @@ M = TypeVar("M", bound=Message)
 T = TypeVar("T")
 
 DEFAULT_EXPRESSION = "neutral"
+NOTICE_PRIORITY = 0  # the same for every notice: the newest shows
 
 # What the face shows during a conversation; None: nothing in particular.
 INTERACTION_EXPRESSIONS: dict[InteractionState, str | None] = {
@@ -327,8 +330,11 @@ class ScreenModule(Module):
     - Panels, such as the settings: modules ask with ``PanelRequest``, and the latest
       one asked for is shown over the face. What the owner does on it is published as
       ``PanelAction`` and ``PanelClosed``.
+    - Notices, such as why the robot cannot shut down: modules ask with
+      ``NoticeRequest``, for a time, and the newest shows over the face, the scene and a
+      panel (docs/decisions/0034-the-words-of-a-refused-shutdown.md).
     - A scene asked at ``ScreenPriority.PRIVACY``, a Drop In's sign, shows alone: no
-      panel over it, from the state that first shows it (docs/decisions/0031).
+      panel or notice over it, from the state that first shows it (docs/decisions/0031).
     - The status row also shows when the microphones are off (``MicrophonesChanged``).
     - The robot's languages and time zone (``LocaleChanged``), in which the renderer
       writes its texts and shows the time of day.
@@ -412,6 +418,7 @@ class ScreenModule(Module):
         )
         self.faces: Arbiter[Face] = Arbiter()
         self.scenes: Arbiter[Scene] = Arbiter()
+        self.notices: Arbiter[Notice] = Arbiter()
         self.state: ScreenState | None = None  # what the screen was last given
         self.listening = False
         self._battery: float | None = None
@@ -427,6 +434,7 @@ class ScreenModule(Module):
         self.subscriptions: list[Subscription[Any]] = []
         self.expression_requests = self._subscribe(ExpressionRequest)
         self.scene_requests = self._subscribe(SceneRequest)
+        self.notice_requests = self._subscribe(NoticeRequest)
         self.interaction = self._subscribe(InteractionChanged)
         self.batteries = self._subscribe(BatteryReport)
         self.levels = self._subscribe(SoundLevel)
@@ -469,6 +477,7 @@ class ScreenModule(Module):
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._follow(self.expression_requests, self._on_expression))
             tasks.create_task(self._follow(self.scene_requests, self._on_scene))
+            tasks.create_task(self._follow(self.notice_requests, self._on_notice))
             tasks.create_task(self._follow(self.interaction, self._on_interaction))
             tasks.create_task(self._follow(self.batteries, self._on_battery))
             tasks.create_task(self._follow(self.levels, self._on_level))
@@ -528,6 +537,16 @@ class ScreenModule(Module):
             request.source,
             scene,
             priority=request.priority,
+            expires=self._expires(request.duration),
+        )
+        await self._refresh()
+
+    async def _on_notice(self, request: NoticeRequest) -> None:
+        notice = None if request.notice is None else Notice(request.notice, request.data)
+        self.notices.put(
+            request.source,
+            notice,
+            priority=NOTICE_PRIORITY,
             expires=self._expires(request.duration),
         )
         await self._refresh()
@@ -592,6 +611,8 @@ class ScreenModule(Module):
         now = self._now()
         face = self.faces.winner(now)
         scene = self.scenes.winner(now)
+        notice = self.notices.winner(now)
+        alone = scene is not None and scene.priority >= ScreenPriority.PRIVACY
         holds = [request.content.awake_until for request in self.scenes.active(now)]
         ends = [end for end in holds if end is not None and end > now]
         self._hold_ends = min(ends, default=None)
@@ -614,7 +635,8 @@ class ScreenModule(Module):
             charging=self._charging,
             battery_low=self._battery_low,
             muted=self._muted,
-            panel=None if scene and scene.priority >= ScreenPriority.PRIVACY else self._panel(),
+            panel=None if alone else self._panel(),
+            notice=None if alone or notice is None else notice.content,
             asleep=self.asleep,
             languages=self._locale.languages if self._locale else None,
             time_zone=self._locale.time_zone if self._locale else None,
@@ -636,7 +658,12 @@ class ScreenModule(Module):
         """Refresh when the next request expires or hold ends, or when the requests change."""
         while True:
             self._changed.clear()
-            expiries = (self.faces.next_expiry(), self.scenes.next_expiry(), self._hold_ends)
+            expiries = (
+                self.faces.next_expiry(),
+                self.scenes.next_expiry(),
+                self.notices.next_expiry(),
+                self._hold_ends,
+            )
             deadline = min((d for d in expiries if d is not None), default=None)
             timeout = None if deadline is None else max(0.0, deadline - self._now())
             with contextlib.suppress(TimeoutError):

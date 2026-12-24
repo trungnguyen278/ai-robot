@@ -7,6 +7,7 @@ import asyncio
 import itertools
 import re
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from ai_robot.core.checks import positive, within
 from ai_robot.core.module import Module, ModuleContext
@@ -17,6 +18,7 @@ from ai_robot.messages import (
     LocaleApplied,
     LocaleChanged,
     LocaleRequested,
+    NoticeRequest,
     PortOpened,
     SceneRequest,
     Setting,
@@ -36,18 +38,41 @@ from ai_robot.ports import (
     Lights,
     Power,
     Shutdown,
+    ShutdownRefused,
     TimeZone,
 )
 from ai_robot.ports.image import check_color
+from ai_robot.ports.shutdown import Blocker
 
 OFF: Color = (0, 0, 0)
 
 CHARGING_SCENE = "charging"
+# The notice of a refused shutdown, and the most characters it takes of another program's
+# who and why (protocol/screen/vocabulary.json, notices.shutdown_refused): a longer one is
+# cut, and ends with CUT, as Windows cuts a reason to show it (ShutdownBlockReasonCreate).
+SHUTDOWN_REFUSED = "shutdown_refused"
+WHO_LENGTH = 64
+WHY_LENGTH = 160
+CUT = "\u2026"
 
 # A BCP 47 tag's form, as the protocols take it (ai-platform's schemas, $defs/language).
 LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$")
 LANGUAGES_SETTING = "system.languages"
 TIME_ZONE_SETTING = "system.time_zone"
+
+
+def _blocker(blocker: Blocker) -> dict[str, str]:
+    """``blocker`` as the notice takes it: one of the robot's own locks by its reason,
+    another program's by its who and why, cut to their lengths."""
+    if blocker.reason is not None:
+        return {"reason": blocker.reason}
+    return {"who": _cut(blocker.who, WHO_LENGTH), "why": _cut(blocker.why, WHY_LENGTH)}
+
+
+def _cut(text: str, length: int) -> str:
+    """``text``, if it has at most ``length`` characters; else its start and ``CUT``, as
+    many characters in all."""
+    return text if len(text) <= length else text[: length - len(CUT)] + CUT
 
 
 def _orders(tags: Sequence[str]) -> list[tuple[str, ...]]:
@@ -93,12 +118,13 @@ class SystemModule(Module):
     ``double_press`` seconds after its release, or at once when a press comes too late
     to count, since nothing can change it then. Presses that follow the second, each
     within that time of the one before, do nothing, and a press held does nothing until
-    it is released. A shutdown the system refuses is answered on the screen: the face
-    shows ``refused_expression`` for ``refused_seconds``, the robot's cue, without
-    words. The buttons' port is optional: the robot runs without it, and reads the
-    button once it opens, counting the presses that came before by their times; one
-    that can no longer be read has given the key back to the system, which then shuts
-    the robot down on a press.
+    it is released. A shutdown the system refuses is answered on the screen, for
+    ``refused_seconds``: the face shows ``refused_expression``, the robot's cue, and a
+    notice says why, with up to ``refused_blockers`` of the programs that block it, in
+    their own words, and how many more (docs/decisions/0034). The buttons' port is
+    optional: the robot runs without it, and reads the button once it opens, counting
+    the presses that came before by their times; one that can no longer be read has
+    given the key back to the system, which then shuts the robot down on a press.
 
     Planned: a clean shutdown on low battery (hardware/README.md, open issue 6), the
     Pi's temperature and throttling.
@@ -120,6 +146,7 @@ class SystemModule(Module):
         double_press: float,
         refused_expression: str,
         refused_seconds: float,
+        refused_blockers: int,
     ) -> None:
         super().__init__(ctx)
         self.double_press = positive("double_press", double_press)
@@ -127,6 +154,15 @@ class SystemModule(Module):
             raise ValueError("refused_expression must name an expression")
         self.refused_expression = refused_expression
         self.refused_seconds = positive("refused_seconds", refused_seconds)
+        if (
+            isinstance(refused_blockers, bool)
+            or not isinstance(refused_blockers, int)
+            or refused_blockers < 1
+        ):
+            raise ValueError(
+                f"refused_blockers must be a whole number from 1, got {refused_blockers!r}"
+            )
+        self.refused_blockers = refused_blockers
         self.battery_interval = positive("battery_interval", battery_interval)
         self.charging_scene_seconds = positive("charging_scene_seconds", charging_scene_seconds)
         self.ready_color = check_color(ready_color)  # the status light while the robot runs
@@ -284,10 +320,26 @@ class SystemModule(Module):
             await self.shutdown.power_off()
         except ConnectionError as error:
             self.log.error("the system did not shut down: %s", error)
+            # A system that does not answer names nothing, as one that refuses may.
+            blockers = error.blockers if isinstance(error, ShutdownRefused) else ()
             self.bus.publish(WakeUp(self.name, WakeReason.BUTTON))  # someone is there to look
             self.bus.publish(
                 ExpressionRequest(self.name, self.refused_expression, duration=self.refused_seconds)
             )
+            self.bus.publish(
+                NoticeRequest(
+                    self.name,
+                    SHUTDOWN_REFUSED,
+                    self._refused(blockers),
+                    duration=self.refused_seconds,
+                )
+            )
+
+    def _refused(self, blockers: Sequence[Blocker]) -> dict[str, Any]:
+        """The refused shutdown's notice: the first ``refused_blockers`` of ``blockers``,
+        and how many more."""
+        shown = blockers[: self.refused_blockers]
+        return {"blockers": [_blocker(item) for item in shown], "more": len(blockers) - len(shown)}
 
     # ---- the locale ----
 

@@ -2,7 +2,8 @@
 """logind's manager, as the tests of the power button and the shutdown need it
 (org.freedesktop.login1(5), read 2026-12-24), on a private D-Bus: ``Inhibit`` answers
 the write end of a pipe whose read end it keeps, as logind does with a FIFO, so that the
-lock lasts until every copy of that end is closed; ``CanPowerOff`` and ``PowerOff``."""
+lock lasts until every copy of that end is closed; ``CanPowerOff``, ``PowerOff`` and
+``ListInhibitors``."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from dbus_fast.aio import MessageBus
 LOGIN1 = "org.freedesktop.login1"
 MANAGER = f"{LOGIN1}.Manager"
 DENIED = "org.freedesktop.DBus.Error.AccessDenied"  # polkit's no, as logind answers it
+# A lock's refusal (src/libsystemd/sd-bus/bus-common-errors.h, systemd v259).
+BLOCKED = "org.freedesktop.login1.BlockedByInhibitorLock"
 
 
 class Lock:
@@ -37,14 +40,18 @@ class Lock:
 
 class FakeLogind:
     """Owns ``org.freedesktop.login1`` on the bus at ``address``. ``refuse`` names the
-    methods it answers with ``DENIED``, and ``silent`` those it never answers.
-    ``decoy`` adds, before the lock, a descriptor that no one asked for. ``calls`` lists
-    the methods called, with their arguments; ``locks``, the locks it gave."""
+    methods it answers with the error ``refusal``, ``DENIED`` unless set, and ``silent``
+    those it never answers. ``decoy`` adds, before the lock, a descriptor that no one asked
+    for. ``inhibitors`` are what ``ListInhibitors`` lists: what, who, why, mode, user and
+    process. ``calls`` lists the methods called, with their arguments; ``locks``, the locks
+    it gave."""
 
     def __init__(self, address: str) -> None:
         self.address = address
         self.can_power_off = "yes"
         self.refuse: set[str] = set()
+        self.refusal = DENIED
+        self.inhibitors: list[tuple[str, str, str, str, int, int]] = []
         self.silent: set[str] = set()
         self.decoy = False
         self.calls: list[tuple[str, list[Any]]] = []
@@ -70,7 +77,7 @@ class FakeLogind:
         if message.member in self.silent:
             return True
         if message.member in self.refuse:
-            self._send(Message.new_error(message, DENIED, "Access denied"))
+            self._send(Message.new_error(message, self.refusal, "Refused"))
             return True
         if message.member == "Inhibit":
             self._inhibit(message)
@@ -78,6 +85,9 @@ class FakeLogind:
             self._send(Message.new_method_return(message, "s", [self.can_power_off]))
         elif message.member == "PowerOff":
             self._send(Message.new_method_return(message))
+        elif message.member == "ListInhibitors":
+            listed = [list(inhibitor) for inhibitor in self.inhibitors]
+            self._send(Message.new_method_return(message, "a(ssssuu)", [listed]))
         else:
             return None
         return True

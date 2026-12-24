@@ -21,6 +21,9 @@ import { DEFAULT_EXPRESSION, EXPRESSIONS } from '../src/expressions.js';
 import { PROFILES, fit } from '../src/layout.js';
 import { Link, PROTOCOL, apply } from '../src/link.js';
 import { MOTIONS } from '../src/motions.js';
+import { NoticeView } from '../src/notice.js';
+import { NOTICES } from '../src/notices/index.js';
+import { REASONS, WHO_LENGTH, WHY_LENGTH } from '../src/notices/shutdown_refused.js';
 import { EXAMPLE, KINDS, PanelView, TARGET } from '../src/panel.js';
 import { EYE, FACE } from '../src/pose.js';
 import { Press } from '../src/press.js';
@@ -105,6 +108,15 @@ async function checkVocabulary() {
     `draws ${RESET_STATES.join(', ')}; the protocol lists ${reset.data.state.values.join(', ')}`);
   check(same(KINDS, Object.keys(vocabulary.panel_items)), 'panel',
     `draws ${KINDS.join(', ')}; the protocol lists ${Object.keys(vocabulary.panel_items).join(', ')}`);
+  // The notices, and what the refused shutdown's takes.
+  for (const name of Object.keys(vocabulary.notices)) {
+    check(Object.hasOwn(NOTICES, name), name, 'required by the protocol, missing from notices/');
+  }
+  const blocker = vocabulary.notices.shutdown_refused.data.blockers.items;
+  check(WHO_LENGTH === blocker.who.max_length && WHY_LENGTH === blocker.why.max_length, 'shutdown_refused',
+    'who or why length differs from the protocol');
+  check(same(REASONS, blocker.reason.values), 'shutdown_refused',
+    `writes ${REASONS.join(', ')}; the protocol lists ${blocker.reason.values.join(', ')}`);
 }
 
 function checkExpressions() {
@@ -516,6 +528,146 @@ const withValue = (panel, id, value) => ({
     : section)),
 });
 
+// A notice over the face: its words, as the software's data gives them, and the link.
+function checkNotice() {
+  const english = catalogFor({ languages: ['en'], zone: 'UTC' });
+  const isolates = new RegExp(`[${String.fromCodePoint(0x2068, 0x2069)}]`, 'gu');
+  const root = document.createElement('div');
+  document.body.append(root);
+  const view = new NoticeView(root);
+  const title = () => root.querySelector('.title')?.textContent;
+  const lines = () => [...root.querySelectorAll('.line')].map((line) => line.textContent.replace(isolates, ''));
+  const refused = (data) => ({ name: 'shutdown_refused', data });
+  try {
+    for (const [name, spec] of Object.entries(NOTICES)) {
+      check(Object.hasOwn(TONES, spec.tone), name, `tone ${spec.tone} is not one of tones.js`);
+      check(spec.words(spec.example, english).lines.length > 0, name, 'its example must have lines');
+    }
+    check(!view.shown && root.getAttribute('role') === 'alert', 'notice',
+      'must show nothing until there is one, and be read aloud when one comes');
+    check(getComputedStyle(root).pointerEvents === 'none', 'notice', 'must take no touch');
+    const panelRoot = document.createElement('div');
+    document.body.append(panelRoot);
+    new PanelView(panelRoot);
+    const above = Number(getComputedStyle(root).zIndex) > Number(getComputedStyle(panelRoot).zIndex);
+    panelRoot.remove();
+    check(above, 'notice', 'must show over a panel');
+
+    view.show(refused({ blockers: [{ who: 'Backup', why: 'Copying' }, { reason: 'power_key' }], more: 2 }), english);
+    check(view.shown && title() === 'Cannot shut down', 'notice', `shows ${title()}`);
+    check(same(lines(), [
+      'The following applications are currently blocking shutdown:',
+      'Backup: Copying',
+      'The robot: Two presses of its power button open set-up',
+      'And 2 more',
+    ]), 'notice', `writes ${JSON.stringify(lines())}`);
+    check(root.style.getPropertyValue('--tone') === TONES.orange.rgb.join(' '), 'notice', 'not in its tone');
+    const heading = root.querySelector('.title');
+    view.show(refused({ blockers: [{ who: 'Backup', why: 'Copying' }, { reason: 'power_key' }], more: 2 }), english);
+    check(root.querySelector('.title') === heading, 'notice', 'the same words again must change nothing');
+
+    // One blocker, and nothing more, in KDE's sentence; several, or more beyond those
+    // listed, in its list.
+    const alone = [
+      [[{ who: 'Backup', why: 'Copying' }], 'Backup is currently blocking shutdown: Copying'],
+      [[{ who: 'Backup' }], 'Backup is currently blocking shutdown.'],
+      [[{ why: 'Copying' }], 'An unknown application is currently blocking shutdown: Copying'],
+      [[{ reason: 'power_key' }], 'The robot is currently blocking shutdown: Two presses of its power button open set-up'],
+      [[{ reason: 'future' }], 'The robot is currently blocking shutdown.'],
+    ];
+    for (const [blockers, said] of alone) {
+      view.show(refused({ blockers }), english);
+      check(same(lines(), [said]), 'notice', `${JSON.stringify(blockers)} writes ${JSON.stringify(lines())}`);
+    }
+    view.show(refused({ blockers: [{ who: 'A', why: '1' }], more: 1 }), english);
+    check(same(lines(), ['The following applications are currently blocking shutdown:', 'A: 1', 'And 1 more']), 'notice',
+      `one listed of two writes ${JSON.stringify(lines())}`);
+
+    const unknown = ['Something on the robot is preventing it.'];
+    for (const data of [{}, { blockers: [] }, { blockers: 'all', more: 3 }, { blockers: [null, 4, { other: 1 }] }]) {
+      view.show(refused(data), english);
+      check(same(lines(), unknown), 'notice', `${JSON.stringify(data)} names none, yet writes ${JSON.stringify(lines())}`);
+    }
+    view.show({ name: 'shutdown_refused' }, english);
+    check(same(lines(), unknown), 'notice', 'a notice without data names none');
+
+    const newline = String.fromCodePoint(10);
+    view.show(refused({
+      blockers: [{ who: '', why: 'x' }, { who: 'A', why: ' ' }, { who: newline }, { why: '' }, { reason: 'future' }, 7],
+      more: 1.5,
+    }), english);
+    check(same(lines(), [
+      'The following applications are currently blocking shutdown:',
+      'An unknown application: x',
+      'A',
+      'An unknown application',
+      'An unknown application',
+      'The robot',
+    ]), 'notice', `a who or why that shows nothing, or an unknown reason: ${JSON.stringify(lines())}`);
+    for (const more of [0, -1, '2']) {
+      view.show(refused({ blockers: [{ who: 'A', why: '1' }], more }), english);
+      check(same(lines(), ['A is currently blocking shutdown: 1']), 'notice', `more ${JSON.stringify(more)} must add no line`);
+    }
+    view.show(refused({ blockers: [{ who: 'w'.repeat(WHO_LENGTH + 5), why: 'y'.repeat(WHY_LENGTH + 5) }] }), english);
+    check(same(lines(), [`${'w'.repeat(WHO_LENGTH)} is currently blocking shutdown: ${'y'.repeat(WHY_LENGTH)}`]), 'notice',
+      'a who or why longer than the protocol allows must be cut to it');
+
+    view.show(refused({ blockers: [{ reason: 'power_key' }], more: 1 }), catalogFor({ languages: ['vi'], zone: 'UTC' }));
+    check(title() === 'Không thể tắt máy' && same(lines(), ['Các ứng dụng sau hiện đang chặn việc tắt máy:',
+      'Robot: Nhấn nút nguồn hai lần sẽ mở phần thiết lập', 'Và 1 mục khác']), 'notice', `in Vietnamese: ${JSON.stringify(lines())}`);
+
+    view.show({ name: 'volcano', data: {} }, english);
+    check(!view.shown, 'notice', 'an unknown notice must show none');
+    view.show(refused({}), english);
+    view.show(null, english);
+    check(!view.shown, 'notice', 'null must take the notice away');
+  } finally {
+    root.remove();
+  }
+
+  // The link: a state's notice shows in the robot's languages, and goes while it sleeps
+  // and when it is missing.
+  const player = { animator: still(), status: {}, offset: 0, now: () => 2 };
+  const shown = [];
+  const notices = { show: (notice, catalog) => shown.push([notice, catalog]), hide: () => shown.push('hidden') };
+  const notice = refused({ more: 1 });
+  apply({ type: 'state', face: {}, notice, languages: ['vi'] }, player, null, null, notices);
+  apply({ type: 'state', face: {}, notice, asleep: true }, player, null, null, notices);
+  apply({ type: 'state', face: {} }, player, null, null, notices);
+  check(shown[0][0] === notice && shown[0][1].languages[0] === 'vi', 'state', 'a notice must show, in the robot\'s languages');
+  check(shown[1][0] === null && shown[2][0] === null, 'state', 'a notice must go while asleep, and when missing');
+
+  // The link lists the notices it draws, and takes the notice away when it drops.
+  const sockets = [];
+  const browsers = globalThis.WebSocket;
+  globalThis.WebSocket = class {
+    constructor() {
+      this.sent = [];
+      sockets.push(this);
+    }
+
+    send(text) {
+      this.sent.push(JSON.parse(text));
+    }
+  };
+  try {
+    shown.length = 0;
+    const page = { ...player, layout: { width: 800, height: 480, shape: 'rect' } };
+    const link = new Link(page, { url: 'ws://unused', notice: notices });
+    link.connect();
+    link.connect = () => {}; // no reconnecting here
+    sockets[0].onopen();
+    const ready = sockets[0].sent.find((message) => message.type === 'ready');
+    check(same(ready?.notices, Object.keys(NOTICES)), 'link', `ready lists ${JSON.stringify(ready?.notices)}`);
+    link.receive(JSON.stringify({ type: 'state', face: {}, notice }));
+    sockets[0].onclose();
+    check(shown[0][0]?.name === 'shutdown_refused' && shown[1] === 'hidden', 'link',
+      'a notice must show, and go when the link drops');
+  } finally {
+    globalThis.WebSocket = browsers;
+  }
+}
+
 // Work a panel as an owner would.
 function checkPanel() {
   const root = document.createElement('div');
@@ -906,13 +1058,14 @@ function showSheet() {
     checkSceneText();
     checkProtocol();
     checkPanel();
+    checkNotice();
     await checkSleep();
     checkPress();
     checkStatusRow();
     const cases = await checkCatalogs(check, fail);
     showSheet();
     summary = `${Object.keys(EXPRESSIONS).length} expressions · ${Object.keys(SCENES).length} scenes · `
-      + `${KINDS.length} panel items · ${PROFILES.length} screens · ${MOMENTS.length} moments · protocol ${PROTOCOL}`
+      + `${KINDS.length} panel items · ${Object.keys(NOTICES).length} notices · ${PROFILES.length} screens · ${MOMENTS.length} moments · protocol ${PROTOCOL}`
       + ` · ${cases} MF2 cases`;
   } catch (error) {
     fail('tests', error.stack ?? error.message);

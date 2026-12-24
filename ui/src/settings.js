@@ -73,4 +73,10 @@ export const SETTINGS = Object.freeze({
   panel: Object.freeze({
     idle: 60, // seconds without a touch before a panel, such as the settings, closes itself
   }),
+
+  notice: Object.freeze({
+    // Seconds for a notice to come in or go: GNOME's banner, 200 ms (ANIMATION_TIME in
+    // gnome-shell js/ui/messageTray.js at 119761e, read 2026-12-24).
+    fade: 0.2,
+  }),
 });

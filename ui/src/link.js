@@ -3,11 +3,12 @@
    what to show from the robot software over a WebSocket, and reports the screen, its
    taps and holds, a touch that lit the dark screen, and what the owner does on a
    panel. When the connection drops, the face keeps playing the last state, any panel
-   goes, and the link reconnects; when the software serves a new revision of these
+   and notice go, and the link reconnects; when the software serves a new revision of these
    files, the page reloads itself to run it. */
 
-import { languagesOf, zoneOf } from './catalog.js';
+import { catalogFor, languagesOf, zoneOf } from './catalog.js';
 import { EXPRESSIONS } from './expressions.js';
+import { NOTICES } from './notices/index.js';
 import { SCENES } from './scenes/index.js';
 import { ASLEEP } from './sleep.js';
 
@@ -23,9 +24,10 @@ export const WAKE_KEY = 'WakeUp';
 const instant = (time) => typeof time === 'number' && !Number.isNaN(new Date(time * 1000).getTime());
 
 /** Apply one message from the software to `player` (player.js) and, if there are
-    ones, `panel` (panel.js) and `sleep` (sleep.js). Returns whether the message was
-    understood; unknown types and fields are ignored, as the protocol requires. */
-export function apply(message, player, panel = null, sleep = null) {
+    ones, `panel` (panel.js), `sleep` (sleep.js) and `notice` (notice.js). Returns
+    whether the message was understood; unknown types and fields are ignored, as the
+    protocol requires. */
+export function apply(message, player, panel = null, sleep = null, notice = null) {
   const animator = player.animator;
   // The software's clock, so that the times it sends (a timer's end) read right.
   if (instant(message?.time)) player.offset = message.time - Date.now() / 1000;
@@ -37,7 +39,7 @@ export function apply(message, player, panel = null, sleep = null) {
       const status = message.status ?? {};
       const scene = message.scene ?? null;
       const expression = typeof face.expression === 'string' ? face.expression : '';
-      // Asleep, the face is sleep's, and no scene or panel shows.
+      // Asleep, the face is sleep's, and no scene, panel or notice shows.
       const asleep = message.asleep === true;
       if (sleep ? !sleep.follow(asleep) : !asleep) {
         animator.set(expression, typeof face.tone === 'string' ? face.tone : null, player.now());
@@ -56,6 +58,7 @@ export function apply(message, player, panel = null, sleep = null) {
       // The robot's languages and time zone; missing or malformed, the page's own.
       player.locale = { languages: languagesOf(message.languages), zone: zoneOf(message.time_zone) };
       panel?.show(asleep ? null : message.panel ?? null);
+      notice?.show(asleep ? null : message.notice ?? null, catalogFor(player.locale));
       return true;
     }
     case 'look': {
@@ -78,13 +81,16 @@ export function defaultUrl() {
 }
 
 export class Link {
-  /** `panel` draws the panels (panel.js), if this page shows them; `sleep` (sleep.js)
-      keeps the screen on while the robot is awake, if this page is its screen. */
+  /** `panel` draws the panels (panel.js) and `notice` the notices (notice.js), if this
+      page shows them; `sleep` (sleep.js) keeps the screen on while the robot is awake,
+      if this page is its screen. */
   constructor(player, {
-    url = defaultUrl(), panel = null, sleep = null, onChange = () => {}, reload = () => location.reload(),
+    url = defaultUrl(), panel = null, notice = null, sleep = null, onChange = () => {},
+    reload = () => location.reload(),
   } = {}) {
     this.player = player;
     this.panel = panel;
+    this.notice = notice;
     this.sleep = sleep;
     this.url = url;
     this.onChange = onChange;
@@ -112,6 +118,7 @@ export class Link {
         shape,
         expressions: Object.keys(EXPRESSIONS),
         scenes: Object.keys(SCENES),
+        notices: Object.keys(NOTICES),
       });
     };
     socket.onmessage = (event) => this.receive(event.data);
@@ -119,6 +126,8 @@ export class Link {
       // Nothing done on a panel would reach the robot: it goes, and the state sent on
       // reconnection brings it back if it is still open.
       this.panel?.hide();
+      // Nor could the robot take a notice away: it goes too, and comes back likewise.
+      this.notice?.hide();
       // The screen stays on a while, as the robot may be back soon; then it may turn off.
       this.sleep?.connected(false);
       if (this.connected) this.onChange(false);
@@ -138,7 +147,7 @@ export class Link {
       return;
     }
     if (message?.type === 'hello') this.hello(message);
-    apply(message, this.player, this.panel, this.sleep);
+    apply(message, this.player, this.panel, this.sleep, this.notice);
   }
 
   /** Check the software's greeting: its protocol, and the revision of the files it

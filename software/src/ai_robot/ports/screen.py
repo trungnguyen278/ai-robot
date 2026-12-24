@@ -120,6 +120,19 @@ class Panel:
 
 
 @dataclass(frozen=True, slots=True)
+class Notice:
+    """A short message over the face, which the software takes away after its time:
+    ``name`` is a notice of the screen protocol (protocol/screen/vocabulary.json, notices),
+    shown with ``data``, kept as for ``scene_data()``; the renderer writes its words."""
+
+    name: str
+    data: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "data", frozen("notice data", self.data))
+
+
+@dataclass(frozen=True, slots=True)
 class ScreenState:
     """Everything the screen shows; the renderer animates it on its own.
 
@@ -130,8 +143,9 @@ class ScreenState:
     ``battery`` (percent) and ``charging`` fill the status row, ``battery_low`` shows the
     battery in red (the robot's judgement, from system), and ``muted`` that the
     microphones are off; ``None`` means unknown. ``panel`` is shown over the face, or
-    is ``None``. ``asleep``: the robot sleeps, so the face falls asleep and the screen
-    may turn off (docs/decisions/0021-sleep-and-wake.md); awake, the screen stays on.
+    is ``None``, and ``notice`` over both, or is ``None``. ``asleep``: the robot sleeps,
+    so the face falls asleep and the screen may turn off
+    (docs/decisions/0021-sleep-and-wake.md); awake, the screen stays on.
     ``languages`` (BCP 47 tags, the owner's order) and ``time_zone`` (an IANA name) are
     the robot's, in which the renderer writes its texts and shows the time of day
     (ai-platform ADR-0002); ``None`` until system tells them, and the page uses its own.
@@ -146,6 +160,7 @@ class ScreenState:
     battery_low: bool | None = None
     muted: bool | None = None
     panel: Panel | None = None
+    notice: Notice | None = None
     asleep: bool = False
     languages: tuple[str, ...] | None = None
     time_zone: str | None = None

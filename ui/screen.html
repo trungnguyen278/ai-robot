@@ -21,10 +21,12 @@
 <body>
 <canvas id="screen" aria-label="The robot's face"></canvas>
 <div id="panel"></div>
+<div id="notice"></div>
 <div id="offline" hidden></div>
 <script type="module">
   import { Animator } from './src/animator.js';
   import { Link } from './src/link.js';
+  import { NoticeView } from './src/notice.js';
   import { PanelView } from './src/panel.js';
   import { Player } from './src/player.js';
   import { Press } from './src/press.js';
@@ -53,6 +55,8 @@
   let timer = setTimeout(() => { offline.hidden = false; }, 2000);
   const link = new Link(player, {
     panel,
+    // Notices, such as why the robot cannot shut down, over the face and any panel.
+    notice: new NoticeView(document.getElementById('notice'), { shape }),
     // The robot's sleep: this page keeps the screen on while the robot is awake.
     sleep: new Sleep(player, SETTINGS.sleep),
     onChange(connected) {
