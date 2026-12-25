@@ -15,6 +15,7 @@ from typing import Any
 import jwt
 import pytest
 import waiting
+from buses import QUEUE
 from waiting import within
 
 from ai_robot.adapters.sim.binding import SimBindingStore
@@ -234,7 +235,7 @@ async def running(*modules: Module) -> AsyncIterator[None]:
 
 
 def lamp_robot(timeout: float = TIMEOUT) -> tuple[Bus, SimCloud, Lamp, CloudModule]:
-    bus = Bus()
+    bus = Bus(QUEUE)
     cloud = SimCloud()
     lamp = Lamp(context("lamp", bus, {}))
     return bus, cloud, lamp, cloud_module(bus, cloud, timeout)
@@ -406,7 +407,7 @@ class Talker(Module):
 
 
 def talking_robot() -> tuple[Bus, SimCloud, Talker, CloudModule]:
-    bus = Bus()
+    bus = Bus(QUEUE)
     cloud = SimCloud()
     return bus, cloud, Talker(context("voice", bus, {})), cloud_module(bus, cloud)
 
@@ -529,7 +530,7 @@ def test_without_conversations_a_request_ends_at_once() -> None:
 def test_settings_are_checked() -> None:
     ctx = context(
         "cloud",
-        Bus(),
+        Bus(QUEUE),
         {"cloud": SimCloud(), "identity": SimIdentity(), "binding": SimBindingStore(bound=True)},
     )
     with pytest.raises(ConfigError, match=r"allowed_classes: unknown classes \['flying'\]"):
@@ -566,7 +567,7 @@ def test_settings_are_checked() -> None:
 
 
 def screen_robot() -> tuple[SimScreen, SimCloud, ScreenModule, CloudModule]:
-    bus = Bus()
+    bus = Bus(QUEUE)
     screen = SimScreen()
     cloud = SimCloud()
     ports = {"screen": screen, "display_power": SimDisplayPower()}
@@ -701,7 +702,7 @@ async def signed(bus: Bus, server: str, request: str = "setup-1") -> Registratio
 def test_the_binding_is_announced_at_start() -> None:
     async def main() -> None:
         for bound in (True, False):
-            bus = Bus()
+            bus = Bus(QUEUE)
             identity = SimIdentity()
             bindings = bus.subscribe(BindingChanged)
             store = SimBindingStore(bound=bound)
@@ -716,7 +717,7 @@ def test_the_binding_is_announced_at_start() -> None:
 
 def test_a_registration_is_a_jwt_signed_by_the_robots_key() -> None:
     async def main() -> None:
-        bus, cloud = Bus(), SimCloud()
+        bus, cloud = Bus(QUEUE), SimCloud()
         cloud.knows_robot = False  # not set up yet
         identity = SimIdentity()
         store = SimBindingStore(bound=False)
@@ -758,7 +759,7 @@ def test_registrations_the_robot_refuses(
     bound: bool, server: str, identity: type[SimIdentity], error: str
 ) -> None:
     async def main() -> None:
-        bus, cloud = Bus(), SimCloud()
+        bus, cloud = Bus(QUEUE), SimCloud()
         cloud.knows_robot = bound
         store = SimBindingStore(bound=bound)
         module = cloud_module(bus, cloud, store=store, identity=identity())
@@ -773,7 +774,7 @@ def test_registrations_the_robot_refuses(
 
 def test_the_server_says_whether_the_robot_is_bound() -> None:
     async def main() -> None:
-        bus, cloud = Bus(), SimCloud()
+        bus, cloud = Bus(QUEUE), SimCloud()
         cloud.knows_robot = False
         store = SimBindingStore(bound=False)
         bindings = bus.subscribe(BindingChanged)
@@ -797,7 +798,7 @@ def test_a_binding_that_cannot_be_saved_is_kept_in_memory(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def main() -> None:
-        bus, cloud = Bus(), SimCloud()
+        bus, cloud = Bus(QUEUE), SimCloud()
         bindings = bus.subscribe(BindingChanged)
         module = cloud_module(bus, cloud, store=Unsaved(bound=False))
         async with running(module):
@@ -841,7 +842,7 @@ def test_without_its_identity_the_robot_has_no_cloud_and_says_why() -> None:
 
     async def main() -> None:
         for bound in (True, False):
-            bus, cloud = Bus(), SimCloud()
+            bus, cloud = Bus(QUEUE), SimCloud()
             cloud.knows_robot = bound
             bindings = bus.subscribe(BindingChanged)
             offered = bus.subscribe(SettingOffered)
@@ -879,7 +880,7 @@ def test_once_its_identity_opens_the_robot_has_its_cloud_and_set_up() -> None:
 
     async def main() -> None:
         for bound in (True, False):
-            bus, cloud, identity = Bus(), SimCloud(), SimIdentity()
+            bus, cloud, identity = Bus(QUEUE), SimCloud(), SimIdentity()
             cloud.knows_robot = bound
             bindings = bus.subscribe(BindingChanged)
             offered = bus.subscribe(SettingOffered)
@@ -928,7 +929,7 @@ class RecordingCloud(SimCloud):
 
 def test_the_owner_chooses_what_the_cloud_may_do() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         cloud = RecordingCloud()
         lamp = Lamp(context("lamp", bus, {}))
         module = cloud_module(bus, cloud)
@@ -1144,7 +1145,7 @@ def test_a_request_to_open_set_up_left_unanswered_is_internal(
 
 def test_no_session_opens_before_the_robot_knows_its_locale() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         cloud = SimCloud()
         lamp = Lamp(context("lamp", bus, {}))
         module = cloud_module(bus, cloud, locale=False)
@@ -1159,7 +1160,7 @@ def test_no_session_opens_before_the_robot_knows_its_locale() -> None:
 
 def test_kept_choices_apply_before_the_cloud_sees_anything() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         cloud = RecordingCloud()
         lamp = Lamp(context("lamp", bus, {}))
         module = cloud_module(bus, cloud)
@@ -1173,7 +1174,7 @@ def test_kept_choices_apply_before_the_cloud_sees_anything() -> None:
 
 def test_the_settings_say_who_the_robot_is_and_whether_it_is_set_up() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         cloud = SimCloud()
         cloud.knows_robot = False
         identity = SimIdentity()
@@ -1222,7 +1223,7 @@ async def drop_in_row(offered: Any) -> Any:
 def drop_in_robot(
     drop_in: bool | None = None,
 ) -> tuple[Bus, SimCloud, SimBindingStore, Module, CloudModule]:
-    bus, cloud = Bus(), SimCloud()
+    bus, cloud = Bus(QUEUE), SimCloud()
     store = SimBindingStore(bound=True)
     store.binding = Binding(None, True, drop_in)
     talker = DropInTalker(context("voice", bus, {}))

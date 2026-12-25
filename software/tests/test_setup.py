@@ -8,11 +8,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import tomllib
 from collections.abc import AsyncIterator, Mapping
+from pathlib import Path
 from typing import Any, TypeVar
 
 import jwt
 import pytest
+from buses import QUEUE
 from waiting import until, within
 
 from ai_robot import software_version
@@ -30,7 +33,7 @@ from ai_robot.core.bus import Bus, Message, Subscription
 from ai_robot.core.config import ConfigError, protocol_dir
 from ai_robot.core.factory import create
 from ai_robot.core.module import ModuleContext, RobotInfo
-from ai_robot.core.setup_session import AppSession
+from ai_robot.core.setup_session import ATTEMPTS_MOST, JOIN_MOST, AppSession
 from ai_robot.core.spake2plus import ExchangeError
 from ai_robot.messages import (
     BindingChanged,
@@ -78,8 +81,8 @@ SETTINGS: dict[str, Any] = {
     "bind_timeout": 30.0,
     "note": 30.0,
     "link": "{setup}",
-    "registration_timeout": 10.0,
-    "configure_timeout": 10.0,
+    "registration_timeout": 5.0,  # no more than join_timeout
+    "configure_timeout": 5.0,
 }
 
 
@@ -95,7 +98,7 @@ class Robot:
         record: SimSetupRecord | None = None,
         **settings: Any,
     ) -> None:
-        self.bus = Bus()
+        self.bus = Bus(QUEUE)
         self.link = link or SimSetupLink()
         self.network = SimNetwork(networks=networks, connected=connected)
         self.record = record or SimSetupRecord()
@@ -405,6 +408,45 @@ def test_join_failures_are_answered_and_the_session_goes_on() -> None:
             unknown = await app.ask(session, "dance")
             assert (unknown["type"], unknown["code"]) == ("error", "unknown")
             assert robot.link.connected(app.peer)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "call"),
+    [("info", {}, "status"), ("networks", {}, "scan"), ("join", {"ssid": "Café"}, "join")],
+)
+def test_each_answer_comes_within_join_timeout_of_reading_its_request(
+    kind: str, fields: dict[str, Any], call: str
+) -> None:
+    """Set-up 2.4: a network service that does not answer ends the request with
+    ``network`` once ``join_timeout`` has passed since the robot read it; a join is given
+    the time left, to undo a failed attempt within it."""
+    limit = 0.3
+
+    async def main() -> None:
+        robot = Robot(join_timeout=limit, registration_timeout=limit, configure_timeout=limit)
+        app = App(robot)
+        given: list[float] = []
+
+        async def hangs(*_: Any, timeout: float | None = None, **__: Any) -> Any:
+            if timeout is not None:
+                given.append(timeout)
+            await asyncio.Event().wait()
+
+        async with running(robot):
+            robot.bind(False)
+            session = await app.open((await robot.code_shown())["code"])
+            setattr(robot.network, call, hangs)
+            began = asyncio.get_running_loop().time()
+            answer = await app.ask(session, kind, **fields)
+            took = asyncio.get_running_loop().time() - began
+            assert (answer["type"], answer["code"]) == ("error", "network"), answer
+            assert "in time" in answer["message"]  # not a failure of the service
+            assert limit * 0.9 <= took < 2 * limit
+            assert len(given) == (call == "join")
+            assert all(limit * 0.9 < seconds <= limit for seconds in given)  # the time left
+            assert robot.link.connected(app.peer)  # the session goes on
 
     asyncio.run(main())
 
@@ -847,16 +889,20 @@ def test_settings_are_checked() -> None:
     robot = Robot()
     ctx = ModuleContext(
         name="setup",
-        bus=Bus(),
-        ports={"setup_link": robot.link, "network": robot.network},
+        bus=Bus(QUEUE),
+        ports={"setup_link": robot.link, "network": robot.network, "setup_record": robot.record},
         robot=RobotInfo(display_name=NAME, kind="robot", model="concept-v0"),
         log=logging.getLogger("test"),
     )
     for change, message in [
         ({"window": 0}, "window must be a positive number"),
-        ({"attempts": 0}, "attempts must be at least 1"),
+        ({"attempts": 0}, "attempts must be from 1 to 20"),
+        ({"attempts": ATTEMPTS_MOST + 1}, "attempts must be from 1 to 20"),
         ({"idle": -1}, "idle must be a positive number"),
         ({"join_timeout": 0}, "join_timeout must be a positive number"),
+        ({"join_timeout": JOIN_MOST + 1}, "join_timeout must be at most 60.0 s"),
+        ({"registration_timeout": 5.5}, "registration_timeout must be at most join_timeout"),
+        ({"configure_timeout": 5.5}, "configure_timeout must be at most join_timeout"),
         ({"bind_timeout": 0}, "bind_timeout must be a positive number"),
         ({"note": 0}, "note must be a positive number"),
         ({"registration_timeout": 0}, "registration_timeout must be a positive number"),
@@ -866,6 +912,18 @@ def test_settings_are_checked() -> None:
     ]:
         with pytest.raises(ConfigError, match=message):
             create(SetupModule, "modules.setup", ctx, **{**SETTINGS, **change})
+    most = {"attempts": ATTEMPTS_MOST, "join_timeout": JOIN_MOST}  # the limits: allowed
+    create(SetupModule, "modules.setup", ctx, **{**SETTINGS, **most})
+
+
+def test_the_shipped_join_timeout_leaves_a_join_time_to_try() -> None:
+    """config/base.toml: join_timeout within set-up 2.4's limit, and longer than what the
+    networkmanager adapter keeps of it for undoing a failed join, which it would not try."""
+    shipped = tomllib.loads(
+        (Path(__file__).parents[1] / "config" / "base.toml").read_text(encoding="utf-8")
+    )
+    join = shipped["modules"]["setup"]["join_timeout"]
+    assert shipped["ports"]["network"]["networkmanager"]["undo_timeout"] < join <= JOIN_MOST
 
 
 def test_the_scene_is_in_the_protocol() -> None:
@@ -1318,6 +1376,68 @@ def test_failures_in_the_windows_opened_by_itself_count_together_and_last() -> N
             robot.bus.publish(SetupRequested())  # someone asks
             await robot.code_shown()
             assert record.kept == SetupKept(0)
+
+    asyncio.run(main())
+
+
+class FullRecord(SimSetupRecord):
+    """A record on a full disk: it loads what it has, and every save fails."""
+
+    async def save(self, kept: SetupKept) -> None:
+        raise OSError(28, "No space left on device")
+
+
+class LateRecord(SimSetupRecord):
+    """Its saves of a count above zero land only once let ``go``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.saving = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def save(self, kept: SetupKept) -> None:
+        if kept.failures:
+            self.saving.set()
+            await self.go.wait()
+        self.kept = kept
+
+
+def test_a_count_that_cannot_be_kept_is_logged_and_set_up_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def main() -> None:
+        robot = Robot(connected="Home", record=FullRecord())
+        robot.record.kept = SetupKept(1)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            with caplog.at_level(logging.ERROR):
+                robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))  # counts from 0
+                await robot.code_shown()
+            assert "set-up cannot keep its count of failed attempts" in caplog.text
+            assert robot.module.lost_failures == 0
+
+    asyncio.run(main())
+
+
+def test_the_count_kept_is_the_last_one_counted() -> None:
+    """Two saves at once land in the order they were made: a failed attempt's, then an
+    ask's from the app."""
+
+    async def main() -> None:
+        record = LateRecord()
+        robot = lost_robot(attempts=2, record=record)
+        app = App(robot)
+        async with running(robot):
+            robot.bind(True)
+            failing = asyncio.create_task(fail(app, (await robot.code_shown())["code"]))
+            await within(record.saving.wait(), TIMEOUT)  # the count of 1 is being saved
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))
+            await until(lambda: robot.module.lost_failures == 0, TIMEOUT)
+            record.go.set()
+            await within(failing, TIMEOUT)
+            await until(lambda: record.kept == SetupKept(0), TIMEOUT)
+            await stays(lambda: record.kept == SetupKept(0), LOST / 2)
 
     asyncio.run(main())
 

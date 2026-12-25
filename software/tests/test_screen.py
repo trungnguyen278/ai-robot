@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from buses import QUEUE
 
 from ai_robot.adapters.sim.display_power import SimDisplayPower
 from ai_robot.adapters.sim.screen import SimScreen
@@ -73,7 +74,7 @@ def context(bus: Bus, screen: SimScreen) -> ModuleContext:
 
 
 def make() -> tuple[Bus, SimScreen, ScreenModule]:
-    bus = Bus()
+    bus = Bus(QUEUE)
     screen = SimScreen()
     module = ScreenModule(context(bus, screen), quiet_db=-50.0, loud_db=-10.0, **SCREEN)
     return bus, screen, module
@@ -344,7 +345,7 @@ def test_scene_data_must_convert_to_json(data: dict[str, object]) -> None:
 
 
 def test_settings_are_checked() -> None:
-    ctx = context(Bus(), SimScreen())
+    ctx = context(Bus(QUEUE), SimScreen())
     good = {"quiet_db": -50.0, "loud_db": -10.0, **SCREEN}
     for change, message in [
         ({"quiet_db": -10.0, "loud_db": -50.0}, "loud_db must be above quiet_db"),

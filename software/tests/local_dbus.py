@@ -85,3 +85,15 @@ async def impersonate(address: str, signal: Any) -> None:
         )
     finally:
         stranger.disconnect()
+
+
+async def call_as_stranger(address: str, call: Any) -> Any:
+    """The reply to ``call``, a dbus-fast ``Message``, sent from a connection of no service:
+    what a local program may send, as far as the bus's policy lets it."""
+    from dbus_fast.aio import MessageBus
+
+    stranger = await MessageBus(bus_address=address, negotiate_unix_fd=True).connect()
+    try:
+        return await stranger.call(call)
+    finally:
+        stranger.disconnect()

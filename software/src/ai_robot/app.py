@@ -40,7 +40,7 @@ class App:
 
     def __init__(self, config: Mapping[str, Any]) -> None:
         self.config = config
-        self.bus = Bus()
+        self.bus: Bus  # once built, with the configured queue
         self.robot = RobotInfo(display_name="", kind="", model="")
         self.shutdown_timeout = 0.0  # seconds for each step of the shutdown, once built
         # Seconds before an optional port that did not open is tried again: the first wait,
@@ -76,6 +76,10 @@ class App:
         if not isinstance(model, str) or not DEVICE_MODEL.match(model):
             raise ConfigError(f"robot.model must be its model's name, got {model!r}")
         robot = RobotInfo(display_name=name, kind=kind, model=model)
+        queue = app_table.get("bus_queue")
+        if isinstance(queue, bool) or not isinstance(queue, int) or queue < 1:
+            raise ConfigError(f"app.bus_queue must be a whole number from 1, got {queue!r}")
+        self.bus = Bus(queue)
         timeout = _seconds(app_table, "shutdown_step_timeout")
         reopen_first = _seconds(app_table, "reopen_first")
         reopen_max = _seconds(app_table, "reopen_max")

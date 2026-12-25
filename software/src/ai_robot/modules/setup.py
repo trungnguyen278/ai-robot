@@ -17,8 +17,10 @@ from ai_robot.core.config import platform_dir
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
 from ai_robot.core.setup_session import (
+    ATTEMPTS_MOST,
     CODE_DIGITS,
     DISCRIMINATOR_DIGITS,
+    JOIN_MOST,
     SSID_BYTES,
     Ended,
     Messages,
@@ -135,8 +137,12 @@ class SetupModule(Module):
     - **The session.** One app at a time: the first whose ``hello`` comes. Another app's
       ``hello`` gets the error ``busy``, which reaches that app only, and the robot drops
       it; an app that connects once set-up has closed is dropped with no message. An app
-      that sends no whole message for ``idle`` seconds is dropped. Joining a network may
-      take ``join_timeout`` seconds.
+      that sends no whole message for ``idle`` seconds is dropped. Each answer comes within
+      ``join_timeout`` seconds of reading its request, 60 at most (set-up 2.4, Limits): a
+      join gets the time left, within which the network undoes what a failed join did;
+      the network's other answers stop at the same deadline, and the waits for ``cloud``
+      and ``system`` are no longer. Set-up closes after ``attempts`` failed attempts, 20
+      at most (2.5).
     - **The registration.** ``cloud``, which owns the robot's key, signs it
       (``RegistrationRequested``, ``RegistrationSigned``). Once the app finishes, the
       screen shows that the robot is connecting, until the server accepts it, or for
@@ -173,16 +179,24 @@ class SetupModule(Module):
     ) -> None:
         super().__init__(ctx)
         self.window = positive("window", window)
-        if attempts < 1:
-            raise ValueError(f"attempts must be at least 1, got {attempts}")
+        if not 1 <= attempts <= ATTEMPTS_MOST:
+            raise ValueError(f"attempts must be from 1 to {ATTEMPTS_MOST}, got {attempts}")
         self.attempts = attempts
         self.network_lost = positive("network_lost", network_lost)
         self.idle = positive("idle", idle)
         self.join_timeout = positive("join_timeout", join_timeout)
+        if join_timeout > JOIN_MOST:
+            raise ValueError(f"join_timeout must be at most {JOIN_MOST} s, got {join_timeout}")
         self.bind_timeout = positive("bind_timeout", bind_timeout)
         self.note = positive("note", note)
         self.registration_timeout = positive("registration_timeout", registration_timeout)
         self.configure_timeout = positive("configure_timeout", configure_timeout)
+        for name, seconds in (
+            ("registration_timeout", registration_timeout),
+            ("configure_timeout", configure_timeout),
+        ):
+            if seconds > join_timeout:  # their answers come within join_timeout too
+                raise ValueError(f"{name} must be at most join_timeout, got {seconds}")
         if LINK_PLACEHOLDER not in link:
             raise ValueError(f"link must contain {LINK_PLACEHOLDER}, got {link!r}")
         longest = link.replace(
@@ -232,6 +246,7 @@ class SetupModule(Module):
         # In the windows that set-up opened by itself, since someone asked or a session
         # finished: kept across restarts.
         self.lost_failures = 0
+        self._saving = asyncio.Lock()  # one save of the count at a time, in order
         self.on_network: bool | None = None  # None until the network says
         # Since when the robot has been on none of its networks, or since set-up closed on
         # a session's end while it was: None while it is on one.
@@ -301,10 +316,15 @@ class SetupModule(Module):
             return False
         return True
 
-    async def _network(self, call: Awaitable[T]) -> T:
-        """Ask the network for something; the app hears of a failure."""
+    async def _network(self, call: Awaitable[T], deadline: float) -> T:
+        """Ask the network for something, answered by ``deadline``; the app hears of a
+        failure."""
         try:
-            return await call
+            async with asyncio.timeout_at(deadline):
+                return await call
+        except TimeoutError:  # an OSError too: first
+            self.log.error("set-up's network service did not answer in time")
+            raise Refusal("network", "the robot's network service did not answer in time") from None
         except (ConnectionError, OSError) as error:
             self.log.error("set-up cannot reach the robot's network service: %s", error)
             raise Refusal("network", "the robot's network service failed") from None
@@ -402,10 +422,13 @@ class SetupModule(Module):
         if failures == self.lost_failures:
             return
         self.lost_failures = failures
-        try:
-            await self.record.save(SetupKept(failures))
-        except OSError as error:
-            self.log.error("set-up cannot keep its count of failed attempts: %s", error)
+        # Saves run in threads: one at a time, in the order they were asked (asyncio.Lock
+        # wakes its first waiter), so that the last to land is the count in memory.
+        async with self._saving:
+            try:
+                await self.record.save(SetupKept(failures))
+            except OSError as error:
+                self.log.error("set-up cannot keep its count of failed attempts: %s", error)
 
     def _show(self) -> None:
         """What the screen shows of set-up (PROV-3: an unbound robot says so)."""
@@ -708,8 +731,9 @@ class SetupModule(Module):
                 elif request is None:  # the exchange is done
                     self.log.info("an app opened a set-up session")
                     self._show()
-                if request is not None:
-                    answer = await self._answer(session, request)
+                if request is not None:  # answered within join_timeout of reading it
+                    deadline = self._now() + self.join_timeout
+                    answer = await self._answer(session, request, deadline)
                     await self.link.send(peer, session.pack(answer))
                     if request["type"] == "finish":
                         return True
@@ -758,9 +782,10 @@ class SetupModule(Module):
             await self._link("advertise", self.link.advertise(True))
             self._show()
         self._changed.set()
-        self._changed.set()
 
-    async def _answer(self, session: Session, request: dict[str, Any]) -> dict[str, Any]:
+    async def _answer(
+        self, session: Session, request: dict[str, Any], deadline: float
+    ) -> dict[str, Any]:
         kind, reply_to = request["type"], request["seq"]
         if kind == "info":
             if self.locale is None:
@@ -778,12 +803,14 @@ class SetupModule(Module):
                     "time_zone": self.locale.time_zone,
                 },
                 bound=self.bound is True,
-                network=_network_fields(await self._network(self.network.status())),
+                network=_network_fields(await self._network(self.network.status(), deadline)),
             )
         if kind == "networks":
-            return session.message("networks", reply_to, networks=await self._networks())
+            networks = await self._networks(deadline)
+            return session.message("networks", reply_to, networks=networks)
         if kind == "join":
-            return session.message("joined", reply_to, network=await self._join(request))
+            joined = await self._join(request, deadline)
+            return session.message("joined", reply_to, network=joined)
         if kind == "configure":
             applied = await self._configure(request)
             return session.message(
@@ -801,9 +828,9 @@ class SetupModule(Module):
             raise Refusal("protocol", f"{kind} after the exchange", fatal=True)
         raise Refusal("unknown", f"the robot does not know the request {kind}")
 
-    async def _networks(self) -> list[dict[str, Any]]:
+    async def _networks(self, deadline: float) -> list[dict[str, Any]]:
         found = []
-        for network in await self._network(self.network.scan()):
+        for network in await self._network(self.network.scan(), deadline):
             if _hidden(network.ssid) or len(network.ssid) > SSID_BYTES:
                 continue
             fields = {"security": network.security.value, "signal": network.signal}
@@ -812,7 +839,7 @@ class SetupModule(Module):
                 break
         return found
 
-    async def _join(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _join(self, request: dict[str, Any], deadline: float) -> dict[str, Any]:
         name = ssid_bytes(request)
         security = Security(request["security"]) if "security" in request else None
         joining = self.network.join(
@@ -820,10 +847,10 @@ class SetupModule(Module):
             request.get("password"),
             hidden=request.get("hidden", False),
             security=security,
-            timeout=self.join_timeout,
+            timeout=deadline - self._now(),  # the network undoes a failed join within it
         )
         try:
-            status = await self._network(joining)
+            status = await self._network(joining, deadline)
         except JoinError as error:
             raise Refusal(error.failure.value, str(error)) from None
         self.log.info("the robot joined a network")  # never its name or its password

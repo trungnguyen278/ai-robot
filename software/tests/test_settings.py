@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import waiting
+from buses import QUEUE
 from waiting import within
 
 from ai_robot.adapters.sim.settings import SimSettingsStore
@@ -126,7 +127,7 @@ class Lamp(Module):
 
 class Robot:
     def __init__(self, store: SettingsStore | None = None, refuse: bool = False) -> None:
-        self.bus = Bus()
+        self.bus = Bus(QUEUE)
         self.store = store or SimSettingsStore()
         self.settings = SettingsModule(context("settings", self.bus, {"settings": self.store}))
         self.lamp = Lamp(context("lamp", self.bus), refuse=refuse)
@@ -477,7 +478,7 @@ def test_settings_are_checked(fields: dict[str, Any], problem: str) -> None:
 
 
 def test_a_module_offers_only_its_own_settings_with_valid_values() -> None:
-    lamp = Lamp(context("lamp", Bus()))
+    lamp = Lamp(context("lamp", Bus(QUEUE)))
     with pytest.raises(ValueError, match=r"must start with lamp\."):
         lamp.settings.add(Setting("other.x", SettingKind.INFO, SettingSection.ABOUT, "X", "x"))
     schema = {"type": "integer", "minimum": 0, "maximum": 10}

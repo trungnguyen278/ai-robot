@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import pytest
+from buses import QUEUE
 from waiting import until, within
 
 from ai_robot.adapters.sim.body import SimLights, SimPower
@@ -98,7 +99,7 @@ def scenes_for(readings: list[bool | None]) -> list[SceneRequest]:
     (charging or not, or unknown), each for a few battery intervals."""
 
     async def main() -> list[SceneRequest]:
-        bus = Bus()
+        bus = Bus(QUEUE)
         adapters = ports()
         power = adapters["power"]
         assert isinstance(power, SimPower)
@@ -161,7 +162,7 @@ def test_the_charging_scene_and_the_refused_face_and_notice_are_in_the_protocol(
 def test_the_system_judges_the_battery_low(
     percent: float | None, charging: bool | None, low: bool | None
 ) -> None:
-    module = SystemModule(context(Bus(), ports()), **SETTINGS)
+    module = SystemModule(context(Bus(QUEUE), ports()), **SETTINGS)
     assert module.is_low(BatteryStatus(voltage=7.4, percent=percent, charging=charging)) is low
 
 
@@ -201,7 +202,7 @@ async def running_system(
 
 def test_the_system_tells_the_locale_once_the_owners_languages_are_applied() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         locales = bus.subscribe(LocaleChanged)
         async with running_system(bus, ports(), kept="en,vi"):
             assert await next_of(locales) == LocaleChanged(("en", "vi"), "UTC")
@@ -211,7 +212,7 @@ def test_the_system_tells_the_locale_once_the_owners_languages_are_applied() -> 
 
 def test_the_languages_setting_offers_every_order_of_the_languages() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         offers = bus.subscribe(SettingOffered)
         async with running_system(bus, ports()):
             offered = {}
@@ -232,7 +233,7 @@ def test_the_languages_setting_offers_every_order_of_the_languages() -> None:
 
 def test_set_up_gives_the_languages_it_supports_and_a_time_zone() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         adapters = ports()
         applied, kept = bus.subscribe(LocaleApplied), bus.subscribe(SettingRequested)
         locales = bus.subscribe(LocaleChanged)
@@ -254,7 +255,7 @@ def test_set_up_gives_the_languages_it_supports_and_a_time_zone() -> None:
 
 def test_a_time_zone_the_robot_cannot_take_changes_nothing() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         adapters = ports()
         applied, kept = bus.subscribe(LocaleApplied), bus.subscribe(SettingRequested)
         async with running_system(bus, adapters):
@@ -273,7 +274,7 @@ def test_a_time_zone_the_robot_cannot_take_changes_nothing() -> None:
 
 def test_languages_it_does_not_support_leave_its_own() -> None:
     async def main() -> None:
-        bus = Bus()
+        bus = Bus(QUEUE)
         applied, kept = bus.subscribe(LocaleApplied), bus.subscribe(SettingRequested)
         async with running_system(bus, ports()):
             bus.publish(LocaleRequested("r1", ("fr", "de-CH")))
@@ -297,7 +298,7 @@ def test_languages_it_does_not_support_leave_its_own() -> None:
 def test_the_languages_are_checked(names: dict[str, str], languages: list[str]) -> None:
     settings = {**SETTINGS, "language_names": names, "languages": languages}
     with pytest.raises(ValueError, match="language"):
-        SystemModule(context(Bus(), ports()), **settings)
+        SystemModule(context(Bus(QUEUE), ports()), **settings)
 
 
 # ---- the power button (docs/decisions/0033-set-up-from-the-power-button.md) ----
@@ -307,7 +308,7 @@ class PowerButton:
     """The system module, running with its simulated power button and shutdown."""
 
     def __init__(self, unopened: frozenset[str] = frozenset()) -> None:
-        self.bus = Bus()
+        self.bus = Bus(QUEUE)
         self.adapters = ports()
         buttons, shutdown = self.adapters["buttons"], self.adapters["shutdown"]
         assert isinstance(buttons, SimButtons) and isinstance(shutdown, SimShutdown)
@@ -598,4 +599,4 @@ def test_a_power_button_that_can_no_longer_be_read_is_logged(
 )
 def test_the_power_buttons_settings_are_checked(setting: str, value: object) -> None:
     with pytest.raises(ValueError, match=setting):
-        SystemModule(context(Bus(), ports()), **{**SETTINGS, setting: value})
+        SystemModule(context(Bus(QUEUE), ports()), **{**SETTINGS, setting: value})

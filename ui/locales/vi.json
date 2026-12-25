@@ -12,7 +12,7 @@
   "notice.shutdown_refused.more": "Và {$count :integer} mục khác",
   "notice.shutdown_refused.one": "{$who} hiện đang chặn việc tắt máy: {$why}",
   "notice.shutdown_refused.one_who": "{$who} hiện đang chặn việc tắt máy.",
-  "notice.shutdown_refused.reason.power_key": "Nhấn nút nguồn hai lần sẽ mở phần thiết lập",
+  "notice.shutdown_refused.reason.power_key": "Nhấn nút nguồn hai lần sẽ mở phần cài đặt",
   "notice.shutdown_refused.robot": "Robot",
   "notice.shutdown_refused.several": "Các ứng dụng sau hiện đang chặn việc tắt máy:",
   "notice.shutdown_refused.title": "Không thể tắt máy",

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from dbus_fast import Message, MessageType, Variant
@@ -67,6 +67,7 @@ KEY_MGMT_SAE = 0x400
 KEY_MGMT_OWE = 0x800
 KEY_MGMT_EAP_SUITE_B_192 = 0x2000
 KEY_MGMT = {Security.WPA2: "wpa-psk", Security.WPA3: "sae"}  # for a network not in sight
+TOO_LONG = "joining the network took too long"  # what a join out of time says
 
 
 def security_of(flags: int, wpa: int, rsn: int) -> Security:
@@ -95,18 +96,38 @@ def failure_of(reason: int) -> JoinFailure:
     return JoinFailure.OTHER
 
 
+@contextlib.asynccontextmanager
+async def _by(when: float) -> AsyncIterator[None]:
+    """A step of a join, which gives up at ``when``, as one that took too long."""
+    try:
+        async with asyncio.timeout_at(when):
+            yield
+    except TimeoutError:
+        raise JoinError(JoinFailure.OTHER, TOO_LONG) from None
+
+
 class NetworkManagerNetwork(Network):
     """The Wi-Fi interface ``interface`` (``wlan0``), through NetworkManager on the
     D-Bus ``bus``: ``system``, or the address of another bus, as the tests use. A scan
-    may take ``scan_timeout`` seconds."""
+    may take ``scan_timeout`` seconds; undoing a failed join, ``undo_timeout`` of its
+    time."""
 
-    def __init__(self, *, interface: str, bus: str, scan_timeout: float, scan_poll: float) -> None:
+    def __init__(
+        self,
+        *,
+        interface: str,
+        bus: str,
+        scan_timeout: float,
+        scan_poll: float,
+        undo_timeout: float,
+    ) -> None:
         if not interface:
             raise ValueError("interface must not be empty")
         self.interface = interface
         self.bus_address = bus
         self.scan_timeout = positive("scan_timeout", scan_timeout)
         self.scan_poll = positive("scan_poll", scan_poll)
+        self.undo_timeout = positive("undo_timeout", undo_timeout)
         self._bus: MessageBus | None = None
         self._owner = Owner(NM)
         self._device: tuple[str, str] | None = None  # NetworkManager's unique name, the path
@@ -176,32 +197,38 @@ class NetworkManagerNetwork(Network):
         security: Security | None,
         timeout: float,
     ) -> NetworkStatus:
-        nm, device = await self._reach()
-        saved = (await self._saved(nm)).get(ssid)
-        if saved is not None and password is None:
-            with self._listening(nm, device):
-                (active,) = await self._call(
-                    nm, NM_PATH, NM, "ActivateConnection", "ooo", [saved, device, NO_OBJECT]
-                )
-                await self._activate(nm, timeout, active=active, added=None)
-            return await self.status()
-        settings = self._settings(ssid, password, hidden=hidden, security=security)
-        point = NO_OBJECT if hidden else await self._access_point(nm, device, ssid)
-        if point is None:
-            raise JoinError(JoinFailure.NOT_FOUND, "the network is not in reach")
+        """Within ``timeout``: the attempt stops ``undo_timeout`` before it, which undoing
+        what it did may take (set-up 2.4, Joining). Given no more, it is not tried."""
+        if timeout <= self.undo_timeout:  # no join could work: a setting to change
+            log.error("a join was given no time beyond undo_timeout: join_timeout must be longer")
+            raise JoinError(JoinFailure.OTHER, TOO_LONG)
+        deadline = asyncio.get_running_loop().time() + timeout
+        trying = deadline - self.undo_timeout
+        async with _by(trying):
+            nm, device = await self._reach()
+            saved = (await self._saved(nm)).get(ssid)
+            if saved is not None and password is None:
+                method, signature = "ActivateConnection", "ooo"
+                body: list[Any] = [saved, device, NO_OBJECT]
+            else:
+                point = NO_OBJECT if hidden else await self._access_point(nm, device, ssid)
+                if point is None:
+                    raise JoinError(JoinFailure.NOT_FOUND, "the network is not in reach")
+                settings = self._settings(ssid, password, hidden=hidden, security=security)
+                method, signature = "AddAndActivateConnection2", "a{sa{sv}}ooa{sv}"
+                body = [settings, device, point, {"persist": Variant("s", "disk")}]
         with self._listening(nm, device):
-            added, active, _ = await self._call(
-                nm,
-                NM_PATH,
-                NM,
-                "AddAndActivateConnection2",
-                "a{sa{sv}}ooa{sv}",
-                [settings, device, point, {"persist": Variant("s", "disk")}],
-            )
-            await self._activate(nm, timeout, active=active, added=added)
-        if saved is not None:  # the new password works: forget the old one
-            await self._call(nm, saved, CONNECTION, "Delete", "", [])
-        return await self.status()
+            async with _by(trying):
+                reply = await self._call(nm, NM_PATH, NM, method, signature, body)
+            if method == "ActivateConnection":
+                added, (active,) = None, reply
+            else:
+                added, active, _ = reply
+            await self._activate(nm, active=active, added=added, trying=trying, deadline=deadline)
+        async with _by(deadline):
+            if added is not None and saved is not None:  # the new password works: forget
+                await self._call(nm, saved, CONNECTION, "Delete", "", [])  # the old one
+            return await self.status()
 
     async def status(self) -> NetworkStatus:
         nm, device = await self._reach()
@@ -279,14 +306,18 @@ class NetworkManagerNetwork(Network):
         finally:
             self._joining = None
 
-    async def _activate(self, nm: str, timeout: float, *, active: str, added: str | None) -> None:
-        """Wait until the device is on the network, as ``nm`` activates it. On failure,
-        the profile just ``added`` is deleted. If ``nm`` stops, the join ends at once, and
+    async def _activate(
+        self, nm: str, *, active: str, added: str | None, trying: float, deadline: float
+    ) -> None:
+        """Wait until the device is on the network, as ``nm`` activates it, until
+        ``trying``. On failure, the activation stops and the profile just ``added`` is
+        deleted, by ``deadline`` (``_undo``). If ``nm`` stops, the join ends at once, and
         the profile stays: the next NetworkManager reads it from the disk, under another
         path, marked as the robot's; a join that works replaces it, and the factory reset
-        forgets it."""
+        forgets it. So does a profile whose activation was cut short, whose path the robot
+        never heard."""
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout_at(trying):
                 while True:
                     change = await self._changes.get()
                     if change is None:
@@ -297,18 +328,24 @@ class NetworkManagerNetwork(Network):
                     if state == DEVICE_FAILED:  # disconnecting from another network is not
                         raise JoinError(failure_of(reason), f"NetworkManager's reason {reason}")
         except TimeoutError:
-            with contextlib.suppress(ConnectionError):
-                await self._call(nm, NM_PATH, NM, "DeactivateConnection", "o", [active])
-            await self._delete(nm, added)
-            raise JoinError(JoinFailure.OTHER, "joining the network took too long") from None
+            await self._undo(nm, deadline, active=active, added=added)
+            raise JoinError(JoinFailure.OTHER, TOO_LONG) from None
         except JoinError:
-            await self._delete(nm, added)
+            await self._undo(nm, deadline, active=None, added=added)
             raise
 
-    async def _delete(self, nm: str, added: str | None) -> None:
-        if added is not None:
-            with contextlib.suppress(ConnectionError):
-                await self._call(nm, added, CONNECTION, "Delete", "", [])
+    async def _undo(
+        self, nm: str, deadline: float, *, active: str | None, added: str | None
+    ) -> None:
+        """Stop the activation ``active`` and delete the profile ``added``, by ``deadline``:
+        what is left then stays, as when NetworkManager stops."""
+        with contextlib.suppress(TimeoutError, ConnectionError):
+            async with asyncio.timeout_at(deadline):
+                if active is not None:
+                    with contextlib.suppress(ConnectionError):
+                        await self._call(nm, NM_PATH, NM, "DeactivateConnection", "o", [active])
+                if added is not None:
+                    await self._call(nm, added, CONNECTION, "Delete", "", [])
 
     def _on_message(self, message: Message) -> None:
         """NetworkManager comes or goes, or says the device's state changed. Only the

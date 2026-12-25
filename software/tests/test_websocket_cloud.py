@@ -495,6 +495,35 @@ def test_what_changed_while_the_connection_was_lost_follows_what_is_sent_again(
     run(main)
 
 
+def test_the_first_ping_of_a_resumed_connection_follows_its_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After what the robot sends again and the device.changed that corrects its hello,
+    even when the random fraction of the interval ends at once: a cloud that waits for
+    that ping then holds all that the resume asked of the robot (3.18, Resuming a
+    session)."""
+    monkeypatch.setattr(link_module.random, "uniform", lambda low, high: low)
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud)
+            await link.describe(dataclasses.replace(DEVICE, languages=("en", "vi")))
+            await side.next("device.changed")
+            cloud.refuse = 503  # the robot cannot connect again until the test lets it
+            await side.close()
+            await until(lambda: cloud.refusals > 0)
+            await link.describe(DEVICE)  # changed back while the robot is offline
+            cloud.refuse = None
+            side = await cloud.connection()
+            await side.next("hello")
+            await side.hello(SESSION, resumed=True, received=0)
+            assert [(await side.next("device.changed"))["seq"] for _ in range(2)] == [1, 2]
+            await until(lambda: side.pings)
+            assert side.pinged_after[0] == 2
+
+    run(main)
+
+
 def test_what_changes_during_the_hello_follows_it() -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
@@ -2232,6 +2261,9 @@ REPLAYED = {
     "setup-open.json": "test_websocket_setup.py::test_the_setup_open_example_runs_as_it_says",
     "fallback.json": HERE + "test_the_fallback_example_runs_as_it_says",
     "lost-data.json": HERE + "test_the_lost_data_example_runs_as_it_says",
+    "resume-older-drop-in.json": (
+        "test_websocket_drop_in.py::test_the_resume_older_drop_in_example_runs_as_it_says"
+    ),
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
     "update.json": HERE + "test_the_update_example_runs_as_it_says",
     "update-hello.json": HERE + "test_the_update_hello_example_runs_as_it_says",

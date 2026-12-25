@@ -19,6 +19,7 @@ from test_websocket_cloud import (
     EXAMPLE_DEVICE,
     LAMP,
     Example,
+    reconnection,
     request,
     robot_and_cloud,
     status_where,
@@ -38,6 +39,7 @@ from test_websocket_conversations import (
 )
 from waiting import within
 
+from ai_robot.adapters.websocket import cloud as link_module
 from ai_robot.adapters.websocket.cloud import DROP_IN_CALL, WebSocketCloud
 from ai_robot.adapters.websocket.connection import DROP_IN_SINCE
 from ai_robot.adapters.websocket.conversations import NO_DROP_IN, NO_DROP_IN_NOW
@@ -54,6 +56,7 @@ from ai_robot.ports import (
     SafetyClass,
     ToolCall,
     Trigger,
+    UpdateNotice,
 )
 from ai_robot.ports.updates import Refusal
 
@@ -459,6 +462,60 @@ def test_the_drop_in_example_runs_as_it_says() -> None:
             await link.listening(False)
             await example.cloud(side, 8)
             await example.robot(side, 9)
+            assert side.pending() == []
+
+    run(main)
+
+
+def test_the_resume_older_drop_in_example_runs_as_it_says(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its robot began its session with a cloud of 3.14, with its Drop In on; the session's
+    first 9 messages of the robot and 5 of the cloud, before the example begins, are its
+    time zone changing and the cloud's notices. The robot pings at once, here: its first
+    ping still follows all that the resume asked of it. Its next session is of 3.15. Then,
+    with its data lost, the robot holds its setting only as its default, off, and the cloud
+    gives it nothing back."""
+    monkeypatch.setattr(link_module.random, "uniform", lambda low, high: low)
+
+    async def main() -> None:
+        example = Example("resume-older-drop-in.json")
+        resuming = example.message(0, "device")["resume"]
+        classes = {SafetyClass.INFORMATIONAL, SafetyClass.PRIVACY, SafetyClass.SYSTEM}
+        device = dataclasses.replace(EXAMPLE_DEVICE, allowed_classes=classes, drop_in=ON)
+        async with robot_and_cloud() as (link, cloud):
+            await link.describe(dataclasses.replace(device, time_zone="UTC"))
+            await link.offer([], [], conversation=EXAMPLE_AUDIO)
+            side = await cloud.connection()
+            await side.next("hello")
+            await side.hello(resuming["session"], protocol="3.14", conversations=True)
+            await waiting.until(lambda: link.connection is not None, TIMEOUT)
+            for _ in range(resuming["received"]):
+                await side.send({"type": "update.notice", "channel": "stable", "version": "0.9.0"})
+                assert isinstance(await request(link), UpdateNotice)
+            for zone in ["Asia/Ho_Chi_Minh", "UTC"] * 4 + ["Asia/Ho_Chi_Minh"]:
+                await link.describe(dataclasses.replace(device, time_zone=zone))
+                await side.next("device.changed")
+            side, hello = await reconnection(cloud, side)
+            side.answer_pings = False  # the example's pong answers
+            await example.robot(side, 0, hello)
+            await example.cloud(side, 1)
+            await waiting.until(lambda: side.pings, TIMEOUT)
+            assert side.pings == [example.message(2, "device")]
+            await example.cloud(side, 3)
+            await example.cloud(side, 4)  # bye newer_version: a new session
+            side = await cloud.connection()
+            await example.robot(side, 5)
+            await example.cloud(side, 6)
+            await waiting.until(lambda: link.connection is not None, TIMEOUT)
+            assert side.pending() == []
+        async with robot_and_cloud() as (link, cloud):
+            await link.describe(dataclasses.replace(device, drop_in=DropIn()))
+            await link.offer([], [], conversation=EXAMPLE_AUDIO)
+            side = await cloud.connection()
+            await example.robot(side, 7)
+            await example.cloud(side, 8)
+            await waiting.until(lambda: link.connection is not None, TIMEOUT)
+            with pytest.raises(TimeoutError):  # nothing to take back
+                await within(link.request(), 0.2)
             assert side.pending() == []
 
     run(main)

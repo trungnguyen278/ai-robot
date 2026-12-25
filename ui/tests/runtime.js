@@ -667,7 +667,7 @@ function checkNotice() {
 
     view.show(refused({ blockers: [{ reason: 'power_key' }], more: 1 }), catalogFor({ languages: ['vi'], zone: 'UTC' }));
     check(title() === 'Không thể tắt máy' && same(lines(), ['Các ứng dụng sau hiện đang chặn việc tắt máy:',
-      'Robot: Nhấn nút nguồn hai lần sẽ mở phần thiết lập', 'Và 1 mục khác']), 'notice', `in Vietnamese: ${JSON.stringify(lines())}`);
+      'Robot: Nhấn nút nguồn hai lần sẽ mở phần cài đặt', 'Và 1 mục khác']), 'notice', `in Vietnamese: ${JSON.stringify(lines())}`);
 
     view.show({ name: 'volcano', data: {} }, english);
     check(!view.shown, 'notice', 'an unknown notice must show none');
@@ -1225,6 +1225,71 @@ function checkStatusRow() {
   }
 }
 
+// The time and the level are the catalog's words, of any length: each keeps to its place
+// in the row, inside a round screen's disc, clear of the bolt and of the microphone.
+function checkStatusRoom() {
+  const long = {
+    'status.time': 'Bây giờ là mười hai giờ đúng, giờ Hà Nội',
+    'battery.level': 'Mức pin của rô-bốt còn lại năm mươi phần trăm',
+  };
+  const real = catalogFor();
+  const words = Object.create(real, { text: { value: (id, values) => long[id] ?? real.text(id, values) } });
+  // What `status` draws: each text's box (its em's height, at the size drawn), and the
+  // points of the paths drawn.
+  const drawn = (profile, layout, status, catalog) => {
+    const ctx = new OffscreenCanvas(profile.width, profile.height).getContext('2d');
+    const texts = [];
+    const points = [];
+    const { fillText, moveTo, lineTo } = ctx;
+    ctx.fillText = function (value, x, y) {
+      const m = this.measureText(value);
+      const em = Number(/([\d.]+)px/.exec(this.font)[1]);
+      texts.push({
+        value, y, em, left: x - m.actualBoundingBoxLeft, right: x + m.actualBoundingBoxRight,
+        top: y - em / 2, bottom: y + em / 2,
+      });
+      return fillText.call(this, value, x, y);
+    };
+    ctx.moveTo = function (x, y) { points.push([x, y]); return moveTo.call(this, x, y); };
+    ctx.lineTo = function (x, y) { points.push([x, y]); return lineTo.call(this, x, y); };
+    drawFrame(ctx, layout, still().frame(1), { status, now: new Date(2026, 0, 1, 12), catalog });
+    const find = (id) => texts.find((t) => t.value === long[id]);
+    return { texts, points, time: find('status.time'), level: find('battery.level') };
+  };
+  const xs = (some) => some.map(([x]) => x);
+  for (const profile of PROFILES) {
+    const layout = fit(profile.width, profile.height, profile.shape);
+    const round = layout.shape === 'round';
+    // The time in the catalog's own words, alone: the row's line and its text's full size.
+    const [plain] = drawn(profile, layout, {}, real).texts;
+    // The microphone sits under the row on a round screen: off there, to keep to the row.
+    const { time, level, points } = drawn(profile, layout, { battery: 50, charging: true, muted: !round }, words);
+    const alone = drawn(profile, layout, {}, words).time; // no battery: the time alone
+    if (!plain || !time || !level || !alone) {
+      fail(profile.id, 'the status row must draw the time and the level');
+      continue;
+    }
+    const row = points.filter(([, y]) => Math.abs(y - plain.y) <= plain.em);
+    if (round) {
+      // A margin from the edge, which a bezel may cover: 1% of the radius.
+      const inside = ([x, y]) => Math.hypot(x - layout.cx, y - layout.cy) <= layout.radius * 0.99;
+      const corners = (s) => [[s.left, s.top], [s.right, s.top], [s.left, s.bottom], [s.right, s.bottom]];
+      const bolt = row.filter(([x]) => x > level.left);
+      check(bolt.length > 0 && [...corners(time), ...corners(level), ...corners(alone), ...bolt].every(inside),
+        profile.id, 'a long time and level, and the bolt, must keep clear of the disc\'s edge');
+      check(time.right <= level.left && level.right <= Math.min(...xs(bolt)), profile.id,
+        'a long time, level and the bolt must not overlap');
+    } else {
+      const mic = row.filter(([x]) => Math.abs(x - layout.width / 2) < layout.width / 8);
+      const bolt = row.filter(([x]) => x > (layout.width * 5) / 8);
+      check(mic.length > 0 && bolt.length > 0, profile.id, 'the row must draw the microphone and the bolt');
+      check(time.left >= 0 && time.right < Math.min(...xs(mic)) && Math.max(...xs(mic)) < level.left
+        && level.right <= Math.min(...xs(bolt)) && alone.right < Math.min(...xs(mic)), profile.id,
+        'a long time and level must keep clear of the microphone and the bolt');
+    }
+  }
+}
+
 // Every expression and scene on the previous generation's 320 × 240 screen, for a look.
 function showSheet() {
   const sheet = document.getElementById('sheet');
@@ -1265,6 +1330,7 @@ function showSheet() {
     checkPlayer();
     checkPress();
     checkStatusRow();
+    checkStatusRoom();
     const cases = await checkCatalogs(check, fail);
     showSheet();
     summary = `${Object.keys(EXPRESSIONS).length} expressions · ${Object.keys(SCENES).length} scenes · `

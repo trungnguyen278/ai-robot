@@ -20,6 +20,7 @@ from ai_robot.ports.network import JoinError, JoinFailure, NetworkState, Securit
 PSK, SAE, OWE, EAP = 0x100, 0x400, 0x800, 0x200
 TIMEOUT = 5.0
 SCAN_POLL = 0.05  # not the shipped 0.5: tests wait less
+UNDO = 0.4  # not the shipped 10
 
 
 @pytest.fixture
@@ -56,7 +57,11 @@ async def started(bus: str, scan_timeout: float = 1.0) -> AsyncIterator[tuple[An
     manager = FakeNetworkManager(bus, points())
     await manager.start()
     network = NetworkManagerNetwork(
-        interface="wlan0", bus=bus, scan_timeout=scan_timeout, scan_poll=SCAN_POLL
+        interface="wlan0",
+        bus=bus,
+        scan_timeout=scan_timeout,
+        scan_poll=SCAN_POLL,
+        undo_timeout=UNDO,
     )
     await network.open()
     try:
@@ -202,17 +207,109 @@ def test_a_new_password_replaces_the_saved_one_once_it_works(bus: str) -> None:
 
 
 def test_a_join_that_takes_too_long_is_abandoned(bus: str) -> None:
+    """Given more than undoing takes, as set-up's join_timeout is: the attempt stops, and
+    what it did is undone within the join's time."""
+    limit = UNDO + 0.3
+
     async def main() -> None:
         async with started(bus) as (manager, network):
             manager.stall = True
+            began = asyncio.get_running_loop().time()
             with pytest.raises(JoinError) as error:
                 await network.join(
-                    b"Home", "correct horse", hidden=False, security=None, timeout=0.3
+                    b"Home", "correct horse", hidden=False, security=None, timeout=limit
                 )
+            assert asyncio.get_running_loop().time() - began < limit  # undone in its time
             assert error.value.failure is JoinFailure.OTHER
             assert "DeactivateConnection" in manager.calls and manager.profiles == {}
 
     asyncio.run(main())
+
+
+def test_undoing_a_join_stops_at_its_time(bus: str) -> None:
+    """Set-up 2.4: the join answers within its time, however long NetworkManager takes to
+    undo it; what is left stays, marked as the robot's."""
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.stall = True
+            manager.silent = {"DeactivateConnection"}
+            began = asyncio.get_running_loop().time()
+            with pytest.raises(JoinError) as error:
+                await within(
+                    network.join(
+                        b"Home", "correct horse", hidden=False, security=None, timeout=1.0
+                    ),
+                    TIMEOUT,
+                )
+            assert asyncio.get_running_loop().time() - began >= 1.0 - UNDO / 2
+            assert error.value.failure is JoinFailure.OTHER
+            assert "Delete" not in manager.calls and len(manager.profiles) == 1
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("hung", ["GetAllAccessPoints", "AddAndActivateConnection2"])
+def test_a_step_that_hangs_ends_the_join_with_time_to_undo(bus: str, hung: str) -> None:
+    """Before the activation, and the call that starts it, whose profile the robot never
+    hears of: there is nothing to undo."""
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.silent = {hung}
+            began = asyncio.get_running_loop().time()
+            with pytest.raises(JoinError) as error:
+                await within(
+                    network.join(
+                        b"Home", "correct horse", hidden=False, security=None, timeout=1.0
+                    ),
+                    TIMEOUT,
+                )
+            took = asyncio.get_running_loop().time() - began
+            assert (1.0 - UNDO) * 0.9 <= took < 1.0 - UNDO / 2  # it gave up undo_timeout early
+            assert error.value.failure is JoinFailure.OTHER
+            assert "DeactivateConnection" not in manager.calls
+
+    asyncio.run(main())
+
+
+def test_a_join_that_worked_answers_within_its_time(bus: str) -> None:
+    """Forgetting the old password, and reading the network the robot is on, count too."""
+    from fake_networkmanager import ACTIVATED
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.save(b"Home", "an old password")
+            manager.silent = {"Delete"}
+            with pytest.raises(JoinError) as error:
+                await within(
+                    network.join(
+                        b"Home", "correct horse", hidden=False, security=None, timeout=1.0
+                    ),
+                    TIMEOUT,
+                )
+            assert error.value.failure is JoinFailure.OTHER
+            assert manager.state == ACTIVATED
+
+    asyncio.run(main())
+
+
+def test_a_join_given_less_than_undoing_takes_is_not_tried(
+    bus: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Set-up's join_timeout no longer than undo_timeout: the log says which to change."""
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            with pytest.raises(JoinError) as error:
+                await network.join(
+                    b"Home", "correct horse", hidden=False, security=None, timeout=UNDO / 2
+                )
+            assert error.value.failure is JoinFailure.OTHER
+            assert "AddAndActivateConnection2" not in manager.calls
+
+    asyncio.run(main())
+    assert "join_timeout must be longer" in caplog.text
 
 
 def test_only_networkmanager_tells_the_state_of_the_device(bus: str) -> None:
@@ -495,7 +592,7 @@ def test_an_unknown_interface_is_an_error(bus: str) -> None:
         await manager.start()
         try:
             network = NetworkManagerNetwork(
-                interface="wlan9", bus=bus, scan_timeout=1.0, scan_poll=SCAN_POLL
+                interface="wlan9", bus=bus, scan_timeout=1.0, scan_poll=SCAN_POLL, undo_timeout=UNDO
             )
             with pytest.raises(ConnectionError, match="GetDeviceByIpIface"):
                 await network.open()
@@ -509,9 +606,9 @@ def test_settings_are_checked() -> None:
     pytest.importorskip("dbus_fast")
     from ai_robot.adapters.networkmanager.network import NetworkManagerNetwork
 
-    with pytest.raises(ValueError, match="interface"):
-        NetworkManagerNetwork(interface="", bus="system", scan_timeout=1.0, scan_poll=SCAN_POLL)
-    with pytest.raises(ValueError, match="scan_timeout"):
-        NetworkManagerNetwork(interface="wlan0", bus="system", scan_timeout=0, scan_poll=SCAN_POLL)
-    with pytest.raises(ValueError, match="scan_poll"):
-        NetworkManagerNetwork(interface="wlan0", bus="system", scan_timeout=1.0, scan_poll=0)
+    good = {"interface": "wlan0", "bus": "system", "scan_timeout": 1.0, "scan_poll": SCAN_POLL}
+    for name, value in (("interface", ""), ("scan_timeout", 0), ("scan_poll", 0)):
+        with pytest.raises(ValueError, match=name):
+            NetworkManagerNetwork(**{**good, name: value, "undo_timeout": UNDO})
+    with pytest.raises(ValueError, match="undo_timeout"):
+        NetworkManagerNetwork(**good, undo_timeout=0)

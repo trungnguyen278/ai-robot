@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
+from buses import QUEUE
 from waiting import within
 
 from ai_robot.adapters.sim.display_power import SimDisplayPower
@@ -67,7 +68,7 @@ class Robot:
 
     def __init__(self, display: DisplayPower | None = None, **sleep: Any) -> None:
         self.started = 0.0  # when its module started: its sleep count starts in start()
-        self.bus = Bus()
+        self.bus = Bus(QUEUE)
         self.screen = SimScreen()
         self.display = display or SimDisplayPower()
         ctx = context(self.bus, self.screen, self.display)
@@ -428,7 +429,7 @@ def test_a_value_kept_from_before_applies_before_it_counts() -> None:
 
 
 def test_sleep_settings_are_checked() -> None:
-    ctx = context(Bus(), SimScreen(), SimDisplayPower())
+    ctx = context(Bus(QUEUE), SimScreen(), SimDisplayPower())
     good = {**SCREEN, "sleep_after": 5, "sleep_choices": [1, 2, 5, 10, 30]}
     for change, message in [
         ({"sleep_choices": []}, "sleep_choices must list distinct numbers of minutes"),
