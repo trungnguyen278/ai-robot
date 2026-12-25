@@ -52,12 +52,6 @@ SINCE = {
     "setup.open": SETUP_SINCE,
 }
 
-# How this implementation works, which nobody needs to tune.
-DROP_REPORT = 10.0  # seconds between two reports of dropped messages
-# What a log names once that the robot ignores (kinds of message, senders), at most: the
-# other side chooses them, and remembering each would hold memory without end.
-MAX_WARNED = 32
-
 
 class Carrier(Protocol):
     """The connection that carries a session."""
@@ -130,7 +124,7 @@ class Session:
         )
         self._bucket = Bucket(link.rate, link.burst)
         self._dropped = 0  # messages dropped since the last report
-        self._reported = -DROP_REPORT  # when dropped messages were last reported
+        self._reported = -link.drop_report  # when dropped messages were last reported
         self._warned: set[str] = set()
         self._closed = False  # set by ``close``, the only end of handling that is not a failure
         # Handles the cloud's messages until the session closes, and ends before only if
@@ -261,7 +255,7 @@ class Session:
         """Drop the message ``seq``: too many wait their turn. Say so now and then."""
         self._dropped += 1
         now = time.monotonic()
-        if now - self._reported >= DROP_REPORT:
+        if now - self._reported >= self.link.drop_report:
             self._reported = now
             what = "too many messages; some were dropped"
             log.warning("dropping messages from the cloud: %s (%d)", what, self._dropped)
@@ -341,7 +335,7 @@ class Session:
             self._ignore(kind)
 
     def _ignore(self, kind: str) -> None:
-        if kind not in self._warned and len(self._warned) < MAX_WARNED:
+        if kind not in self._warned and len(self._warned) < self.link.most_warned:
             self._warned.add(kind)
             log.info("ignoring %s messages from the cloud", kind)
 

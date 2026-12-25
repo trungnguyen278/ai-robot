@@ -32,7 +32,6 @@ from test_websocket_conversations import talking, told
 from waiting import within
 
 from ai_robot.adapters.websocket.room import PRE_CONNECT_TOPIC, TOPIC, ConversationRoom
-from ai_robot.adapters.websocket.session import MAX_WARNED
 from ai_robot.ports import (
     AudioFormat,
     CloudPart,
@@ -50,6 +49,7 @@ from ai_robot.ports import (
 KEY = "test"
 SECRET = "a-test-secret-that-is-long-enough-for-livekit"
 TIMEOUT = 10.0
+MOST_WARNED = 4  # kinds of message the log names once, at most: not the shipped 32
 AUDIO = ConversationAudio(AudioFormat(16000, 1), AudioFormat(16000, 1))
 CONVERSATION = "01a18086-9160-765a-a90f-9dd0604d45f2"
 TURN = "01a18086-9854-7225-8534-4e2bfd22bb42"
@@ -206,6 +206,9 @@ async def robot_room(
         rate=1000.0,
         burst=1000,
         backlog=500,
+        most_warned=MOST_WARNED,
+        permissions_again=0.5,
+        voice_frame_ms=20,
         person=person,
     )
     holding = asyncio.create_task(room.run())
@@ -330,6 +333,9 @@ def test_a_room_that_refuses_the_robot_is_lost(server: str) -> None:
             rate=1000.0,
             burst=1000,
             backlog=500,
+            most_warned=MOST_WARNED,
+            permissions_again=0.5,
+            voice_frame_ms=20,
         )
         try:
             assert await within(room.run(), TIMEOUT) == "media_lost"
@@ -388,6 +394,9 @@ def test_a_room_left_before_it_is_joined_is_never_joined(server: str) -> None:
             rate=1000.0,
             burst=1000,
             backlog=500,
+            most_warned=MOST_WARNED,
+            permissions_again=0.5,
+            voice_frame_ms=20,
         )
         await room.leave()  # the conversation ended at once
         assert await within(room.run(), TIMEOUT) is None
@@ -415,15 +424,18 @@ def test_the_kinds_of_message_ignored_are_logged_once_and_at_most_max_warned(
             rate=1000.0,
             burst=1000,
             backlog=500,
+            most_warned=MOST_WARNED,
+            permissions_again=0.5,
+            voice_frame_ms=20,
         )
-        for kind in [f"other.k{number}" for number in range(MAX_WARNED + 1)] * 2:
+        for kind in [f"other.k{number}" for number in range(MOST_WARNED + 1)] * 2:
             assert room._part(json.dumps({"type": kind})) is None
 
     with caplog.at_level(logging.INFO, logger="ai_robot.adapters.websocket.room"):
         asyncio.run(main())
     ignored = [line for line in caplog.messages if line.startswith("ignoring other.k")]
     assert ignored == [
-        f"ignoring other.k{number} messages from the agent" for number in range(MAX_WARNED)
+        f"ignoring other.k{number} messages from the agent" for number in range(MOST_WARNED)
     ]
 
 

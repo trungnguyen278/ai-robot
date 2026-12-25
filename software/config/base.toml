@@ -118,6 +118,9 @@ defaults_hold = 604800.0
 # The cloud cannot change this (platform/protocols/cloud/requirements.md, SEC-9).
 allowed_classes = ["informational"]
 call_timeout = 10.0  # seconds a capability may take before the cloud gets an error
+# Unread parts of the robot's side of a conversation that the module keeps: far more than
+# pile up, since the link takes each part as it comes, and drops those of a session gone.
+conversation_backlog = 1000
 
 [modules.voice]
 # Listening and talking (docs/decisions/0013 and 0018). Durations are in seconds of audio.
@@ -128,11 +131,13 @@ longest = 900.0  # the longest conversation, whatever the cloud does (PRIV-1)
 offline_expression = "confused"  # the face when the robot cannot talk: its cue, without words
 offline_seconds = 2.0  # how long it shows
 # As shipped; the owner changes them in the settings (docs/decisions/0016).
-volume = 80  # percent of full loudness for the robot's voice, by steps of 5
+volume = 80  # percent of full loudness for the robot's voice, by steps of volume_step
 microphones = true  # whether the robot listens: off, it hears nothing (PRIV-1)
-idle = 10  # seconds in which nobody speaks that end a conversation, by steps of 5...
+idle = 10  # seconds in which nobody speaks that end a conversation, by steps of idle_step...
 idle_least = 5  # ...from this...
 idle_most = 30  # ...to this (docs/decisions/0018)
+volume_step = 5  # percent between two volumes that the settings offer
+idle_step = 5  # seconds between two silences that the settings offer
 # The chime of a Drop In, which plays before the robot's microphone goes out (ADR-0027 of
 # ai-platform, decision 3.1; docs/decisions/0031): a rising fifth, the robot's own.
 drop_in_notes = [659.26, 987.77]  # Hz, one after the other: E5, then B5
@@ -149,6 +154,10 @@ echo_db = -50.0  # dB of full scale (the RMS of a 16-bit square wave): quieter d
 # sound ends (wyoming-satellite 1.4.1, --mic-seconds-to-mute-after-awake-wav), and the
 # 0.2 s of [ports.audio_out] buffer_ms that the speaker still holds when it takes the sound.
 echo_tail = 0.7
+# Unread parts of the cloud's side of a conversation that the module keeps: far more than
+# pile up, since it reads each as it comes.
+from_cloud_backlog = 1000
+ended_kept = 16  # conversations remembered once over, so that a late start opens none
 
 [modules.setup]
 # Set-up from the app, over Bluetooth LE (platform/protocols/setup/README.md; docs/decisions/0015).
@@ -170,6 +179,8 @@ note = 10.0
 # What the QR code holds: {setup} stands for the set-up string. An address around it,
 # once the app has one, lets a phone's camera open the app.
 link = "{setup}"
+registration_timeout = 10.0  # seconds the cloud module has to sign a registration
+configure_timeout = 10.0  # seconds the system module has to take the languages and time zone
 
 [modules.reset]
 # The factory reset, from the settings (docs/decisions/0023-factory-reset.md).
@@ -217,6 +228,7 @@ echo_canceller = "none"
 
 [ports.audio_in.portaudio]
 device = "default"  # PortAudio's device: "default" is the system's, PipeWire's on the robot
+backlog = 2.0  # seconds of captured audio kept for a reader that falls behind; older is dropped
 
 # PipeWire's echo canceller: its echo-cancel module with the WebRTC library
 # (docs.pipewire.org, page_module_echo_cancel). tools/pi/audio.sh writes the module's
@@ -330,6 +342,20 @@ waiting_events = 100  # events kept while the robot is offline; the oldest go fi
 start_timeout = 5.0  # seconds the cloud has to start a conversation the robot asks for
 agent_timeout = 10.0  # seconds an agent has to listen, once the robot is in the room
 leave_timeout = 15.0  # seconds the robot waits for the outcome of its leave, before a factory reset
+# Whole seconds an assertion proves the robot to the token endpoint: longer survives a clock
+# further off, and gives a copied assertion longer; the protocol allows 300 at most
+# (platform/protocols/cloud/README.md, Tokens from the server).
+assertion_lifetime = 60
+drop_report = 10.0  # seconds between two log lines about the messages dropped
+# Kinds of message and senders that the log names once each when the robot ignores them, at
+# most: the other side chooses them, and remembering each would hold memory without end.
+most_warned = 32
+# Seconds after a change of who may hear the robot that the change is sent once more: the
+# LiveKit SDK sends each change from a task of its own (livekit-ffi,
+# set_track_subscription_permissions), so two close together may arrive in either order.
+permissions_again = 0.5
+ended_kept = 64  # conversations remembered once over, so that what crosses their end is known
+voice_frame_ms = 20  # milliseconds of an agent's voice handed to the robot at a time
 
 # The robot's identity: an identifier, and the key that proves it to ai-cloud
 # (docs/decisions/0010-device-identity.md). "tpm" keeps them in the robot's TPM, as the pi
@@ -469,6 +495,7 @@ connected = "Simulated"  # the one it is on as it starts, which it knows; "": no
 interface = "wlan0"  # the Wi-Fi interface: the Pi's own
 bus = "system"  # the D-Bus NetworkManager is on; tests give another bus's address
 scan_timeout = 10.0  # seconds a scan for networks may take
+scan_poll = 0.5  # seconds between two looks at whether the scan has ended
 
 # When the sun rises and sets. "fixed" until the robot's place is known; for the real
 # times, select "solar" in local.toml with the robot's latitude and longitude (see
@@ -533,18 +560,18 @@ sunset = "18:00"
 
 # ---- Body: simulated until the body controller is chosen (docs/decisions/0004) ----
 
-# Tracked chassis, driven like a differential-drive robot.
-[ports.drive]
+# The body's moving parts and the emergency stop that cuts their power: one controller
+# drives them, and from the press of the stop the body refuses to move until a person
+# restarts it after its release (docs/decisions/0036-the-emergency-stop.md).
+[ports.body]
 adapter = "sim"
+# The tracked chassis, driven like a differential-drive robot.
 max_linear = 0.5  # m/s, placeholder: the motor specifications are unverified
 max_angular = 2.0  # rad/s, placeholder
 max_ttl = 1.0  # s: the longest a drive command lasts unless it is renewed
-
-# Neck (2 DOF) and arms (3 DOF each). Angles in radians; `home` defaults to 0.
+# The neck (2 DOF) and the arms (3 DOF each). Angles in radians; `home` defaults to 0.
 # Placeholder names and limits until the arm design is fixed
 # (hardware/README.md, open issue 9).
-[ports.joints]
-adapter = "sim"
 joints = [
   { name = "neck_pan", lower = -1.57, upper = 1.57 },
   { name = "neck_tilt", lower = -0.5, upper = 0.5 },
@@ -555,6 +582,9 @@ joints = [
   { name = "right_arm_2", lower = -1.57, upper = 1.57 },
   { name = "right_arm_3", lower = -1.57, upper = 1.57 },
 ]
+
+[ports.body.sim]
+engaged = false  # whether the simulated emergency stop starts engaged
 
 # Distance ahead (VL53L1X time-of-flight sensor).
 [ports.range]
@@ -576,10 +606,3 @@ charging = false
 # Status LEDs (NeoPixel).
 [ports.lights]
 adapter = "sim"
-
-# Emergency stop.
-[ports.safety]
-adapter = "sim"
-
-[ports.safety.sim]
-engaged = false  # whether the simulated emergency stop starts pressed

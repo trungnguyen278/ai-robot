@@ -61,7 +61,7 @@ with sensors   Nav2 and SLAM Toolbox · MoveIt 2 · ROS4HRI packages: configurat
 | A message (`messages.py`) on the in-process bus | A ROS 2 interface in `ai_robot_interfaces`, or a standard one where it fits; sent on a topic, or as a service or an action |
 | Checks in the message classes | Checks that the node class runs before it publishes, so a bad value still fails at the publisher |
 | A port and its adapters | Unchanged, inside the node that owns the port |
-| The body ports (`drive`, `joints`, `range`, `power`, `lights`, `safety`), simulated | ros2_control: the controllers and one hardware interface for the body; mock hardware or Gazebo without the body |
+| The body ports (`body`, with the chassis, the joints and their emergency stop; `range`, `power`, `lights`), simulated | ros2_control: the controllers and one hardware interface for the body; mock hardware or Gazebo without the body |
 | `config/*.toml`: required settings, each with a comment | ROS 2 parameters: declared typed and described, with no default; their values in YAML files, each with a comment |
 | Profiles (`desktop`, `pi`) and `local.toml` | Launch arguments, and `local.yaml`, git-ignored, loaded last |
 | Capabilities, events and settings offered on the bus | Each node publishes its whole catalogue on a topic that keeps the last message (transient local), so a node that starts later still gets it |

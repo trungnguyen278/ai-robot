@@ -9,14 +9,13 @@ authentication with a JWT (RFC 7523, §2.2).
 
 from __future__ import annotations
 
-import secrets
 import time
 
 import aiohttp
 
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.core.data import Schema, read_json
-from ai_robot.core.jose import b64url, b64url_json, thumbprint
+from ai_robot.core.jose import b64url, b64url_json, jwt_id, thumbprint
 from ai_robot.ports.identity import Identity
 
 # Fixed by the protocol (platform/protocols/cloud/README.md, Tokens from the server).
@@ -29,9 +28,10 @@ NOT_SET_UP = (401, "invalid_client")  # a key the server does not know, or revok
 REFUSALS = frozenset(
     {"invalid_client", "invalid_grant", "invalid_request", "temporarily_unavailable"}
 )
+# The longest an assertion may be valid: its exp at most 5 minutes after its iat (the
+# same section, the assertion's claims).
+ASSERTION_MOST = 300  # seconds
 
-# How this implementation works, which nobody needs to tune.
-ASSERTION_SECONDS = 60  # how long an assertion is valid; the protocol allows up to 300
 # The most of an answer the robot reads, as golang.org/x/oauth2 does (internal/token.go,
 # 2026-11-06): a token takes a few kilobytes, and a larger answer is unreadable.
 # `ai-robot provision` reads the app API's answers within it too: a page holds 50 homes
@@ -52,9 +52,9 @@ class NotSetUp(NoToken):
     """The server does not know the robot's key, or revoked it: the robot is not set up."""
 
 
-async def assertion(identity: Identity, audience: str) -> str:
-    """A JWT that proves the robot's identity to ``audience``, signed with ES256 by its
-    key (RFC 7523, §3)."""
+async def assertion(identity: Identity, audience: str, lifetime: int) -> str:
+    """A JWT that proves the robot's identity to ``audience`` for ``lifetime`` seconds,
+    signed with ES256 by its key (RFC 7523, §3)."""
     robot = await identity.robot_id()
     now = int(time.time())
     header = {"alg": "ES256", "typ": "JWT", "kid": thumbprint(await identity.public_key())}
@@ -63,8 +63,8 @@ async def assertion(identity: Identity, audience: str) -> str:
         "sub": robot,
         "aud": audience,
         "iat": now,
-        "exp": now + ASSERTION_SECONDS,
-        "jti": secrets.token_urlsafe(16),
+        "exp": now + lifetime,
+        "jti": jwt_id(),
     }
     signed = f"{b64url_json(header)}.{b64url_json(claims)}"
     return f"{signed}.{b64url(await identity.sign(signed.encode('ascii')))}"
@@ -76,14 +76,15 @@ async def access_token(
     identity: Identity,
     schema: Schema,
     timeout: float,
+    assertion_lifetime: int,
 ) -> str:
     """Ask the token endpoint of ``server`` for an access token, within ``timeout``
-    seconds."""
+    seconds, with an assertion valid for ``assertion_lifetime`` seconds."""
     endpoint = server.rstrip("/") + TOKEN_PATH
     form = {
         "grant_type": GRANT_TYPE,
         "client_assertion_type": ASSERTION_TYPE,
-        "client_assertion": await assertion(identity, endpoint),
+        "client_assertion": await assertion(identity, endpoint, assertion_lifetime),
     }
     # A redirect would carry the assertion somewhere the robot never chose: refuse it.
     async with http.post(

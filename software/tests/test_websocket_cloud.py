@@ -37,7 +37,7 @@ from ai_robot.adapters.websocket.connection import (
     version,
 )
 from ai_robot.adapters.websocket.retry import retry_after
-from ai_robot.adapters.websocket.session import MAX_MESSAGE, MAX_WARNED
+from ai_robot.adapters.websocket.session import MAX_MESSAGE
 from ai_robot.core.config import platform_dir
 from ai_robot.ports import (
     AudioFormat,
@@ -103,6 +103,12 @@ SETTINGS: dict[str, Any] = {
     "start_timeout": 1.0,
     "agent_timeout": 1.0,
     "leave_timeout": 5.0,
+    "assertion_lifetime": 45,  # not the shipped 60, to see that the setting is used
+    "drop_report": 10.0,
+    "most_warned": 4,  # not the shipped 32
+    "permissions_again": 0.5,
+    "ended_kept": 8,  # not the shipped 64
+    "voice_frame_ms": 20,
 }
 
 
@@ -206,6 +212,8 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             (token,) = cloud.tokens
             assert cloud.bearers == [f"Bearer {token}"]
             assert cloud.assertions[0]["aud"] == cloud.endpoint
+            claims = cloud.assertions[0]
+            assert claims["exp"] - claims["iat"] == SETTINGS["assertion_lifetime"]
             assert said["protocol"] == "3.16"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
@@ -268,6 +276,33 @@ def test_the_servers_address_is_checked(server: str, allowed: bool) -> None:
                 WebSocketCloud(server=server, **SETTINGS)
 
     run(main)
+
+
+@pytest.mark.parametrize(
+    ("lifetime", "allowed"),
+    [(1, True), (300, True), (301, False), (0, False), (60.0, False), (True, False)],
+)
+def test_an_assertion_lives_no_longer_than_the_protocol_allows(
+    lifetime: Any, allowed: bool
+) -> None:
+    """The protocol allows an assertion 5 minutes at most (platform/protocols/cloud/
+    README.md, Tokens from the server)."""
+    settings = {**SETTINGS, "assertion_lifetime": lifetime}
+    if allowed:
+        link = WebSocketCloud(server="https://cloud.example", **settings)
+        assert link.assertion_lifetime == lifetime
+    else:
+        with pytest.raises(ValueError, match="assertion_lifetime"):
+            WebSocketCloud(server="https://cloud.example", **settings)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ["drop_report", "most_warned", "permissions_again", "ended_kept", "voice_frame_ms"],
+)
+def test_the_link_s_settings_are_checked(setting: str) -> None:
+    with pytest.raises(ValueError, match=setting):
+        WebSocketCloud(server="https://cloud.example", **{**SETTINGS, setting: 0})
 
 
 def test_the_control_channels_address() -> None:
@@ -1979,13 +2014,13 @@ def test_the_cloud_s_error_reaches_the_log_quoted(caplog: pytest.LogCaptureFixtu
     assert f"the cloud reports internal about message 1: {FORGED!r}" in caplog.messages
 
 
-def test_the_kinds_of_message_ignored_are_logged_once_and_at_most_max_warned(
+def test_the_kinds_of_message_ignored_are_logged_once_up_to_most_warned(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, _ = await connect(link, cloud)
-            for kind in [f"other.k{number}" for number in range(MAX_WARNED + 1)] * 2:
+            for kind in [f"other.k{number}" for number in range(SETTINGS["most_warned"] + 1)] * 2:
                 await side.send({"type": kind})
             asked = await side.mcp("server/discover")  # after them all: the session goes on
             assert (await side.next("mcp"))["reply_to"] == asked["seq"]
@@ -1994,7 +2029,8 @@ def test_the_kinds_of_message_ignored_are_logged_once_and_at_most_max_warned(
         run(main)
     ignored = [line for line in caplog.messages if line.startswith("ignoring other.k")]
     assert ignored == [
-        f"ignoring other.k{number} messages from the cloud" for number in range(MAX_WARNED)
+        f"ignoring other.k{number} messages from the cloud"
+        for number in range(SETTINGS["most_warned"])
     ]
 
 

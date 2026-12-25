@@ -19,6 +19,7 @@ from ai_robot.ports.network import JoinError, JoinFailure, NetworkState, Securit
 
 PSK, SAE, OWE, EAP = 0x100, 0x400, 0x800, 0x200
 TIMEOUT = 5.0
+SCAN_POLL = 0.05  # not the shipped 0.5: tests wait less
 
 
 @pytest.fixture
@@ -54,7 +55,9 @@ async def started(bus: str, scan_timeout: float = 1.0) -> AsyncIterator[tuple[An
 
     manager = FakeNetworkManager(bus, points())
     await manager.start()
-    network = NetworkManagerNetwork(interface="wlan0", bus=bus, scan_timeout=scan_timeout)
+    network = NetworkManagerNetwork(
+        interface="wlan0", bus=bus, scan_timeout=scan_timeout, scan_poll=SCAN_POLL
+    )
     await network.open()
     try:
         yield manager, network
@@ -81,6 +84,18 @@ def test_a_scan_lists_each_network_once_with_its_security(bus: str) -> None:
                 (b"\xff\x00Odd", Security.OPEN, 10, False),
                 (b"\x00", Security.OPEN, 5, False),
             ]
+
+    asyncio.run(main())
+
+
+def test_a_scan_that_does_not_end_shows_what_was_seen_after_its_timeout(bus: str) -> None:
+    async def main() -> None:
+        async with started(bus, scan_timeout=1.0) as (manager, network):
+            manager.scan_stuck = True
+            found = await network.scan()
+            assert [n.ssid for n in found][:2] == [b"Home", b"Modern"]
+            # It looked every scan_poll: about 20 times in the second, 3 at the shipped 0.5
+            assert manager.scan_looks >= 5
 
     asyncio.run(main())
 
@@ -479,7 +494,9 @@ def test_an_unknown_interface_is_an_error(bus: str) -> None:
         manager = FakeNetworkManager(bus, [])
         await manager.start()
         try:
-            network = NetworkManagerNetwork(interface="wlan9", bus=bus, scan_timeout=1.0)
+            network = NetworkManagerNetwork(
+                interface="wlan9", bus=bus, scan_timeout=1.0, scan_poll=SCAN_POLL
+            )
             with pytest.raises(ConnectionError, match="GetDeviceByIpIface"):
                 await network.open()
         finally:
@@ -493,6 +510,8 @@ def test_settings_are_checked() -> None:
     from ai_robot.adapters.networkmanager.network import NetworkManagerNetwork
 
     with pytest.raises(ValueError, match="interface"):
-        NetworkManagerNetwork(interface="", bus="system", scan_timeout=1.0)
+        NetworkManagerNetwork(interface="", bus="system", scan_timeout=1.0, scan_poll=SCAN_POLL)
     with pytest.raises(ValueError, match="scan_timeout"):
-        NetworkManagerNetwork(interface="wlan0", bus="system", scan_timeout=0)
+        NetworkManagerNetwork(interface="wlan0", bus="system", scan_timeout=0, scan_poll=SCAN_POLL)
+    with pytest.raises(ValueError, match="scan_poll"):
+        NetworkManagerNetwork(interface="wlan0", bus="system", scan_timeout=1.0, scan_poll=0)

@@ -67,7 +67,6 @@ KEY_MGMT_SAE = 0x400
 KEY_MGMT_OWE = 0x800
 KEY_MGMT_EAP_SUITE_B_192 = 0x2000
 KEY_MGMT = {Security.WPA2: "wpa-psk", Security.WPA3: "sae"}  # for a network not in sight
-SCAN_POLL = 0.5  # seconds between two looks at whether the scan has ended
 
 
 def security_of(flags: int, wpa: int, rsn: int) -> Security:
@@ -101,12 +100,13 @@ class NetworkManagerNetwork(Network):
     D-Bus ``bus``: ``system``, or the address of another bus, as the tests use. A scan
     may take ``scan_timeout`` seconds."""
 
-    def __init__(self, *, interface: str, bus: str, scan_timeout: float) -> None:
+    def __init__(self, *, interface: str, bus: str, scan_timeout: float, scan_poll: float) -> None:
         if not interface:
             raise ValueError("interface must not be empty")
         self.interface = interface
         self.bus_address = bus
         self.scan_timeout = positive("scan_timeout", scan_timeout)
+        self.scan_poll = positive("scan_poll", scan_poll)
         self._bus: MessageBus | None = None
         self._owner = Owner(NM)
         self._device: tuple[str, str] | None = None  # NetworkManager's unique name, the path
@@ -152,7 +152,7 @@ class NetworkManagerNetwork(Network):
                 if asyncio.get_running_loop().time() >= deadline:
                     log.warning("the Wi-Fi scan took too long; showing what was seen")
                     break
-                await asyncio.sleep(SCAN_POLL)
+                await asyncio.sleep(self.scan_poll)
         saved = set((await self._saved(nm)).keys())
         strongest: dict[bytes, WifiNetwork] = {}
         for _, point in await self._access_points(nm, device):

@@ -43,3 +43,4 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0033](0033-set-up-from-the-power-button.md) | Set-up without the touch screen: the power button, a lost network, the app | Accepted; amended by [0034](0034-the-words-of-a-refused-shutdown.md), [0035](0035-set-up-on-a-lost-network.md) | 2026-12-24 |
 | [0034](0034-the-words-of-a-refused-shutdown.md) | A refused shutdown, in words: a notice of the screen's protocol | Accepted | 2026-12-24 |
 | [0035](0035-set-up-on-a-lost-network.md) | Set-up on a lost network and from the app: the robot's side of set-up 2.3 | Accepted | 2026-12-24 |
+| [0036](0036-the-emergency-stop.md) | The emergency stop: a state of the body port, which refuses motion until a person restarts the body | Accepted | 2026-12-25 |

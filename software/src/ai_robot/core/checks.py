@@ -21,6 +21,13 @@ def positive(name: str, value: float) -> float:
     return value
 
 
+def count(name: str, value: int) -> int:
+    """``value`` if it is a whole number from 1; otherwise ``ValueError``."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a whole number from 1, got {value!r}")
+    return value
+
+
 def within(name: str, value: float, low: float, high: float) -> float:
     """``value`` if it is a number from ``low`` to ``high``; otherwise ``ValueError``."""
     if not (math.isfinite(value) and low <= value <= high):

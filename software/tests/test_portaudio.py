@@ -16,7 +16,7 @@ import pytest
 from waiting import within
 
 from ai_robot.adapters.portaudio import audio, pipewire
-from ai_robot.adapters.portaudio.audio import BACKLOG_SECONDS, PortAudioIn, PortAudioOut
+from ai_robot.adapters.portaudio.audio import PortAudioIn, PortAudioOut
 from ai_robot.adapters.sim.audio import SimAudioOut
 
 CHUNK = 640  # 20 ms of 16 kHz mono
@@ -37,6 +37,7 @@ MICROPHONES = {
     "chunk_ms": 20,
     "echo_canceller": "none",
     "pipewire": PIPEWIRE,
+    "backlog": 0.1,  # 5 chunks, not the shipped 2 seconds
 }
 
 
@@ -164,7 +165,7 @@ def test_a_named_device_is_opened(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_reader_that_falls_behind_loses_the_oldest_audio(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kept = round(BACKLOG_SECONDS / 0.02)
+    kept = round(MICROPHONES["backlog"] / 0.02)
     chunks = [n.to_bytes(2, "little") * (CHUNK // 2) for n in range(kept + 3)]
 
     async def main() -> None:
@@ -186,6 +187,7 @@ def test_a_reader_that_falls_behind_loses_the_oldest_audio(
     [
         ("device", ""),
         ("chunk_ms", 0),
+        ("backlog", 0),
         ("echo_canceller", "xvf3800"),
         ("pipewire", {**PIPEWIRE, "sink": "robot-source"}),
     ],

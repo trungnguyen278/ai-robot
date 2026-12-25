@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Sequence
 
 from ai_robot import native
-from ai_robot.core.checks import positive, within
+from ai_robot.core.checks import count, positive, within
 from ai_robot.core.ids import uuid7
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
@@ -68,12 +68,9 @@ DROP_IN_ENDED_WELL = ENDED_WELL | {"no_person", "not_allowed"}
 # Fixed by the screen protocol (protocol/screen/vocabulary.json): a Drop In's sign.
 DROP_IN_SCENE = "drop_in"
 
-# How this implementation works, which nobody needs to tune.
-FROM_CLOUD_BACKLOG = 1000  # unread parts of the cloud's conversation kept: far more than pile up
-VOLUME_STEP = 5  # percent between two volumes the settings offer
-IDLE_STEP = 5  # seconds between two silences the settings offer
-ENDED_KEPT = 16  # conversations remembered once over, so that a late start opens none
-INT16_MOST = 32767  # the loudest 16-bit sample
+# The loudest 16-bit sample: 2**15 - 1, the largest signed 16-bit integer in two's
+# complement, the format of the robot's audio (AudioFormat).
+INT16_MOST = 32767
 
 
 class VoiceModule(Module):
@@ -142,6 +139,8 @@ class VoiceModule(Module):
         idle: int,
         idle_least: int,
         idle_most: int,
+        volume_step: int,
+        idle_step: int,
         drop_in_notes: Sequence[float],
         drop_in_note: float,
         drop_in_attack: float,
@@ -149,6 +148,8 @@ class VoiceModule(Module):
         drop_in_least_volume: int,
         echo_db: float,
         echo_tail: float,
+        from_cloud_backlog: int,
+        ended_kept: int,
     ) -> None:
         super().__init__(ctx)
         self.microphones = self.port("audio_in", AudioIn)
@@ -176,7 +177,12 @@ class VoiceModule(Module):
                 SettingSection.SOUND,
                 "Volume",
                 volume,
-                schema={"type": "integer", "minimum": 0, "maximum": 100, "multipleOf": VOLUME_STEP},
+                schema={
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "multipleOf": count("volume_step", volume_step),
+                },
                 unit="%",
             ),
             self._set_volume,
@@ -204,7 +210,7 @@ class VoiceModule(Module):
                     "type": "integer",
                     "minimum": idle_least,
                     "maximum": idle_most,
-                    "multipleOf": IDLE_STEP,
+                    "multipleOf": count("idle_step", idle_step),
                 },
                 unit="s",
                 help="Seconds in which nobody speaks to the robot",
@@ -233,7 +239,9 @@ class VoiceModule(Module):
         self._echo_tail = self._bytes(positive("echo_tail", echo_tail))
         self._echoing = 0  # what the robot played still echoes for so much audio heard
         self.status = self.bus.subscribe(CloudStatus)
-        self.from_cloud = self.bus.subscribe(ConversationFromCloud, maxsize=FROM_CLOUD_BACKLOG)
+        self.from_cloud = self.bus.subscribe(
+            ConversationFromCloud, maxsize=count("from_cloud_backlog", from_cloud_backlog)
+        )
         self.touches = self.bus.subscribe(ScreenTouched)
         self.conversations = False  # whether the cloud takes conversations now
         self.state = InteractionState.IDLE
@@ -249,7 +257,7 @@ class VoiceModule(Module):
         self.announced = False  # its chime played: what the robot hears may go out
         self._announcing: asyncio.Task[None] | None = None  # plays the chime
         self._finishing: asyncio.Task[None] | None = None  # plays out an answer that ended
-        self._ended: deque[str] = deque(maxlen=ENDED_KEPT)
+        self._ended: deque[str] = deque(maxlen=count("ended_kept", ended_kept))
         # What was heard in it, in bytes of audio.
         self._heard = 0  # since it opened
         self._voiced = False  # whether voice was heard since

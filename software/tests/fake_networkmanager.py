@@ -69,7 +69,8 @@ class FakeNetworkManager:
     holds the connection profiles (path -> settings, secrets included), and ``private``
     those another user keeps to themselves; ``ghosts`` are the paths of profiles and
     access points it lists but no longer has, as one gone as it answers. ``stall`` makes
-    joins hang; ``leave_after`` names a method after whose answer it leaves the bus, and
+    joins hang, and ``scan_stuck`` scans that never end; ``scan_looks`` counts the reads
+    of ``LastScan``; ``leave_after`` names a method after whose answer it leaves the bus, and
     ``exit_after`` one after whose answer it fails every call, as it does while it stops;
     ``calls`` lists the methods called, and ``destinations`` the names each call was sent
     to."""
@@ -83,6 +84,8 @@ class FakeNetworkManager:
         self.active_point = "/"
         self.last_scan = 1000
         self.stall = False
+        self.scan_stuck = False
+        self.scan_looks = 0
         self.leave_after: str | None = None
         self.exit_after: str | None = None
         self.private: set[str] = set()
@@ -158,6 +161,8 @@ class FakeNetworkManager:
             if member == "GetAll":
                 return "a{sv}", [values]
             if member == "Get":
+                if body[1] == "LastScan":
+                    self.scan_looks += 1
                 return "v", [values[body[1]]]
             return None
         if member == "GetDeviceByIpIface":
@@ -165,7 +170,8 @@ class FakeNetworkManager:
                 raise Refused(UNKNOWN_DEVICE, "No device found for the requested iface.")
             return "o", [self.device]
         if member == "RequestScan":
-            self.last_scan += 1
+            if not self.scan_stuck:
+                self.last_scan += 1
             return "", []
         if member == "GetAllAccessPoints":
             return "ao", [[*self._ghosts(f"{NM_PATH}/AccessPoint/"), *self.points]]
