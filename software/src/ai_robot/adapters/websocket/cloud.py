@@ -593,6 +593,10 @@ class WebSocketCloud(Cloud):
             )
         return random.uniform(0, longest)
 
+    @property
+    def asks_again_within(self) -> float:
+        return self.reconnect_max  # the top of _long_wait's band, which a robot held waits
+
     def _long_wait(self) -> float:
         """The wait before each attempt of a robot that the cloud refused, until its
         software changes: drawn anew each time between half of ``reconnect_max`` and

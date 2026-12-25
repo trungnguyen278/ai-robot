@@ -220,6 +220,29 @@ def test_a_robot_set_up_again_is_one_the_home_holds(shipped_config: Path, tmp_pa
     asyncio.run(run())
 
 
+def test_a_robot_its_home_held_stays_held_until_its_server_answers(
+    shipped_config: Path, tmp_path: Path
+) -> None:
+    """As set-up keeps it: a new registration keeps the hold (docs/decisions/0038)."""
+
+    async def run() -> None:
+        config = configure(shipped_config, tmp_path)
+        (tmp_path / "binding.json").write_text(
+            '{"server": "https://cloud.example", "bound": false, "held": true}', encoding="utf-8"
+        )
+        async with clouds() as (api, cloud):
+            await provision(config, request(api, **NEW_HOME))
+            kept = binding(tmp_path)
+            assert kept == {
+                "server": cloud.url,
+                "bound": False,
+                "registration": kept["registration"],
+                "held": True,
+            }
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(("time_zone", "languages"), [(None, ("vi",)), ("UTC", ()), (None, ())])
 def test_a_home_to_create_needs_its_time_zone_and_languages(
     shipped_config: Path, tmp_path: Path, time_zone: str | None, languages: tuple[str, ...]

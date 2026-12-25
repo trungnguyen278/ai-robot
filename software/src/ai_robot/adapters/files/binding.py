@@ -34,6 +34,8 @@ class FileBindingStore(BindingStore):
             value["drop_in"] = binding.drop_in
         if binding.registration is not None:  # none kept: as before the cloud link 3.17
             value["registration"] = binding.registration
+        if binding.held:  # not held: the file stays as before docs/decisions/0038
+            value["held"] = True
         await asyncio.to_thread(json_file.write, self.path, value)
 
     def _load(self) -> Binding:
@@ -61,4 +63,10 @@ class FileBindingStore(BindingStore):
             # its home holds it if it named one before, until a person of the home acts.
             log.error("the registration in %s is not one: the robot names none", self.path)
             registration = None
-        return Binding(server, bound, drop_in, registration)
+        held = data.get("held", False)  # none in a file of before: not held
+        if not isinstance(held, bool):
+            # Not held then: set-up opens by itself, and closes once the server says that
+            # the robot's home holds it (docs/decisions/0038, decision 2).
+            log.error("whether the robot's home holds it, in %s, is not said: it is not", self.path)
+            held = False
+        return Binding(server, bound, drop_in, registration, held)

@@ -9,6 +9,7 @@ import contextlib
 import itertools
 import json
 from collections.abc import Awaitable
+from enum import Enum
 from typing import Any, TypeVar
 
 from ai_robot import software_version
@@ -75,6 +76,14 @@ T = TypeVar("T")
 _NOTHING_YET = object()  # what the screen was asked to show before anything
 
 
+class Opened(Enum):
+    """Why set-up is open, as long as nobody has asked for it since."""
+
+    ASKED = "asked"  # someone asked: on the robot, from the app, or with a tap
+    UNBOUND = "unbound"  # by itself, since the robot is not bound: from its start, or since
+    LOST = "lost"  # by itself, since a robot already bound lost its network (set-up 2.3)
+
+
 def _load_schema() -> SetupSchema:
     path = platform_dir() / "setup" / "schema.json"
     try:
@@ -114,11 +123,14 @@ class SetupModule(Module):
       (``BindingChanged``): at start, or when the server stops accepting it, but for one
       that its home holds (platform/protocols/cloud/README.md, Held for its home): the
       screen says so once set-up has ended, after ``bind_timeout`` past a registration,
-      within which a person of the home relays it. It also opens when someone asks: from
-      the settings (``setup.start``), on two presses of the power button
-      (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md), or from
-      the app through the cloud (``SetupOpenRequested``); and, while the robot is unbound,
-      held or not, on a tap on the screen. It closes after ``window`` seconds without a
+      within which a person of the home relays it. ``cloud`` keeps the hold across
+      restarts, so a robot held opens no set-up at its start; one that opened set-up by
+      itself before it learnt that it is held closes it then, unless a session runs or
+      someone asked since, as a robot bound does (docs/decisions/0038). It also opens when
+      someone asks: from the settings (``setup.start``), on two presses of the power
+      button (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md), or
+      from the app through the cloud (``SetupOpenRequested``); and, while the robot is
+      unbound, held or not, on a tap on the screen. It closes after ``window`` seconds without a
       session, when the app finishes, or after ``attempts`` failed attempts. One set-up,
       however it opened: a request while it is open keeps its code, and ``cloud`` hears
       whether it is open (``SetupChanged``), which the app shows.
@@ -255,7 +267,7 @@ class SetupModule(Module):
         # Since when the robot has been on none of its networks, or since set-up closed on
         # a session's end while it was: None while it is on one.
         self._lost_since: float | None = None
-        self._by_itself = False  # set-up opened by itself, and nobody asked since
+        self._why: Opened | None = None  # why set-up is open, while it is
         self.discriminator = ""
         self._secret: Secret | None = None
         self.peer: str | None = None  # the app whose session runs
@@ -338,10 +350,11 @@ class SetupModule(Module):
     def _now(self) -> float:
         return asyncio.get_running_loop().time()
 
-    async def _open(self, *, by_itself: bool = False, answers: str | None = None) -> None:
-        """Open set-up with a new code, or keep it open with its code. Someone's asking
-        starts its ``window`` again; set-up that opens ``by_itself`` on a lost network has
-        none. ``answers`` names the app's request that this answers, however it ends."""
+    async def _open(self, *, why: Opened = Opened.ASKED, answers: str | None = None) -> None:
+        """Open set-up with a new code, or keep it open with its code, for the reason
+        ``why``. Someone's asking starts its ``window`` again, as the robot's unbinding
+        does; set-up that opens on a lost network has none. ``answers`` names the app's
+        request that this answers, however it ends."""
         # cloud has not said who the robot is, or it has no identity; or a reset began
         if self.robot_id is None or self._resetting():
             self._tell(answers)
@@ -360,16 +373,16 @@ class SetupModule(Module):
                     self._tell(answers)
                     return
                 self.is_open = True
-                self._by_itself = by_itself
+                self._why = why
                 self.log.info("set-up is open")
                 self._show()
                 self.bus.publish(SetupChanged(True, answers))
                 answers = None  # answered
-            elif by_itself:  # someone opened it first: their window runs on
+            elif why is Opened.LOST:  # someone opened it first: their window runs on
                 return
-            else:
-                self._by_itself = False
-            self._deadline = self._now() + (0.0 if by_itself else self.window)
+            elif why is Opened.ASKED or self._why is Opened.LOST:
+                self._why = why
+            self._deadline = self._now() + (0.0 if why is Opened.LOST else self.window)
             self._changed.set()
         self._tell(answers)
 
@@ -378,12 +391,13 @@ class SetupModule(Module):
         if answers is not None:
             self.bus.publish(SetupChanged(self.is_open, answers))
 
-    async def _close(self) -> None:
+    async def _close(self, *, only: Opened | None = None) -> None:
+        """Close set-up; ``only`` if it opened for that reason, and nobody asked since."""
         async with self._opening:
-            if not self.is_open:
+            if not self.is_open or only not in (None, self._why):
                 return
             self.is_open = False
-            self._by_itself = False
+            self._why = None
             self._secret = None
             if self._registered and not self.bound:
                 self._connecting_until = self._now() + self.bind_timeout
@@ -417,7 +431,7 @@ class SetupModule(Module):
             "the robot has been on none of its networks for %g s: set-up opens by itself",
             self.network_lost,
         )
-        await self._open(by_itself=True)
+        await self._open(why=Opened.LOST)
         if not self.is_open and self.on_network is False:
             self._lost_since = self._now()  # the link failed: it tries again after as long
 
@@ -481,6 +495,16 @@ class SetupModule(Module):
             # Unbound since before: set-up opened then, if the robot had its identity.
             # A robot that its home held was in a home: removed from it, it opens set-up.
             unbound = self.bound is False and not self.held_for_home and not self.unidentified
+            within = change.asks_again_within
+            if self.bound is None and within is not None and self.bind_timeout <= within:
+                # cloud's first word: the screen says ``connecting`` after a registration
+                # for longer than a robot held waits to ask again, or it could say "held"
+                # to a person of its home before the server has their set-up
+                # (docs/decisions/0037, decision 7).
+                self.log.error(
+                    "bind_timeout must be longer than the cloud link's reconnect_max, "
+                    "the longest a robot held waits to ask its server again"
+                )
             self.robot_id, self.bound = change.robot, change.bound
             self.held_for_home = change.held
             self.unidentified = change.robot is None
@@ -488,10 +512,15 @@ class SetupModule(Module):
                 self._connecting_until = None
                 if self.is_open and self._session is None:
                     await self._close()
-            elif not unbound and not change.held:
-                # Unbound now, or with its identity now: set-up opens by itself. A robot that
-                # its home holds says so instead, and opens set-up when asked, or on a tap.
-                await self._open()
+            elif change.held:
+                # A robot that its home holds says so instead, and opens set-up when asked,
+                # or on a tap. Set-up that it opened by itself, before it learnt it, closes
+                # as on a binding (docs/decisions/0038).
+                if self._session is None:
+                    await self._close(only=Opened.UNBOUND)
+            elif not unbound:
+                # Unbound now, or with its identity now: set-up opens by itself.
+                await self._open(why=Opened.UNBOUND)
             self._show()
             self._changed.set()  # bound: set-up may open by itself on a lost network
 
@@ -769,7 +798,7 @@ class SetupModule(Module):
         failed = session.attempted and session.stage is not Stage.OPEN
         if failed:
             self.failures += 1
-            if self._by_itself:
+            if self._why is Opened.LOST:
                 await self._count(self.lost_failures + 1)
             self.log.warning("a set-up attempt failed (%d so far)", self.failures)
         if finished:
@@ -778,9 +807,8 @@ class SetupModule(Module):
         if self.is_open and session.attempted and not finished:
             self._secret = await new_secret()  # each code serves one attempt
         self.peer = None
-        by_itself = self._by_itself
         spent = self.failures >= self.attempts or (
-            by_itself and self.lost_failures >= self.attempts
+            self._why is Opened.LOST and self.lost_failures >= self.attempts
         )
         if finished or spent:
             if spent and not finished:

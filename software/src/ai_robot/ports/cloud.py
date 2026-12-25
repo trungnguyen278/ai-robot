@@ -448,6 +448,15 @@ class Cloud(Port):
     # registers no robot that could never connect (docs/decisions/0024).
     reaches_server: ClassVar[bool] = True
 
+    @property
+    def asks_again_within(self) -> float | None:
+        """The longest the link waits, while the robot's home holds it, before it asks the
+        server again: within that of a person of the home relaying their set-up, or
+        confirming the robot, the robot learns that the hold is lifted (platform/protocols/
+        cloud/README.md, Held for its home). ``None`` for a link that learns it at once,
+        as the simulated cloud does."""
+        return None
+
     @abstractmethod
     async def identify(self, identity: Identity) -> None:
         """Prove that the robot is ``identity`` when the link asks the server for its

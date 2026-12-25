@@ -1488,6 +1488,7 @@ def test_a_robot_that_its_home_holds_asks_again_in_a_band_and_serves_no_one(
                 await asyncio.sleep(0.5)
                 assert cloud.token_refusals == refusals  # not before half of reconnect_max
                 assert bands[-1] == (1.0, 2.0)
+                assert link.asks_again_within == 2.0  # what set-up's bind_timeout outlasts
                 cloud.refuse_token = None  # a person of its home confirmed it
                 side = await cloud.connection()
                 await side.next("hello")

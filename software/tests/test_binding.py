@@ -95,6 +95,31 @@ def test_a_registration_that_is_not_one_is_none(
     assert "the-registration-it-signed" not in caplog.text
 
 
+@pytest.mark.parametrize("held", [True, False])
+def test_the_hold_is_kept_with_the_binding(tmp_path: Path, held: bool) -> None:
+    """A robot that its home held knows it after a restart (docs/decisions/0038); a file
+    stays as before while it is not held."""
+    path = tmp_path / "binding.json"
+    kept = Binding("https://cloud.example", False, registration="r", held=held)
+    asyncio.run(FileBindingStore(path=str(path)).save(kept))
+    assert asyncio.run(FileBindingStore(path=str(path)).load()) == kept
+    assert ("held" in json.loads(path.read_bytes())) == held
+
+
+@pytest.mark.parametrize(
+    ("kept", "logged"), [({}, False), ({"held": "yes"}, True), ({"held": 1}, True)]
+)
+def test_a_hold_that_is_not_said_rightly_is_none(
+    tmp_path: Path, kept: dict[str, object], logged: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file of before holds none; a broken one keeps the binding, the robot not held."""
+    path = tmp_path / "binding.json"
+    path.write_bytes(json.dumps({"server": None, "bound": False, **kept}).encode())
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(FileBindingStore(path=str(path)).load()) == Binding(None, False)
+    assert ("home holds it" in caplog.text) is logged
+
+
 def test_the_path_is_needed() -> None:
     with pytest.raises(ValueError, match="path"):
         FileBindingStore(path="")
