@@ -408,13 +408,19 @@ class BindingChanged(Message):
 
     ``held``: the robot's home holds it, and it is not bound, until a person of that home
     sets it up again or confirms it (platform/protocols/cloud/README.md, Held for its
-    home). Not kept across restarts: the server says it again at each request."""
+    home). Kept across restarts, as ``bound`` is, until the server says otherwise
+    (docs/decisions/0038-a-held-robot-keeps-its-hold.md).
+
+    ``asks_again_within``: the longest the cloud link waits, while the robot is held,
+    before it asks the server again (``Cloud.asks_again_within``); ``None`` if it learns
+    at once that the hold is lifted."""
 
     # The robot's identifier; None while it has none, since its identity did not open: no
     # set-up then, and no cloud (docs/decisions/0026, decision 7).
     robot: str | None
     bound: bool
     held: bool = False
+    asks_again_within: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

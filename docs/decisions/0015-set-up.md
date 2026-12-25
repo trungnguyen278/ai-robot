@@ -6,7 +6,9 @@
   - [ai-platform ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md): the protocol is defined in ai-platform, in `protocols/setup/`, which this repository pins at `platform/` (decision 7);
   - [ai-platform ADR-0005](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0005-homes.md): the registration binds the robot into a home that the app chooses, rather than to the owner's account, and the cloud issues the challenge for that home (decision 4);
   - [ADR-0019](0019-setup-button.md): the owner can also open set-up by holding the microphones' mute button, for when the touch screen cannot be used (decision 3);
-  - [ADR-0033](0033-set-up-from-the-power-button.md), which supersedes ADR-0019: the owner opens set-up on the robot from its settings panel or with two presses of its power button, and a bound robot that has lost its network opens it by itself once set-up's protocol allows it (decision 3)
+  - [ADR-0033](0033-set-up-from-the-power-button.md), which supersedes ADR-0019: the owner opens set-up on the robot from its settings panel or with two presses of its power button, and a bound robot that has lost its network opens it by itself once set-up's protocol allows it (decision 3);
+  - [ADR-0037](0037-held-for-its-home.md): a robot that its home holds is not bound, and opens set-up only when someone asks, not by itself (decision 3);
+  - [ADR-0038](0038-a-held-robot-keeps-its-hold.md): set-up that opened by itself because the robot is not bound closes once the robot learns that its home holds it (decision 3); the robot keeps that its home holds it, as it keeps that it is bound, so as to work offline (decision 5)
 
 ## Context
 

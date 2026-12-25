@@ -716,6 +716,35 @@ def test_the_binding_is_announced_at_start() -> None:
     asyncio.run(main())
 
 
+class Banded(SimCloud):
+    """A link that asks again within a minute while the robot is held, as the websocket
+    link's reconnect_max has it."""
+
+    @property
+    def asks_again_within(self) -> float:
+        return 60.0
+
+
+def test_a_hold_kept_is_announced_at_start_with_the_link_s_wait() -> None:
+    """Its home held it before its restart: the other modules know it from the start, and
+    how long the link waits to ask again (docs/decisions/0038)."""
+
+    async def main() -> None:
+        bus, identity = Bus(QUEUE), SimIdentity()
+        bindings = bus.subscribe(BindingChanged)
+        store = SimBindingStore(bound=False)
+        store.binding = Binding("https://cloud.example", False, registration="r", held=True)
+        module = cloud_module(bus, Banded(), store=store, identity=identity)
+        await identity.open()
+        await module.start()
+        change = await within(bindings.get(), TIMEOUT)
+        robot = await identity.robot_id()
+        assert change == BindingChanged(robot, False, held=True, asks_again_within=60.0)
+        assert module._account() == "Held by its home"
+
+    asyncio.run(main())
+
+
 def test_a_registration_is_a_jwt_signed_by_the_robots_key() -> None:
     async def main() -> None:
         bus, cloud = Bus(QUEUE), SimCloud()
@@ -835,18 +864,25 @@ def test_a_robot_that_its_home_holds_keeps_its_server_and_registration(
                 cloud.hold()  # set up again by someone outside its home
                 held = await within(bindings.get(), TIMEOUT)
             assert held == BindingChanged(robot, False, held=True)
-            assert store.binding == Binding("https://cloud.example", False, registration=jti)
-            assert module.held and module._account() == "Held by its home"
+            kept = Binding("https://cloud.example", False, registration=jti, held=True)
+            assert store.binding == module.binding == kept  # the hold too (0038)
+            assert module._account() == "Held by its home"
             assert not module.online
             assert "holds it" in caplog.text and jti not in caplog.text  # SEC-5
+            again = await signed(bus, "https://cloud.example", "setup-2")  # set up again
+            assert again.registration is not None
+            jti = jwt.decode(again.registration, options={"verify_signature": False})["jti"]
+            kept = Binding("https://cloud.example", False, registration=jti, held=True)
+            assert store.binding == module.binding == kept  # held until the server answers
             cloud.hold(False)  # a person of its home confirmed it
             assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, True)
             assert store.binding == Binding("https://cloud.example", True, registration=jti)
-            assert not module.held and module._account() == "Set up"
+            assert module._account() == "Set up"
             cloud.hold()
             assert (await within(bindings.get(), TIMEOUT)).held
             cloud.forget()  # then removed from its home: no longer held
             assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, False)
+            assert not store.binding.held
             assert module._account() == "Not set up"
 
     asyncio.run(main())
@@ -867,6 +903,43 @@ def test_a_binding_that_cannot_be_saved_is_kept_in_memory(
     with caplog.at_level(logging.ERROR):
         asyncio.run(main())
     assert "cannot keep the robot's binding: no space left on device" in caplog.text
+
+
+class LateStore(SimBindingStore):
+    """A save of Drop In turned on lands only once ``go`` is set, as on a slow disk."""
+
+    def __init__(self) -> None:
+        super().__init__(bound=True)
+        self.saving = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def save(self, binding: Binding) -> None:
+        if binding.drop_in:
+            self.saving.set()
+            await self.go.wait()
+        self.binding = binding
+
+
+def test_the_binding_kept_is_the_last_one_changed() -> None:
+    """Two saves at once land in the order they were asked: the owner's Drop In, then the
+    server's word that it no longer knows the robot. The last to land is the binding in
+    memory, not the older one."""
+
+    async def main() -> None:
+        bus, cloud, store = Bus(QUEUE), SimCloud(), LateStore()
+        talker = DropInTalker(context("voice", bus, {}))
+        module = cloud_module(bus, cloud, store=store)
+        async with running(talker, module):
+            await until(lambda: cloud.online)
+            asked = cloud.configure_drop_in(True)
+            await within(store.saving.wait(), TIMEOUT)  # Drop In on is being saved
+            cloud.forget()
+            await until(lambda: not module.binding.bound)
+            store.go.set()
+            await cloud.answered(asked)  # the Drop In's save has landed
+            await until(lambda: store.binding == module.binding == Binding(None, False))
+
+    asyncio.run(main())
 
 
 class Mute(SimIdentity):

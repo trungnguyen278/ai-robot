@@ -1,7 +1,9 @@
 # 0037 — Held for its home: the robot names its registration, and serves no one while its home holds it
 
-- **Status:** Accepted, 2026-12-25, delegated: the coordinator's brief of 2026-12-25 asks the robot to build the cloud link 3.17 and 3.18, and the review of #96 (can-follow 1) asks that set-up's service refuse a stranger on every path; the choices below were left to the assistant.
+- **Status:** Accepted, 2026-12-25, delegated: the coordinator's brief of 2026-12-25 asks the robot to build the cloud link 3.17 and 3.18, and the review of #96 (can-follow 1) asks that set-up's service refuse a stranger on every path; the choices below were left to the assistant. Decision 3's last sentence, that held is not kept across restarts, superseded by [0038](0038-a-held-robot-keeps-its-hold.md).
 - **Date:** 2026-12-25
+- **Amends:** [ADR-0015](0015-set-up.md): a robot that its home holds is not bound, and opens set-up only when someone asks, not by itself (decision 3).
+- **Amended by:** [ADR-0038](0038-a-held-robot-keeps-its-hold.md): set-up that a held robot opened by itself, before it learnt that its home holds it, closes once it learns it (decision 8).
 
 ## Context
 

@@ -159,7 +159,8 @@ async def provision(config: Mapping[str, Any], request: Request) -> Outcome:
         stack.push_async_callback(identity.close)
         await store.open()
         stack.push_async_callback(store.close)
-        if (await store.load()).bound:
+        known = await store.load()
+        if known.bound:
             raise Refused(
                 "the robot is bound to its cloud, and passes to another owner only through "
                 "a factory reset, as with set-up; if its cloud no longer knows it, as after "
@@ -181,9 +182,10 @@ async def provision(config: Mapping[str, Any], request: Request) -> Outcome:
             log.debug("the robot could not sign its registration", exc_info=True)
             raise Refused(f"the robot's identity cannot sign: {_said(error)}") from None
         # As set-up keeps it: before the cloud has the registration, unbound until the
-        # cloud gives the robot a token, with the registration's jti for its assertions.
+        # cloud gives the robot a token, with the registration's jti for its assertions,
+        # and held, if its home held it, until the server answers (docs/decisions/0038).
         try:
-            await store.save(Binding(server, False, registration=signed.jti))
+            await store.save(Binding(server, False, registration=signed.jti, held=known.held))
         except OSError as error:
             raise Refused(f"cannot keep the robot's binding: {error}") from None
         device, registered = await api.register(home["id"], signed.token, app.robot.display_name)

@@ -211,7 +211,10 @@ class CloudModule(Module):
       a server that holds the robot for its home, for a registration that its home did
       not bind, leaves it unbound and held, with its server and that ``jti``, until a
       person of the home sets it up again or confirms it (platform/protocols/cloud/
-      README.md, Held for its home).
+      README.md, Held for its home). ``binding`` keeps the hold too, as it keeps that the
+      robot is bound, so that set-up knows it from the robot's start
+      (docs/decisions/0038-a-held-robot-keeps-its-hold.md). Its saves run one at a time,
+      in the order asked, so that the last to land is the binding in memory.
     - Settings (docs/decisions/0016): one switch for each safety class, which the owner
       changes at the robot only (SEC-9). The owner's choices apply before the first
       session; ``allowed_classes`` is what they are as shipped.
@@ -259,6 +262,7 @@ class CloudModule(Module):
         self.identity = self.port("identity", Identity)
         self.store = self.port("binding", BindingStore)
         self.binding = Binding()
+        self._saving = asyncio.Lock()  # one save of the binding at a time, in order
         self.robot_id: str | None = None  # none until its identity opens
         self.capabilities: dict[str, Offer] = {}  # by name
         self.events: dict[str, tuple[EventKind, Schema]] = {}
@@ -268,7 +272,6 @@ class CloudModule(Module):
         self.update: UpdateState | None = None  # the robot's updates, once told
         self.setup: SetupState | None = None  # whether set-up is open, once told
         self.online = False
-        self.held = False  # whether the robot's home holds it, as the server last said
         self.update_required = False
         self._calls: dict[str, asyncio.Task[None]] = {}  # call id -> the task answering it
         self._results: dict[str, asyncio.Future[CapabilityResult]] = {}
@@ -323,7 +326,7 @@ class CloudModule(Module):
                 await self.link.serve(self.binding.server, self.binding.registration)
             except ValueError as error:
                 self.log.error("the robot's server cannot be used: %s", error)
-        self.bus.publish(BindingChanged(self.robot_id, self.binding.bound))
+        self._tell_binding()
 
     async def run(self) -> None:
         # The owner's choices first: the cloud sees only the classes they allow (SEC-9).
@@ -410,7 +413,7 @@ class CloudModule(Module):
     def _account(self) -> str:
         if self.binding.bound:
             return "Set up"
-        return "Held by its home" if self.held else "Not set up"
+        return "Held by its home" if self.binding.held else "Not set up"
 
     # ---- the catalogue ----
 
@@ -684,7 +687,7 @@ class CloudModule(Module):
         while True:
             status = await self.link.status()
             said = (status.bound, status.held)
-            if status.bound is not None and said != (self.binding.bound, self.held):
+            if status.bound is not None and said != (self.binding.bound, self.binding.held):
                 await self._bind(status.bound, status.held)
             if (status.online, status.update_required) == (self.online, self.update_required):
                 continue
@@ -708,18 +711,23 @@ class CloudModule(Module):
         self.log.info("the robot has its identity: it can have the cloud and set-up")
         self.settings.change("cloud.robot", value=self.robot_id, help=None)
         await self.link.identify(self.identity)
-        self.bus.publish(BindingChanged(self.robot_id, self.binding.bound, self.held))
+        self._tell_binding()
 
     # ---- set-up ----
 
     async def _keep(self) -> None:
-        """Save the binding. If it cannot be saved, the robot goes on with it in memory."""
-        if self.resetting or self.resets.pending:  # erased: nothing of it may come back
-            return
-        try:
-            await self.store.save(self.binding)
-        except OSError as error:
-            self.log.error("cannot keep the robot's binding: %s", error)
+        """Save the binding. If it cannot be saved, the robot goes on with it in memory.
+
+        Saves run in threads: one at a time, in the order they were asked (asyncio.Lock
+        wakes its first waiter), each of the binding as it is once its turn comes, so that
+        the last to land is the binding in memory."""
+        async with self._saving:
+            if self.resetting or self.resets.pending:  # erased: nothing of it may come back
+                return
+            try:
+                await self.store.save(self.binding)
+            except OSError as error:
+                self.log.error("cannot keep the robot's binding: %s", error)
 
     async def _bind(self, bound: bool, held: bool) -> None:
         """The server said that it accepts the robot, no longer knows it, or that its home
@@ -728,8 +736,7 @@ class CloudModule(Module):
         # The Drop In setting goes with the registration: one that the server no longer
         # knows starts from its default, off (Drop In, Its setting).
         drop_in = self.binding.drop_in if bound else None
-        self.binding = replace(self.binding, bound=bound, drop_in=drop_in)
-        self.held = held
+        self.binding = replace(self.binding, bound=bound, drop_in=drop_in, held=held)
         await self._keep()
         self._show_drop_in()
         await self._describe()
@@ -742,7 +749,11 @@ class CloudModule(Module):
             )
         else:
             self.log.warning("the robot's server does not know it: it must be set up")
-        self.bus.publish(BindingChanged(self.robot_id, bound, held))
+        self._tell_binding()
+
+    def _tell_binding(self) -> None:
+        binding, within = self.binding, self.link.asks_again_within
+        self.bus.publish(BindingChanged(self.robot_id, binding.bound, binding.held, within))
 
     async def _on_reset(self, message: Resetting) -> None:
         self.resetting = True
@@ -779,7 +790,9 @@ class CloudModule(Module):
             return
         # Kept with its server, so that every assertion names it from now on, across
         # restarts, until the robot signs another or loses its data (Held for its home).
-        self.binding = Binding(server, False, registration=signed.jti)
+        # A hold stands until the server answers for this registration, as BindingChanged
+        # last told the other modules.
+        self.binding = Binding(server, False, registration=signed.jti, held=self.binding.held)
         await self._keep()
         self._show_drop_in()
         await self._describe()

@@ -30,7 +30,7 @@ from ai_robot.adapters.sim.setup import SimSetupLink, SimSetupRecord
 from ai_robot.adapters.sim.shutdown import SimShutdown
 from ai_robot.adapters.sim.time_zone import SimTimeZone
 from ai_robot.core.bus import Bus, Message, Subscription
-from ai_robot.core.config import ConfigError, protocol_dir
+from ai_robot.core.config import ConfigError, available_profiles, load_config, protocol_dir
 from ai_robot.core.factory import create
 from ai_robot.core.module import ModuleContext, RobotInfo
 from ai_robot.core.setup_session import ATTEMPTS_MOST, JOIN_MOST, AppSession
@@ -54,7 +54,7 @@ from ai_robot.messages import (
 )
 from ai_robot.modules.cloud import CloudModule
 from ai_robot.modules.settings import SettingsModule
-from ai_robot.modules.setup import LINK_LENGTH, SCENE, SetupModule
+from ai_robot.modules.setup import LINK_LENGTH, SCENE, Opened, SetupModule
 from ai_robot.modules.system import SystemModule
 from ai_robot.ports import Binding, SetupKept, SetupRequest
 from ai_robot.ports.network import NetworkState, NetworkStatus
@@ -911,6 +911,78 @@ def test_a_robot_held_and_set_up_again_says_it_connects_before_it_is_held() -> N
     asyncio.run(main())
 
 
+@pytest.mark.parametrize("first", ["bound", "unbound"])
+def test_set_up_that_someone_asked_for_stays_open_once_the_robot_is_held(first: str) -> None:
+    """Asked for while bound, or since it opened by itself while the robot was not bound:
+    the robot that learns that its home holds it keeps it for its window, as a tap keeps
+    it (docs/decisions/0038, decision 2)."""
+
+    async def main() -> None:
+        robot = Robot()
+        async with running(robot):
+            robot.bind(first == "bound")
+            if first == "bound":
+                robot.bus.publish(SetupRequested())
+            code = (await robot.code_shown())["code"]
+            if first == "unbound":
+                robot.bus.publish(SetupRequested())  # asked since it opened by itself
+            await until(lambda: robot.module._why is Opened.ASKED, TIMEOUT)
+            robot.bind(False, held=True)
+            await stays(lambda: robot.link.offered and robot.module.is_open, 0.3)
+            assert robot.module._secret is not None and robot.module._secret.code == code
+
+    asyncio.run(main())
+
+
+def test_set_up_whose_session_runs_stays_open_once_the_robot_is_held() -> None:
+    async def main() -> None:
+        robot = Robot()
+        app = App(robot)
+        async with running(robot):
+            robot.bind(False)
+            session = await app.open((await robot.code_shown())["code"])
+            robot.bind(False, held=True)
+            await stays(lambda: robot.module.is_open, 0.3)
+            assert (await app.ask(session, "info"))["bound"] is False
+
+    asyncio.run(main())
+
+
+def test_a_bind_timeout_within_the_wait_of_a_robot_held_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The screen says that the robot connects, after a registration, for bind_timeout:
+    longer than a robot held waits to ask again, or a person of its home who set it up
+    again could read that it is held (docs/decisions/0037, decision 7). Said once, at
+    cloud's first word, naming the settings."""
+
+    async def main(wait: float | None) -> None:
+        robot = Robot(bind_timeout=1.0)
+        async with running(robot):
+            for _ in range(2):
+                robot.bus.publish(BindingChanged(ROBOT, True, asks_again_within=wait))
+            await until(lambda: robot.module.bound is True, TIMEOUT)
+            await asyncio.sleep(0.05)
+
+    for wait, logged in ((1.0, 1), (0.99, 0), (None, 0)):
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            asyncio.run(main(wait))
+        said = [r for r in caplog.records if "bind_timeout must be longer" in r.getMessage()]
+        assert len(said) == logged, wait
+        assert not said or "reconnect_max" in said[0].getMessage()
+
+
+def test_the_shipped_bind_timeout_outlasts_the_wait_of_a_robot_held(
+    shipped_config: Path,
+) -> None:
+    """config/base.toml and each profile: what docs/decisions/0037's decision 7 rests on."""
+    for profile in available_profiles(shipped_config):
+        table = load_config(profile, shipped_config)
+        bind = table["modules"]["setup"]["bind_timeout"]
+        assert bind > table["ports"]["cloud"]["websocket"]["reconnect_max"], profile
+
+
 def test_the_code_stays_out_of_the_logs(caplog: pytest.LogCaptureFixture) -> None:
     async def main() -> str:
         robot = Robot()
@@ -1034,6 +1106,85 @@ def test_set_up_end_to_end_with_the_cloud_module() -> None:
                     await task
             await module.stop()
             await robot.module.stop()
+
+    asyncio.run(main())
+
+
+@contextlib.asynccontextmanager
+async def with_cloud(
+    robot: Robot, store: SimBindingStore, cloud: SimCloud
+) -> AsyncIterator[CloudModule]:
+    """The setup module and the cloud module, started and run as the application does."""
+    identity = SimIdentity()
+    module = CloudModule(
+        ModuleContext(
+            name="cloud",
+            bus=robot.bus,
+            ports={"cloud": cloud, "identity": identity, "binding": store},
+            robot=RobotInfo(display_name=NAME, kind="robot", model="concept-v0"),
+            log=logging.getLogger("test.cloud"),
+        ),
+        allowed_classes=["informational"],
+        call_timeout=5.0,
+        conversation_backlog=1000,
+    )
+    await identity.open()
+    await robot.module.start()
+    await module.start()
+    robot.bus.publish(LocaleChanged(("vi",), "UTC"))
+    tasks = [asyncio.create_task(robot.module.run()), asyncio.create_task(module.run())]
+    try:
+        yield module
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await module.stop()
+        await robot.module.stop()
+
+
+def test_a_robot_held_before_its_restart_opens_no_set_up_at_its_start() -> None:
+    """The cloud module starts as it does on the robot, with the binding that it kept: the
+    screen says that the robot's home holds it, and set-up stays closed, until its home
+    removes it (docs/decisions/0038, decision 1; docs/decisions/0037, decision 8)."""
+
+    async def main() -> None:
+        robot = Robot()
+        store, cloud = SimBindingStore(bound=False), SimCloud()
+        store.binding = Binding("https://cloud.example", False, registration="r", held=True)
+        cloud.hold()  # its home still holds it
+        async with with_cloud(robot, store, cloud):
+            shown = []
+            while (data := await robot.scene()) != {"state": "held"}:
+                shown.append(data)
+            assert all(data is None for data in shown)
+            await stays(lambda: not robot.link.offered, 0.3)
+            cloud.forget()  # a person of its home removed it
+            await robot.code_shown()
+            assert not store.binding.held
+
+    asyncio.run(main())
+
+
+def test_set_up_that_opened_before_the_robot_learnt_it_is_held_closes() -> None:
+    """A binding that a release before kept says nothing of a hold: set-up opens at the
+    robot's start, as for any robot not bound, and closes once the server says that its
+    home holds it (docs/decisions/0038, decision 2). The hold is kept from then on."""
+
+    async def main() -> None:
+        robot = Robot()
+        store, cloud = SimBindingStore(bound=False), SimCloud()
+        store.binding = Binding("https://cloud.example", False, registration="r")
+        cloud.knows_robot = False  # its first answer, as the binding says
+        async with with_cloud(robot, store, cloud):
+            await robot.code_shown()
+            cloud.knows_robot = True
+            cloud.hold()
+            assert await robot.until("held") == {"state": "held"}
+            assert not robot.link.offered
+            assert store.binding.held
 
     asyncio.run(main())
 
@@ -1299,6 +1450,24 @@ def test_a_bound_robot_on_none_of_its_networks_opens_set_up_by_itself() -> None:
                 SetupChanged(False),
                 SetupChanged(True),
             ]
+
+    asyncio.run(main())
+
+
+def test_set_up_open_on_a_lost_network_is_the_unbound_robot_s_once_it_is_unbound() -> None:
+    """Open on a lost network, then not bound: it is open as for any robot not bound,
+    and closes once the robot learns that its home holds it (docs/decisions/0038)."""
+
+    async def main() -> None:
+        robot = lost_robot()
+        async with running(robot):
+            robot.bind(True)
+            await robot.code_shown()
+            assert robot.module._why is Opened.LOST
+            robot.bind(False)
+            await until(lambda: robot.module._why is Opened.UNBOUND, TIMEOUT)
+            robot.bind(False, held=True)
+            await until(lambda: not robot.module.is_open and not robot.link.offered, TIMEOUT)
 
     asyncio.run(main())
 
@@ -1650,8 +1819,8 @@ def test_set_up_that_opens_by_itself_after_a_request_keeps_the_request_s_window(
             await until(lambda: robot.module.robot_id is not None, TIMEOUT)
             await robot.module._open()
             assert robot.module.is_open
-            await robot.module._open(by_itself=True)
-            assert not robot.module._by_itself
+            await robot.module._open(why=Opened.LOST)
+            assert robot.module._why is Opened.ASKED
             await stays(lambda: robot.link.offered, 2 * LOST)
 
     asyncio.run(main())
