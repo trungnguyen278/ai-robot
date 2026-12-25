@@ -84,10 +84,6 @@ SERVICE_PATH = f"{ROOT}/service0"
 REQUEST_PATH = f"{SERVICE_PATH}/request"
 ANSWER_PATH = f"{SERVICE_PATH}/answer"
 ADVERTISEMENT_PATH = "/ai_robot/advertisement0"
-# Only BlueZ calls them, for the apps it speaks for: a call another program sends is
-# refused, whatever its interface, or none (dbus-fast matches a call without one by its
-# member, _find_message_handler in message_bus.py, dbus-fast 5.2.0).
-OBJECTS = frozenset({ROOT, SERVICE_PATH, REQUEST_PATH, ANSWER_PATH, ADVERTISEMENT_PATH})
 
 DBusStrings = Annotated[list[str], DBusSignature("as")]
 DBusPath = Annotated[str, DBusSignature("o")]
@@ -428,10 +424,16 @@ class BluezSetupLink(SetupLink):
         connection. Only calls and signals that BlueZ sent count, as the bus says who sent
         each."""
         if message.message_type is MessageType.METHOD_CALL:
-            if message.path in OBJECTS and not self._bluez.sent(message):
-                # As GNOME's Bluetooth agent refuses every caller but BlueZ's owner
+            if not self._bluez.sent(message):
+                # Only BlueZ calls set-up's connection, for the apps it speaks for, as
+                # GNOME's Bluetooth agent refuses every caller but BlueZ's owner
                 # (handle_method_call in lib/bluetooth-agent.c, gnome-bluetooth 47.1): the
                 # bus's policy may let another program call, and none speaks for an app.
+                # Refused on every path, whatever its interface, or none: dbus-fast itself
+                # answers Introspect, the Peer methods and GetManagedObjects on any path,
+                # "/" included, with every object and property beneath it, and matches a
+                # call without an interface by its member (_process_message and
+                # _find_message_handler in message_bus.py, dbus-fast 5.2.0).
                 self._refuse(message)
                 return True
             if (message.path, message.interface, message.member) == (

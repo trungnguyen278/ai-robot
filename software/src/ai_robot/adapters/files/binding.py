@@ -32,6 +32,8 @@ class FileBindingStore(BindingStore):
         value: dict[str, object] = {"server": binding.server, "bound": binding.bound}
         if binding.drop_in is not None:  # unset: the file stays as before Drop In
             value["drop_in"] = binding.drop_in
+        if binding.registration is not None:  # none kept: as before the cloud link 3.17
+            value["registration"] = binding.registration
         await asyncio.to_thread(json_file.write, self.path, value)
 
     def _load(self) -> Binding:
@@ -53,4 +55,10 @@ class FileBindingStore(BindingStore):
                 "the Drop In setting in %s is not one: the robot holds its default", self.path
             )
             drop_in = None
-        return Binding(server, bound, drop_in)
+        registration = data.get("registration")  # none in a file of before 3.17
+        if not (registration is None or (isinstance(registration, str) and registration)):
+            # Named nowhere, the value least of all (SEC-5): the robot then names none, and
+            # its home holds it if it named one before, until a person of the home acts.
+            log.error("the registration in %s is not one: the robot names none", self.path)
+            registration = None
+        return Binding(server, bound, drop_in, registration)

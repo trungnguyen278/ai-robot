@@ -63,6 +63,7 @@ from ai_robot.modules.cloud import (
     UNIDENTIFIED,
     UNIDENTIFIED_HELP,
     CloudModule,
+    registration,
 )
 from ai_robot.modules.screen import ScreenModule, capabilities, load_vocabulary
 from ai_robot.ports import (
@@ -739,9 +740,11 @@ def test_a_registration_is_a_jwt_signed_by_the_robots_key() -> None:
             assert claims["nonce"] == "a-challenge-from-the-server"
             assert len(b64url_decode(claims["jti"])) == JTI_BYTES
             assert "iat" not in claims and "exp" not in claims
-            # From now on the robot asks the server it was registered with.
-            assert store.binding == Binding("https://cloud.example", False)
-            assert cloud.server == "https://cloud.example"
+            # From now on the robot asks the server it was registered with, and its
+            # assertions name this registration (the cloud link 3.17).
+            kept = Binding("https://cloud.example", False, registration=claims["jti"])
+            assert store.binding == kept
+            assert (cloud.server, cloud.registration) == ("https://cloud.example", claims["jti"])
 
     asyncio.run(main())
 
@@ -790,6 +793,61 @@ def test_the_server_says_whether_the_robot_is_bound() -> None:
             assert not store.binding.bound
             cloud.recognise()
             assert (await within(bindings.get(), TIMEOUT)).bound
+
+    asyncio.run(main())
+
+
+def test_a_registration_shows_neither_its_token_nor_its_jti() -> None:
+    """Its jti is a held robot's way back, never logged (SEC-5), so neither is in a repr."""
+
+    async def main() -> None:
+        identity = SimIdentity()
+        await identity.open()
+        signed = await registration(identity, "a-challenge", "https://cloud.example")
+        assert signed.jti == jwt.decode(signed.token, options={"verify_signature": False})["jti"]
+        assert signed.jti not in repr(signed) and signed.token not in repr(signed)
+
+    asyncio.run(main())
+
+
+def test_a_robot_that_its_home_holds_keeps_its_server_and_registration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Held, it is not bound, and says why; confirmed, it is bound again (Held for its
+    home). Nothing names the registration but the link."""
+
+    async def main() -> None:
+        bus, cloud = Bus(QUEUE), SimCloud()
+        cloud.knows_robot = False
+        identity = SimIdentity()
+        store = SimBindingStore(bound=False)
+        bindings = bus.subscribe(BindingChanged)
+        module = cloud_module(bus, cloud, store=store, identity=identity)
+        async with running(module):
+            robot = await identity.robot_id()
+            assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, False)
+            answer = await signed(bus, "https://cloud.example")
+            assert answer.registration is not None
+            jti = jwt.decode(answer.registration, options={"verify_signature": False})["jti"]
+            cloud.recognise()
+            assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, True)
+            with caplog.at_level(logging.DEBUG):
+                cloud.hold()  # set up again by someone outside its home
+                held = await within(bindings.get(), TIMEOUT)
+            assert held == BindingChanged(robot, False, held=True)
+            assert store.binding == Binding("https://cloud.example", False, registration=jti)
+            assert module.held and module._account() == "Held by its home"
+            assert not module.online
+            assert "holds it" in caplog.text and jti not in caplog.text  # SEC-5
+            cloud.hold(False)  # a person of its home confirmed it
+            assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, True)
+            assert store.binding == Binding("https://cloud.example", True, registration=jti)
+            assert not module.held and module._account() == "Set up"
+            cloud.hold()
+            assert (await within(bindings.get(), TIMEOUT)).held
+            cloud.forget()  # then removed from its home: no longer held
+            assert await within(bindings.get(), TIMEOUT) == BindingChanged(robot, False)
+            assert module._account() == "Not set up"
 
     asyncio.run(main())
 

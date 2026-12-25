@@ -34,6 +34,7 @@ from ai_robot.adapters.websocket.connection import (
     DROP_IN_SINCE,
     LEAVE_SINCE,
     LOST_DATA_SINCE,
+    NEWER_VERSION,
     NOT_IN_TIME,
     PER_STATE_SINCE,
     PROTOCOL,
@@ -49,7 +50,13 @@ from ai_robot.adapters.websocket.conversations import Conversations
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.adapters.websocket.room import ConversationRoom
 from ai_robot.adapters.websocket.session import MAX_MESSAGE, Session, instant
-from ai_robot.adapters.websocket.tokens import ASSERTION_MOST, NoToken, NotSetUp, access_token
+from ai_robot.adapters.websocket.tokens import (
+    ASSERTION_MOST,
+    Held,
+    NoToken,
+    NotSetUp,
+    access_token,
+)
 from ai_robot.core.checks import count, finite, positive
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema, plain
@@ -221,6 +228,8 @@ class WebSocketCloud(Cloud):
         self.may_listen = True  # whether the robot's microphones are on
         self.identity: Identity | None = None
         self.bound: bool | None = None  # what the server last said of the robot
+        self.held = False  # whether its home holds it (Held for its home)
+        self.registration: str | None = None  # what its assertions name, if anything
         self.update_required = False
         self.session: Session | None = None  # the session, open or to resume
         self.connection: Connection | None = None  # the connection that carries it
@@ -289,8 +298,9 @@ class WebSocketCloud(Cloud):
         self.identity = identity
         self._identified.set()
 
-    async def serve(self, server: str) -> None:
+    async def serve(self, server: str, registration: str | None) -> None:
         self.server = check_url("server", server, ("https", "http"))
+        self.registration = registration
 
     def _stops(self) -> str:
         """Why the robot stops, as its bye says it: to restart into an update that it
@@ -469,7 +479,9 @@ class WebSocketCloud(Cloud):
         """Tell the robot the link's status, if it changed."""
         session = self.session
         if session is None or self.connection is None:
-            status = LinkStatus(False, bound=self.bound, update_required=self.update_required)
+            status = LinkStatus(
+                False, bound=self.bound, held=self.held, update_required=self.update_required
+            )
         else:
             status = LinkStatus(
                 True,
@@ -477,6 +489,7 @@ class WebSocketCloud(Cloud):
                 session.events,
                 conversations=session.conversations,
                 bound=self.bound,
+                held=self.held,
                 update_required=self.update_required,
             )
         if status != self._reported:
@@ -487,8 +500,15 @@ class WebSocketCloud(Cloud):
         """The server said whether it knows the robot."""
         if not bound:
             self._left()  # a refused token too ends a leave (leave)
-        if bound != self.bound:
-            self.bound = bound
+        if (bound, False) != (self.bound, self.held):
+            self.bound, self.held = bound, False
+            self._report()
+
+    def _hold_for_home(self) -> None:
+        """The robot's home holds it: not bound, until a person of that home sets it up
+        again or confirms it. Still in its home, so a leave goes on (Held for its home)."""
+        if (self.bound, self.held) != (False, True):
+            self.bound, self.held = False, True
             self._report()
 
     def _needs_update(self, why: str) -> None:
@@ -521,6 +541,8 @@ class WebSocketCloud(Cloud):
         except NotSetUp as error:
             self._known(False)
             self._out_of_reach(error)
+        except Held:
+            self._hold_for_home()
         except Refused as refused:
             if refused.status == 410:
                 self._needs_update("the cloud no longer speaks this version of the link")
@@ -539,9 +561,9 @@ class WebSocketCloud(Cloud):
             self._failures, self._outage = 0, False
         else:
             self._failures += 1
-        await self._pause(
-            wait, self._long_wait() if self.update_required else self._backoff(self._failures)
-        )
+        # Asking sooner cannot lift an update's need or a hold: each waits in the band.
+        banded = self.update_required or self.held
+        await self._pause(wait, self._long_wait() if banded else self._backoff(self._failures))
 
     def _out_of_reach(self, error: BaseException) -> None:
         """Log a failure to connect, once for each outage."""
@@ -575,8 +597,9 @@ class WebSocketCloud(Cloud):
         """The wait before each attempt of a robot that the cloud refused, until its
         software changes: drawn anew each time between half of ``reconnect_max`` and
         ``reconnect_max``, never near zero, since trying sooner cannot succeed (Update
-        required: AWS's "equal jitter"). Also the wait after an error that the link does
-        not expect, which every robot of a release may meet at once."""
+        required: AWS's "equal jitter"). So too for a robot that its home holds, until a
+        person of that home acts (Held for its home). Also the wait after an error that the
+        link does not expect, which every robot of a release may meet at once."""
         return random.uniform(self.reconnect_max / 2, self.reconnect_max)
 
     async def _connect(self) -> Ending:
@@ -590,6 +613,7 @@ class WebSocketCloud(Cloud):
             self._token_schema,
             self.connect_timeout,
             self.assertion_lifetime,
+            self.registration,
         )
         self._known(True)
         try:
@@ -804,6 +828,9 @@ class WebSocketCloud(Cloud):
             return 0.0  # lost: the next connection resumes the session
         await self._forget()
         if not ending.by_cloud:
+            return 0.0
+        if ending.reason == NEWER_VERSION:  # nothing went wrong: a session of 3.18 follows
+            log.info("the cloud ended an older session: the robot opens one of %s", PROTOCOL)
             return 0.0
         log.warning("the cloud ended the session: %s", ending.reason)
         if ending.reason in ("revoked", "left"):

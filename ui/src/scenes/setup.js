@@ -12,7 +12,10 @@
    - `unavailable`: the robot cannot be set up, since a part inside it is not
      responding (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7). It stays on
      a robot that is not set up, out of service until that part responds, and shows for a
-     few seconds on one that is, when its owner asks for set-up.
+     few seconds on one that is, when its owner asks for set-up;
+   - `held`: the robot's home holds it, as after a set-up by someone outside that home:
+     it belongs to a home, a person there confirms or removes it in their app, a factory
+     reset makes it a new robot, and a tap opens set-up (docs/decisions/0037-held-for-its-home.md).
    An unknown state reads as `closed`; a code or a link that is not one shows dashes
    or an empty frame. The QR code is drawn dark on light, without glow, so that
    cameras read it. Its words are the catalogs' (catalog.js), each given its room. */
@@ -24,7 +27,7 @@ import { BACKGROUND, rgba } from '../tones.js';
 import { clip, digits, text } from '../text.js';
 import { CORNER, cached, spinner } from './kit.js';
 
-export const STATES = Object.freeze(['code', 'connected', 'connecting', 'closed', 'unavailable']);
+export const STATES = Object.freeze(['code', 'connected', 'connecting', 'closed', 'unavailable', 'held']);
 export const CODE_LENGTH = 8; // digits, as in the protocol's vocabulary
 export const DISCRIMINATOR_LENGTH = 4;
 export const LINK_LENGTH = 256; // characters, as in the protocol's vocabulary
@@ -102,17 +105,21 @@ const WORDS = {
   connected: 'setup.connected',
   connecting: 'setup.connecting',
 };
-// What, why, then what to do: a note that stands out.
-const UNAVAILABLE = [
-  'setup.unavailable.title',
-  'setup.unavailable.why',
-  'setup.unavailable.act',
-  'setup.unavailable.service',
-];
+// Notes, a title then its lines: what, why, then what to do.
+const NOTES = {
+  unavailable: [
+    'setup.unavailable.title',
+    'setup.unavailable.why',
+    'setup.unavailable.act',
+    'setup.unavailable.service',
+  ],
+  held: ['setup.held.title', 'setup.held.home', 'setup.held.reset', 'setup.held.act'],
+};
 
 const state = (data) => (STATES.includes(data.state) ? data.state : 'closed');
 
 export default {
+  // A fault stands out; a hold is no fault of the robot's.
   tone: (data) => (state(data) === 'unavailable' ? 'orange' : 'cyan'),
   slot: CORNER,
   example: { state: 'code', code: '12345678', discriminator: '3F7A', link: 'setup:2:3F7A:12345678' },
@@ -123,8 +130,8 @@ export default {
       drawCode(ctx, data, alpha, pixels, catalog);
       return;
     }
-    if (now === 'unavailable') {
-      const [title, ...lines] = UNAVAILABLE;
+    if (NOTES[now]) {
+      const [title, ...lines] = NOTES[now];
       ctx.globalAlpha = alpha;
       text(ctx, catalog.text(title), -10, -28, 22, { weight: 600, room: ROOM });
       ctx.globalAlpha = alpha * 0.65;

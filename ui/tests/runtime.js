@@ -404,6 +404,11 @@ function checkSceneText() {
     .every((words) => unavailable.includes(words)), 'setup', `out of service, it says ${unavailable}`);
   check(sceneTone(SCENES.setup, { state: 'unavailable' }) === 'orange'
     && sceneTone(SCENES.setup, { state: 'closed' }) === 'cyan', 'setup', 'out of service must stand out');
+  // A robot that its home holds says so, and the ways out (docs/decisions/0037).
+  const held = joined('setup', { state: 'held' });
+  check(['I belong to a home', 'confirm or remove me in the app', 'A factory reset', 'Tap to set me up again']
+    .every((words) => held.includes(words)), 'setup', `held, it says ${held}`);
+  check(sceneTone(SCENES.setup, { state: 'held' }) === 'cyan', 'setup', 'a hold is no fault');
 
   const tea = 'Tea time 🍵🍵🍵🍵';
   check(clip(tea, 12) === 'Tea time 🍵🍵🍵' && !/[\uD800-\uDBFF]$/.test(clip(tea, 11)), 'text',

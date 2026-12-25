@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, TypeVar
 
 from ai_robot.core.bus import Message, Subscription
@@ -120,20 +120,32 @@ DROP_IN_OFF = Setting(
 )
 
 
-async def registration(identity: Identity, challenge: str, server: str) -> str:
+@dataclass(frozen=True, slots=True)
+class Registration:
+    """A registration the robot signed: ``token``, the JWT that the app relays, and
+    ``jti``, its identifier, which the robot keeps for its assertions (platform/protocols/
+    setup/README.md, The registration). Neither is logged, nor shown in a ``repr``
+    (SEC-5): a held robot's way back rests on the ``jti``."""
+
+    token: str = field(repr=False)
+    jti: str = field(repr=False)
+
+
+async def registration(identity: Identity, challenge: str, server: str) -> Registration:
     """The robot's registration with ``server`` for ``challenge``: a JWT signed with
     ES256 by its key, which carries the public key (platform/protocols/setup/README.md)."""
     robot = await identity.robot_id()
     header = {"alg": "ES256", "typ": REGISTRATION_TYPE, "jwk": dict(await identity.public_key())}
+    jti = jwt_id()
     claims = {
         "iss": robot,
         "sub": robot,
         "aud": server,
         "nonce": challenge,
-        "jti": jwt_id(),
+        "jti": jti,
     }
     signed = f"{b64url_json(header)}.{b64url_json(claims)}"
-    return f"{signed}.{b64url(await identity.sign(signed.encode('ascii')))}"
+    return Registration(f"{signed}.{b64url(await identity.sign(signed.encode('ascii')))}", jti)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +206,12 @@ class CloudModule(Module):
       ``RegistrationSigned``), then asks the server it names for the robot's tokens. The
       robot is bound once that server accepts it, and unbound when the server no longer
       knows it; ``binding`` keeps that across restarts, and ``BindingChanged`` tells the
-      other modules (platform/protocols/setup/README.md).
+      other modules (platform/protocols/setup/README.md). ``binding`` also keeps the
+      ``jti`` of the registration that the robot signed last, which its assertions name;
+      a server that holds the robot for its home, for a registration that its home did
+      not bind, leaves it unbound and held, with its server and that ``jti``, until a
+      person of the home sets it up again or confirms it (platform/protocols/cloud/
+      README.md, Held for its home).
     - Settings (docs/decisions/0016): one switch for each safety class, which the owner
       changes at the robot only (SEC-9). The owner's choices apply before the first
       session; ``allowed_classes`` is what they are as shipped.
@@ -251,6 +268,7 @@ class CloudModule(Module):
         self.update: UpdateState | None = None  # the robot's updates, once told
         self.setup: SetupState | None = None  # whether set-up is open, once told
         self.online = False
+        self.held = False  # whether the robot's home holds it, as the server last said
         self.update_required = False
         self._calls: dict[str, asyncio.Task[None]] = {}  # call id -> the task answering it
         self._results: dict[str, asyncio.Future[CapabilityResult]] = {}
@@ -302,7 +320,7 @@ class CloudModule(Module):
         self.settings.offer()
         if self.binding.server is not None:
             try:
-                await self.link.serve(self.binding.server)
+                await self.link.serve(self.binding.server, self.binding.registration)
             except ValueError as error:
                 self.log.error("the robot's server cannot be used: %s", error)
         self.bus.publish(BindingChanged(self.robot_id, self.binding.bound))
@@ -390,7 +408,9 @@ class CloudModule(Module):
         return allow
 
     def _account(self) -> str:
-        return "Set up" if self.binding.bound else "Not set up"
+        if self.binding.bound:
+            return "Set up"
+        return "Held by its home" if self.held else "Not set up"
 
     # ---- the catalogue ----
 
@@ -663,8 +683,9 @@ class CloudModule(Module):
     async def _follow_status(self) -> None:
         while True:
             status = await self.link.status()
-            if status.bound is not None and status.bound != self.binding.bound:
-                await self._bind(status.bound)
+            said = (status.bound, status.held)
+            if status.bound is not None and said != (self.binding.bound, self.held):
+                await self._bind(status.bound, status.held)
             if (status.online, status.update_required) == (self.online, self.update_required):
                 continue
             if status.online != self.online:
@@ -687,7 +708,7 @@ class CloudModule(Module):
         self.log.info("the robot has its identity: it can have the cloud and set-up")
         self.settings.change("cloud.robot", value=self.robot_id, help=None)
         await self.link.identify(self.identity)
-        self.bus.publish(BindingChanged(self.robot_id, self.binding.bound))
+        self.bus.publish(BindingChanged(self.robot_id, self.binding.bound, self.held))
 
     # ---- set-up ----
 
@@ -700,21 +721,28 @@ class CloudModule(Module):
         except OSError as error:
             self.log.error("cannot keep the robot's binding: %s", error)
 
-    async def _bind(self, bound: bool) -> None:
-        """The server said that it accepts the robot, or no longer knows it."""
+    async def _bind(self, bound: bool, held: bool) -> None:
+        """The server said that it accepts the robot, no longer knows it, or that its home
+        holds it: not bound then, keeping its server and its registration, so that a person
+        of that home at hand can set it up again, or confirm it (Held for its home)."""
         # The Drop In setting goes with the registration: one that the server no longer
         # knows starts from its default, off (Drop In, Its setting).
         drop_in = self.binding.drop_in if bound else None
-        self.binding = Binding(self.binding.server, bound, drop_in)
+        self.binding = replace(self.binding, bound=bound, drop_in=drop_in)
+        self.held = held
         await self._keep()
         self._show_drop_in()
         await self._describe()
         self.settings.update("cloud.account", self._account())
         if bound:
             self.log.info("the robot's server accepts it: it is set up")
+        elif held:
+            self.log.warning(
+                "the robot's home holds it: it serves no one until a person there acts"
+            )
         else:
             self.log.warning("the robot's server does not know it: it must be set up")
-        self.bus.publish(BindingChanged(self.robot_id, bound))
+        self.bus.publish(BindingChanged(self.robot_id, bound, held))
 
     async def _on_reset(self, message: Resetting) -> None:
         self.resetting = True
@@ -749,13 +777,15 @@ class CloudModule(Module):
             self.log.exception("the robot could not sign its registration")
             refuse("identity", f"the robot could not sign: {type(error).__name__}")
             return
-        self.binding = Binding(server, False)
+        # Kept with its server, so that every assertion names it from now on, across
+        # restarts, until the robot signs another or loses its data (Held for its home).
+        self.binding = Binding(server, False, registration=signed.jti)
         await self._keep()
         self._show_drop_in()
         await self._describe()
-        await self.link.serve(server)
+        await self.link.serve(server, signed.jti)
         self.log.info("the robot signed its registration")
-        self.bus.publish(RegistrationSigned(request.request, signed))
+        self.bus.publish(RegistrationSigned(request.request, signed.token))
 
     # ---- conversations ----
 

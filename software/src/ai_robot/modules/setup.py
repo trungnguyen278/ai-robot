@@ -111,11 +111,14 @@ class SetupModule(Module):
     (platform/protocols/setup/README.md).
 
     - **When.** Set-up opens when the robot is unbound, as ``cloud`` says
-      (``BindingChanged``): at start, or when the server stops accepting it. It also
-      opens when someone asks: from the settings (``setup.start``), on two presses of the
-      power button (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md),
-      or from the app through the cloud (``SetupOpenRequested``); and, while the robot is
-      unbound, on a tap on the screen. It closes after ``window`` seconds without a
+      (``BindingChanged``): at start, or when the server stops accepting it, but for one
+      that its home holds (platform/protocols/cloud/README.md, Held for its home): the
+      screen says so once set-up has ended, after ``bind_timeout`` past a registration,
+      within which a person of the home relays it. It also opens when someone asks: from
+      the settings (``setup.start``), on two presses of the power button
+      (``SetupRequested``, docs/decisions/0033-set-up-from-the-power-button.md), or from
+      the app through the cloud (``SetupOpenRequested``); and, while the robot is unbound,
+      held or not, on a tap on the screen. It closes after ``window`` seconds without a
       session, when the app finishes, or after ``attempts`` failed attempts. One set-up,
       however it opened: a request while it is open keeps its code, and ``cloud`` hears
       whether it is open (``SetupChanged``), which the app shows.
@@ -236,6 +239,7 @@ class SetupModule(Module):
         self._schema: SetupSchema | None = None
         self.robot_id: str | None = None
         self.bound: bool | None = None  # None until cloud says
+        self.held_for_home = False  # its home holds it, as cloud says (Held for its home)
         self.unidentified = False  # cloud said that the robot has no identity
         self.is_open = False
         self._deadline = 0.0  # when set-up closes, if no session runs
@@ -449,6 +453,8 @@ class SetupModule(Module):
             }
         elif self.bound is False and self._connecting_until is not None:
             data = {"state": "connecting"}
+        elif self.bound is False and self.held_for_home:
+            data = {"state": "held"}  # once set-up has ended (Held for its home)
         elif self.bound is False:
             data = {"state": "closed"}
         else:
@@ -460,7 +466,7 @@ class SetupModule(Module):
             self.bus.publish(SceneRequest(self.name, None))
         else:
             # Set-up going on keeps the robot awake; the scene of a robot not set up does not.
-            awake = data["state"] not in ("closed", "unavailable")
+            awake = data["state"] not in ("closed", "held", "unavailable")
             self.bus.publish(
                 SceneRequest(
                     self.name, SCENE, data, priority=ScreenPriority.ALERT, keep_awake=awake
@@ -473,14 +479,18 @@ class SetupModule(Module):
         while True:
             change = await self._bindings.get()
             # Unbound since before: set-up opened then, if the robot had its identity.
-            unbound = self.bound is False and not self.unidentified
+            # A robot that its home held was in a home: removed from it, it opens set-up.
+            unbound = self.bound is False and not self.held_for_home and not self.unidentified
             self.robot_id, self.bound = change.robot, change.bound
+            self.held_for_home = change.held
             self.unidentified = change.robot is None
             if change.bound:
                 self._connecting_until = None
                 if self.is_open and self._session is None:
                     await self._close()
-            elif not unbound:  # unbound now, or with its identity now: set-up opens by itself
+            elif not unbound and not change.held:
+                # Unbound now, or with its identity now: set-up opens by itself. A robot that
+                # its home holds says so instead, and opens set-up when asked, or on a tap.
                 await self._open()
             self._show()
             self._changed.set()  # bound: set-up may open by itself on a lost network

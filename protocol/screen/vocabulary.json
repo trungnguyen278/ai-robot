@@ -49,8 +49,8 @@
       "data": {
         "state": {
           "type": "string",
-          "values": ["code", "connected", "connecting", "closed", "unavailable"],
-          "description": "code: the code and its QR code; connected: an app is setting the robot up; connecting: set up, the robot waits for its server; closed: not set up, a tap opens set-up; unavailable: set-up cannot open, since a part inside the robot is not responding (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7)"
+          "values": ["code", "connected", "connecting", "closed", "unavailable", "held"],
+          "description": "code: the code and its QR code; connected: an app is setting the robot up; connecting: set up, the robot waits for its server; closed: not set up, a tap opens set-up; unavailable: set-up cannot open, since a part inside the robot is not responding (docs/decisions/0026-a-reset-clears-the-tpm.md, decision 7); held: the robot's home holds it, and a tap opens set-up (docs/decisions/0037-held-for-its-home.md)"
         },
         "code": {"type": "string", "max_length": 8, "description": "The set-up code, 8 digits, shown in two groups of four"},
         "discriminator": {"type": "string", "max_length": 4, "description": "4 hexadecimal digits that tell robots in set-up apart"},

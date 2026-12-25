@@ -382,6 +382,7 @@ const sceneWords = (at) => [
   ['setup', { state: 'closed' }, ['setup.closed']],
   ['setup', { state: 'unavailable' },
     ['setup.unavailable.title', 'setup.unavailable.why', 'setup.unavailable.act', 'setup.unavailable.service']],
+  ['setup', { state: 'held' }, ['setup.held.title', 'setup.held.home', 'setup.held.reset', 'setup.held.act']],
   ['reset', { state: 'leaving' }, ['reset.leaving']],
   ['reset', { state: 'erasing' }, ['reset.erasing']],
   ['reset', { state: 'not_left' }, ['reset.not_left.title', 'reset.not_left.why']],

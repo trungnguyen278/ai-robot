@@ -186,7 +186,7 @@ def test_the_server_takes_the_assertions_the_tpm_signs(tpm: str) -> None:
             try:
                 async with aiohttp.ClientSession() as http:
                     token = await access_token(
-                        http, server.url, identity, schema("token_response"), 10.0, 60
+                        http, server.url, identity, schema("token_response"), 10.0, 60, None
                     )
             finally:
                 await server.stop()

@@ -5,7 +5,7 @@ server accepts it (platform/protocols/setup/README.md, The registration)."""
 from __future__ import annotations
 
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 from ai_robot.ports.base import Port
@@ -19,11 +19,18 @@ class Binding:
 
     ``drop_in`` is its owner's Drop In setting, which goes with the registration:
     ``None`` while the robot holds only its default, off (platform/protocols/cloud/
-    README.md, Drop In)."""
+    README.md, Drop In).
+
+    ``registration`` is the ``jti`` of the registration that the robot signed last, which
+    its assertions name from the cloud link 3.17, so that its home knows the set-up that
+    bound it (platform/protocols/cloud/README.md, Held for its home): ``None`` if it keeps
+    none. A held robot's way back rests on it, so it is never logged (SEC-5), nor shown in
+    the binding's ``repr``."""
 
     server: str | None = None
     bound: bool = False
     drop_in: bool | None = None
+    registration: str | None = field(default=None, repr=False)
 
 
 class BindingStore(Port):

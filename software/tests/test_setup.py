@@ -116,9 +116,9 @@ class Robot:
         self.answering = True  # whether the cloud and the system answer at all
         self.locale_requests = self.bus.subscribe(LocaleRequested)
 
-    def bind(self, bound: bool, robot: str | None = ROBOT) -> None:
+    def bind(self, bound: bool, robot: str | None = ROBOT, *, held: bool = False) -> None:
         """Say what cloud says; ``robot`` None: the robot's identity did not open."""
-        self.bus.publish(BindingChanged(robot, bound))
+        self.bus.publish(BindingChanged(robot, bound, held))
 
     async def scene(self) -> Mapping[str, Any] | None:
         """The data of the set-up scene the module asks for next; None when it withdraws."""
@@ -128,7 +128,8 @@ class Robot:
             return None
         assert (request.scene, request.priority) == (SCENE, ScreenPriority.ALERT)
         # Set-up going on keeps the robot awake; a robot not set up may sleep.
-        assert request.keep_awake is (request.data["state"] not in ("closed", "unavailable"))
+        resting = ("closed", "held", "unavailable")
+        assert request.keep_awake is (request.data["state"] not in resting)
         return request.data
 
     async def code_shown(self) -> Mapping[str, Any]:
@@ -866,6 +867,50 @@ def test_a_robot_that_loses_its_binding_opens_set_up() -> None:
     asyncio.run(main())
 
 
+def test_a_robot_that_its_home_holds_says_so_and_opens_set_up_when_asked() -> None:
+    """Held for its home: it does not open set-up by itself, but a tap opens it, so that a
+    person of its home can set it up again; removed from its home, it opens by itself."""
+
+    async def main() -> None:
+        robot = Robot(window=0.2)
+        async with running(robot):
+            robot.bind(True)
+            assert await robot.scene() is None
+            robot.bind(False, held=True)
+            assert await robot.scene() == {"state": "held"}
+            assert not robot.link.offered
+            robot.bus.publish(ScreenTouched(0.5, 0.5))
+            await robot.code_shown()
+            assert await robot.scene() == {"state": "held"}  # its window is up
+            robot.bind(False)  # a person of its home removed it
+            await robot.code_shown()
+
+    asyncio.run(main())
+
+
+def test_a_robot_held_and_set_up_again_says_it_connects_before_it_is_held() -> None:
+    """It registers while held. Its home holds it until the cloud relays the registration,
+    within bind_timeout: until then the screen says that it connects."""
+
+    async def main() -> None:
+        robot = Robot(bind_timeout=0.2)
+        app = App(robot)
+        async with running(robot):
+            robot.bind(False, held=True)
+            assert await robot.scene() == {"state": "held"}
+            robot.bus.publish(SettingPressed("setup.start"))
+            session = await app.open((await robot.code_shown())["code"])
+            assert (await app.ask(session, "info"))["bound"] is False
+            server = "https://cloud.example"
+            registered = await app.ask(session, "register", challenge="c" * 22, server=server)
+            assert registered["registration"] == REGISTRATION
+            await app.ask(session, "finish")
+            await robot.until("connecting")
+            assert await robot.scene() == {"state": "held"}
+
+    asyncio.run(main())
+
+
 def test_the_code_stays_out_of_the_logs(caplog: pytest.LogCaptureFixture) -> None:
     async def main() -> str:
         robot = Robot()
@@ -934,7 +979,7 @@ def test_the_scene_is_in_the_protocol() -> None:
     assert set(scene["data"]) == {"state", "code", "discriminator", "link"}
     assert scene["data"]["link"]["max_length"] == LINK_LENGTH
     assert scene["robot_only"] is True  # the cloud cannot show a code of its own
-    states = {"code", "connected", "connecting", "closed", "unavailable"}
+    states = {"code", "connected", "connecting", "closed", "unavailable", "held"}
     assert set(scene["data"]["state"]["values"]) == states
 
 
@@ -978,7 +1023,9 @@ def test_set_up_end_to_end_with_the_cloud_module() -> None:
             await robot.until("connecting")
             cloud.recognise()  # the app sent the registration: the server knows the robot
             assert await robot.until(None) is None
-            assert store.binding == Binding("https://cloud.example", True)
+            jti = jwt.decode(answer["registration"], options={"verify_signature": False})["jti"]
+            assert store.binding == Binding("https://cloud.example", True, registration=jti)
+            assert cloud.registration == jti  # what its assertions name
         finally:
             for task in tasks:
                 task.cancel()

@@ -32,7 +32,7 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0022](0022-a-removed-robot-keeps-its-data.md) | A robot removed in the app keeps its data: only its own reset erases it (PROV-4) | Accepted | 2026-11-12 |
 | [0023](0023-factory-reset.md) | The factory reset: on the robot's screen, leaving its home first, erased by its image | Accepted; amended by [0025](0025-power-loss.md), [0026](0026-a-reset-clears-the-tpm.md) and [0028](0028-a-second-reset-goes-on.md) | 2026-11-19 |
 | [0024](0024-provisioning-for-development.md) | Setting the robot up on a developer's own cloud, without Bluetooth: `ai-robot provision` | Accepted | 2026-12-03 |
-| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; amended by [0026](0026-a-reset-clears-the-tpm.md), [0029](0029-download-then-install.md) and [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md); revised 2026-12-15, 2026-12-16 and 2026-12-22 | 2026-12-14 |
+| [0025](0025-power-loss.md) | Power loss: the robot always comes back by itself, never at a prompt | Accepted; amended by [0026](0026-a-reset-clears-the-tpm.md), [0029](0029-download-then-install.md) and [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md); revised 2026-12-15, 2026-12-16, 2026-12-22 and 2026-12-25 | 2026-12-14 |
 | [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted; amended by [0027](0027-trials-rehearse-the-reset.md) and [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md); revised 2026-12-16 and 2026-12-22 | 2026-12-15 |
 | [0027](0027-trials-rehearse-the-reset.md) | An update's trial rehearses the reset and judges the TPM by the boot that installed it; a clear once made is owed no more | Accepted | 2026-12-16 |
 | [0028](0028-a-second-reset-goes-on.md) | A second reset goes on; a reset the system refuses changes nothing, and the screen says so | Accepted; revised 2026-12-22 | 2026-12-20 |
@@ -44,3 +44,4 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0034](0034-the-words-of-a-refused-shutdown.md) | A refused shutdown, in words: a notice of the screen's protocol | Accepted | 2026-12-24 |
 | [0035](0035-set-up-on-a-lost-network.md) | Set-up on a lost network and from the app: the robot's side of set-up 2.3 | Accepted | 2026-12-24 |
 | [0036](0036-the-emergency-stop.md) | The emergency stop: a state of the body port, which refuses motion until a person restarts the body | Accepted | 2026-12-25 |
+| [0037](0037-held-for-its-home.md) | Held for its home: the robot names its registration, and serves no one while its home holds it | Accepted | 2026-12-25 |

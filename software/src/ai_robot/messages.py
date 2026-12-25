@@ -404,12 +404,17 @@ class DropInChanged(Message):
 @dataclass(frozen=True, slots=True)
 class BindingChanged(Message):
     """Whether the robot is bound to an owner's account: the server it was registered
-    with accepts it. Published by cloud when it starts, then on every change."""
+    with accepts it. Published by cloud when it starts, then on every change.
+
+    ``held``: the robot's home holds it, and it is not bound, until a person of that home
+    sets it up again or confirms it (platform/protocols/cloud/README.md, Held for its
+    home). Not kept across restarts: the server says it again at each request."""
 
     # The robot's identifier; None while it has none, since its identity did not open: no
     # set-up then, and no cloud (docs/decisions/0026, decision 7).
     robot: str | None
     bound: bool
+    held: bool = False
 
 
 @dataclass(frozen=True, slots=True)

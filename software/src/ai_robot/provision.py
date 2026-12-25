@@ -181,12 +181,12 @@ async def provision(config: Mapping[str, Any], request: Request) -> Outcome:
             log.debug("the robot could not sign its registration", exc_info=True)
             raise Refused(f"the robot's identity cannot sign: {_said(error)}") from None
         # As set-up keeps it: before the cloud has the registration, unbound until the
-        # cloud gives the robot a token.
+        # cloud gives the robot a token, with the registration's jti for its assertions.
         try:
-            await store.save(Binding(server, False))
+            await store.save(Binding(server, False, registration=signed.jti))
         except OSError as error:
             raise Refused(f"cannot keep the robot's binding: {error}") from None
-        device, registered = await api.register(home["id"], signed, app.robot.display_name)
+        device, registered = await api.register(home["id"], signed.token, app.robot.display_name)
         outcome = Outcome(
             robot=await identity.robot_id(),
             home=home["name"],

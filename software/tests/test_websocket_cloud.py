@@ -214,7 +214,8 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             assert cloud.assertions[0]["aud"] == cloud.endpoint
             claims = cloud.assertions[0]
             assert claims["exp"] - claims["iat"] == SETTINGS["assertion_lifetime"]
-            assert said["protocol"] == "3.16"
+            assert "registration" not in claims  # it keeps none: it names none (3.17)
+            assert said["protocol"] == "3.18"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -269,7 +270,7 @@ def test_the_servers_address_is_checked(server: str, allowed: bool) -> None:
         if allowed:
             link = WebSocketCloud(server=server, **SETTINGS)
             assert link.server == server
-            await link.serve("https://other.example")
+            await link.serve("https://other.example", None)
             assert link.server == "https://other.example"
         else:
             with pytest.raises(ValueError, match="server"):
@@ -593,7 +594,7 @@ def test_the_hello_says_how_the_robots_updates_go(
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.16"
+            assert hello["protocol"] == "3.18"
             assert hello["update"] == said
             await side.hello()
             if reported is not None:  # what the hello left out
@@ -1459,6 +1460,44 @@ def test_the_robot_learns_that_it_needs_an_update(
     run(main)
 
 
+def test_a_robot_that_its_home_holds_asks_again_in_a_band_and_serves_no_one(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its assertions name the registration it keeps; held, it is not bound, and it asks
+    again between half of reconnect_max and all of it, not after the backoff; confirmed,
+    it is bound and online again (Held for its home). It never logs the registration."""
+    bands: list[tuple[float, float]] = []
+
+    def uniform(low: float, high: float) -> float:
+        bands.append((low, high))
+        return low
+
+    monkeypatch.setattr(link_module.random, "uniform", uniform)
+
+    async def main() -> None:
+        async with robot_and_cloud(reconnect_first=0.001, reconnect_max=2.0) as (link, cloud):
+            await link.serve(cloud.url, "the-registration-it-signed")
+            with caplog.at_level(logging.DEBUG):
+                side, _ = await connect(link, cloud)
+                assert cloud.assertions[-1]["registration"] == "the-registration-it-signed"
+                cloud.refuse_token = (400, "authorization_pending", {})
+                await side.close()
+                held = await status_where(link, held=True)
+                assert not (held.bound or held.online)
+                refusals = cloud.token_refusals
+                await asyncio.sleep(0.5)
+                assert cloud.token_refusals == refusals  # not before half of reconnect_max
+                assert bands[-1] == (1.0, 2.0)
+                cloud.refuse_token = None  # a person of its home confirmed it
+                side = await cloud.connection()
+                await side.next("hello")
+                await side.hello()
+                await status_where(link, held=False, bound=True, online=True)
+            assert "the-registration-it-signed" not in caplog.text  # SEC-5
+
+    run(main)
+
+
 def test_the_robot_connects_again_after_any_number_of_failures(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1640,6 +1679,30 @@ def test_a_revoked_robot_is_not_set_up_any_more() -> None:
             await side.send({"type": "bye", "reason": "revoked"})
             await status_where(link, online=False, bound=False)
             assert link.session is None
+
+    run(main)
+
+
+def test_a_session_older_than_both_sides_gives_way_to_a_new_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cloud ends a resumed session of an older version with bye newer_version: the
+    robot opens a new session, of its own version, at once; nothing went wrong (3.18)."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, _ = await connect(link, cloud, protocol="3.17")
+            side, hello = await reconnection(cloud, side)
+            assert "resume" in hello
+            await side.hello(resumed=True, received=0, protocol="3.17")
+            await until(lambda: link.connection is not None)
+            with caplog.at_level(logging.INFO):
+                await side.send({"type": "bye", "reason": "newer_version"})
+                side = await cloud.connection()
+                hello = await side.next("hello")
+            assert "resume" not in hello and hello["protocol"] == "3.18"
+            assert "opens one of 3.18" in caplog.text
+            assert not [each for each in caplog.records if each.levelno >= logging.WARNING]
 
     run(main)
 
