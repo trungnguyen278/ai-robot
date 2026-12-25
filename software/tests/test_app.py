@@ -162,7 +162,12 @@ def config(
     tables = {name: {"events": events, **settings.get(name, {})} for name in enabled}
     return {
         "robot": {"display_name": "Robot", "kind": "robot", "model": "concept-v0"},
-        "app": {"shutdown_step_timeout": timeout, "reopen_first": 30.0, "reopen_max": 60.0},
+        "app": {
+            "shutdown_step_timeout": timeout,
+            "bus_queue": 7,  # not the shipped 100, to see that it is used
+            "reopen_first": 30.0,
+            "reopen_max": 60.0,
+        },
         "modules": {"enabled": enabled, **tables},
         "ports": {"lights": {"adapter": "recording", "events": events}},
     }
@@ -458,6 +463,16 @@ def test_the_robots_name_and_the_applications_times_are_required(events: list[st
     shorter = {**settings["app"], "reopen_first": 5.0, "reopen_max": 4.0}
     with pytest.raises(ConfigError, match=r"app\.reopen_max must be at least"):
         App({**settings, "app": shorter}).build()
+    for value in (0, 1.5, "5", True, None):
+        broken = {**settings, "app": {**settings["app"], "bus_queue": value}}
+        with pytest.raises(ConfigError, match=r"app\.bus_queue must be a whole number from 1"):
+            App(broken).build()
+
+
+def test_the_bus_keeps_the_configured_queue(events: list[str]) -> None:
+    app = App(config(events, ["first"]))
+    app.build()
+    assert app.bus.queue == 7
 
 
 def test_errors_while_stopping_are_logged(

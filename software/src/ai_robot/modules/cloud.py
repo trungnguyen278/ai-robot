@@ -279,7 +279,7 @@ class CloudModule(Module):
         self.resetting = False  # a factory reset began: the binding is no longer kept
         self._drop_in_offered = False  # whether the settings show cloud.drop_in
 
-    def _subscribe(self, kind: type[M], maxsize: int = 100) -> Subscription[M]:
+    def _subscribe(self, kind: type[M], maxsize: int | None = None) -> Subscription[M]:
         subscription = self.bus.subscribe(kind, maxsize=maxsize)
         self.subscriptions.append(subscription)
         return subscription

@@ -67,6 +67,9 @@ FAILED = "org.bluez.Error.Failed"
 # BlueZ's answer to a registration it holds already, from the same connection at the same
 # path (match_app in src/gatt-database.c, match_client in src/advertising.c, BlueZ 5.85).
 ALREADY_EXISTS = "org.bluez.Error.AlreadyExists"
+# The answer to a call of set-up's objects that BlueZ did not send: the bus's error for
+# what security does not allow (DBUS_ERROR_ACCESS_DENIED, dbus/dbus-protocol.h, dbus 1.16).
+ACCESS_DENIED = "org.freedesktop.DBus.Error.AccessDenied"
 DEFAULT_MTU = 23  # the ATT MTU until a larger one is exchanged (Bluetooth Core, Vol 3, Part F)
 # BlueZ writes one byte, 0x01, for each confirmation (sock_io_write in src/gatt-database.c).
 CONFIRMATION_BYTES = 1
@@ -81,6 +84,10 @@ SERVICE_PATH = f"{ROOT}/service0"
 REQUEST_PATH = f"{SERVICE_PATH}/request"
 ANSWER_PATH = f"{SERVICE_PATH}/answer"
 ADVERTISEMENT_PATH = "/ai_robot/advertisement0"
+# Only BlueZ calls them, for the apps it speaks for: a call another program sends is
+# refused, whatever its interface, or none (dbus-fast matches a call without one by its
+# member, _find_message_handler in message_bus.py, dbus-fast 5.2.0).
+OBJECTS = frozenset({ROOT, SERVICE_PATH, REQUEST_PATH, ANSWER_PATH, ADVERTISEMENT_PATH})
 
 DBusStrings = Annotated[list[str], DBusSignature("as")]
 DBusPath = Annotated[str, DBusSignature("o")]
@@ -245,7 +252,8 @@ class BluezSetupLink(SetupLink):
 
     Apps are named by their BlueZ device's object path. One connects with its first
     write; it leaves when BlueZ says the device disconnected, when BlueZ or the controller
-    goes away, or when it is dropped. The link acts only on signals that BlueZ sent.
+    goes away, or when it is dropped. The link acts only on calls and signals that BlueZ
+    sent: it refuses another program's calls.
     """
 
     def __init__(self, *, adapter: str, bus: str, confirm_timeout: float) -> None:
@@ -278,6 +286,7 @@ class BluezSetupLink(SetupLink):
         self._changed = asyncio.Event()  # set, then replaced, when a channel comes or an app leaves
         self._events: asyncio.Queue[LinkEvent] = asyncio.Queue()
         self._tasks: set[asyncio.Task[None]] = set()  # started from what BlueZ says
+        self._refused = False  # whether the log told of a call that BlueZ did not send
 
     @property
     def acquired(self) -> bool:
@@ -416,8 +425,15 @@ class BluezSetupLink(SetupLink):
     def _on_message(self, message: Message) -> bool | None:
         """BlueZ asks for a channel; BlueZ comes or goes; or it says what changed: the
         managers it offers on the controller, whether the controller is on, or a device's
-        connection. Only signals that BlueZ sent count, as the bus says who sent each."""
+        connection. Only calls and signals that BlueZ sent count, as the bus says who sent
+        each."""
         if message.message_type is MessageType.METHOD_CALL:
+            if message.path in OBJECTS and not self._bluez.sent(message):
+                # As GNOME's Bluetooth agent refuses every caller but BlueZ's owner
+                # (handle_method_call in lib/bluetooth-agent.c, gnome-bluetooth 47.1): the
+                # bus's policy may let another program call, and none speaks for an app.
+                self._refuse(message)
+                return True
             if (message.path, message.interface, message.member) == (
                 ANSWER_PATH,
                 CHARACTERISTIC,
@@ -565,6 +581,15 @@ class BluezSetupLink(SetupLink):
         task = start_task(work, "set-up: following BlueZ", log)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def _refuse(self, call: Message) -> None:
+        """Answer ``call``, which BlueZ did not send, with a refusal; the log tells of the
+        first, and not of the caller's words."""
+        assert self._bus is not None
+        self._bus.send(Message.new_error(call, ACCESS_DENIED, "only BlueZ calls set-up"))
+        if not self._refused:
+            self._refused = True
+            log.warning("set-up refused a call that BlueZ did not send, and logs no more of them")
 
     def _acquire(self, request: Message) -> None:
         """Answer ``AcquireNotify``: an app enabled indications. It gets a channel of its

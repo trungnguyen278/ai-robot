@@ -19,6 +19,8 @@ import asyncio
 import logging
 from typing import Generic, TypeVar
 
+from ai_robot.core.checks import count
+
 log = logging.getLogger(__name__)
 
 
@@ -82,9 +84,12 @@ class Subscription(Generic[M]):
 
 
 class Bus:
-    """Delivers each published message to every subscriber of its type."""
+    """Delivers each published message to every subscriber of its type. Each
+    subscription keeps ``queue`` unread messages, unless it asks for another number
+    (``[app] bus_queue`` in the configuration)."""
 
-    def __init__(self) -> None:
+    def __init__(self, queue: int) -> None:
+        self.queue = count("queue", queue)
         self._subscriptions: dict[type[Message], list[Subscription]] = {}
 
     def publish(self, message: Message) -> None:
@@ -94,14 +99,15 @@ class Bus:
         for subscription in self._subscriptions.get(type(message), ()):
             subscription._deliver(message)
 
-    def subscribe(self, kind: type[M], *, maxsize: int = 100) -> Subscription[M]:
+    def subscribe(self, kind: type[M], *, maxsize: int | None = None) -> Subscription[M]:
         """Receive every message of type ``kind`` published from now on.
 
-        ``maxsize`` is how many unread messages are kept before the oldest is dropped.
+        ``maxsize`` is how many unread messages are kept before the oldest is dropped:
+        the bus's ``queue`` unless given.
         """
         if not (isinstance(kind, type) and issubclass(kind, Message)):
             raise TypeError(f"not a bus message type: {kind!r}")
-        subscription = Subscription(self, kind, maxsize)
+        subscription = Subscription(self, kind, self.queue if maxsize is None else maxsize)
         self._subscriptions.setdefault(kind, []).append(subscription)
         return subscription
 

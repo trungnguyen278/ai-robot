@@ -43,7 +43,8 @@ class CloudSide:
     """The cloud's side of one connection of the control channel.
 
     It reads what the robot sends: pings are answered at once (unless ``answer_pings``
-    is off) and kept in ``pings``; ``next`` gives the other messages, in order.
+    is off) and kept in ``pings``, with, in ``pinged_after``, the number of the robot's
+    last message before each; ``next`` gives the other messages, in order.
     ``received`` is the number of the last one the cloud received, and ``sent`` that
     of the last it sent. ``close_code`` is how the connection closed, once it did.
     ``stall`` makes it a cloud that the network no longer reaches.
@@ -62,6 +63,7 @@ class CloudSide:
         self.sent = 0
         self.answer_pings = True
         self.pings: list[dict[str, Any]] = []
+        self.pinged_after: list[int] = []
         self.closed = asyncio.Event()
         self.close_code: int | None = None
         self._messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -100,6 +102,7 @@ class CloudSide:
             self.received = message.get("seq", self.received)
         if message.get("type") == "ping":
             self.pings.append(message)
+            self.pinged_after.append(self.received)
             if self.answer_pings:
                 await self.send({"type": "pong", "received": self.received})
             return

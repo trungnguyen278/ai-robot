@@ -69,7 +69,8 @@ class FakeNetworkManager:
     holds the connection profiles (path -> settings, secrets included), and ``private``
     those another user keeps to themselves; ``ghosts`` are the paths of profiles and
     access points it lists but no longer has, as one gone as it answers. ``stall`` makes
-    joins hang, and ``scan_stuck`` scans that never end; ``scan_looks`` counts the reads
+    joins hang, ``silent`` names methods it never answers, as a NetworkManager that hangs,
+    and ``scan_stuck`` makes scans that never end; ``scan_looks`` counts the reads
     of ``LastScan``; ``leave_after`` names a method after whose answer it leaves the bus, and
     ``exit_after`` one after whose answer it fails every call, as it does while it stops;
     ``calls`` lists the methods called, and ``destinations`` the names each call was sent
@@ -84,6 +85,7 @@ class FakeNetworkManager:
         self.active_point = "/"
         self.last_scan = 1000
         self.stall = False
+        self.silent: set[str] = set()
         self.scan_stuck = False
         self.scan_looks = 0
         self.leave_after: str | None = None
@@ -133,6 +135,8 @@ class FakeNetworkManager:
             return None
         self.calls.append(message.member)
         self.destinations.append(message.destination)
+        if message.member in self.silent:
+            return True
         try:
             if self._exiting:
                 raise Refused(EXITING, "NetworkManager is exiting")

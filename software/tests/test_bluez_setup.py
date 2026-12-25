@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import waiting
-from local_dbus import impersonate, private_bus
+from local_dbus import call_as_stranger, impersonate, private_bus
 from waiting import within
 
 from ai_robot.ports.setup import Connected, Disconnected, LinkEvent, Received
@@ -1009,6 +1009,58 @@ def test_only_bluez_and_the_bus_are_heard(bus: str) -> None:
             assert bluez.registrations == ["-advertisement"]  # it was still registered
             await link.advertise(True)  # the controller is still on
             assert bluez.registrations == ["-advertisement", "advertisement"]
+
+    asyncio.run(main())
+
+
+def test_only_bluez_calls_the_service(bus: str) -> None:
+    """Another program's calls of set-up's objects, by any interface or none, are refused,
+    and reach no app: its fragments are not taken, and the phone keeps its channel."""
+    from dbus_fast import Message, MessageType, Variant
+
+    from ai_robot.adapters.bluez.setup import (
+        ADVERTISEMENT_PATH,
+        ANSWER_PATH,
+        REQUEST_PATH,
+        ROOT,
+        SERVICE_PATH,
+    )
+
+    options = {"device": Variant("o", PHONE), "mtu": Variant("q", 23)}
+    calls = [
+        (REQUEST_PATH, ANSWER[0], "WriteValue", "aya{sv}", [HELLO, options]),
+        (REQUEST_PATH, None, "WriteValue", "aya{sv}", [HELLO, options]),
+        (ANSWER_PATH, ANSWER[0], "AcquireNotify", "a{sv}", [options]),
+        (ADVERTISEMENT_PATH, "org.bluez.LEAdvertisement1", "Release", "", []),
+        (ANSWER_PATH, PROPERTIES, "Get", "ss", ANSWER),
+        (SERVICE_PATH, PROPERTIES, "GetAll", "s", ["org.bluez.GattService1"]),
+        (ROOT, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", []),
+    ]
+
+    async def main() -> None:
+        async with started(bus) as (bluez, link):
+            await connect(bluez, link, PHONE)
+            for path, interface, member, signature, body in calls:
+                reply = await call_as_stranger(
+                    bus,
+                    Message(
+                        destination=link._bus.unique_name,
+                        path=path,
+                        interface=interface,
+                        member=member,
+                        signature=signature,
+                        body=body,
+                    ),
+                )
+                assert reply.message_type is MessageType.ERROR, member
+                assert reply.error_name == "org.freedesktop.DBus.Error.AccessDenied", member
+            with pytest.raises(TimeoutError):
+                await next_event(link, 0.1)
+            assert link.acquired
+            await link.send(PHONE, b"info")
+            assert await bluez.receive(PHONE, TIMEOUT) == b"info"
+            # BlueZ's own calls are still answered.
+            await bluez.call(ANSWER_PATH, PROPERTIES, "Get", "ss", ANSWER)
 
     asyncio.run(main())
 

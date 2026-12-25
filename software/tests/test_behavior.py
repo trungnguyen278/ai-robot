@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import pytest
+from buses import QUEUE
 from waiting import within
 
 from ai_robot.core.bus import Bus, Message, Subscription
@@ -93,7 +94,7 @@ def make(
     sleepy_after_sunset: float = 0.0,
     daylight: Daylight | None = None,
 ) -> tuple[Bus, BehaviorModule]:
-    bus = Bus()
+    bus = Bus(QUEUE)
     module = BehaviorModule(
         context(bus, daylight or FakeDaylight()),
         idle_minutes=idle_minutes,
@@ -251,7 +252,7 @@ def test_nothing_happens_on_a_quiet_day() -> None:
 
 
 def test_settings_are_checked() -> None:
-    ctx = context(Bus(), FakeDaylight())
+    ctx = context(Bus(QUEUE), FakeDaylight())
     good = {"idle_minutes": 5.0, "sleepy_after_sunset": 0.0, **SETTINGS}
     for change, message in [
         ({"sleepy_after_sunset": -1}, "sleepy_after_sunset must be from 0 to 12"),

@@ -29,7 +29,7 @@ from ai_robot.core.jose import b64url, b64url_decode
 from ai_robot.core.spake2plus import ExchangeError, Prover, Verifier, record, stretch
 
 # Fixed by the protocol (platform/protocols/setup/README.md).
-PROTOCOL = "2.3"
+PROTOCOL = "2.5"
 CONTEXT_LABEL = b"ai-platform/setup/2"  # starts the context of the exchange
 KEYS_INFO = b"ai-platform/setup/2 keys"  # HKDF's info for the session keys
 KEY_BYTES = 16  # each side's AES-128-GCM key
@@ -42,6 +42,8 @@ SALT_BYTES = 16
 CODE_DIGITS = 8
 DISCRIMINATOR_DIGITS = 4  # hexadecimal
 SSID_BYTES = 32  # the longest network name (IEEE 802.11)
+JOIN_MOST = 60.0  # seconds: join_timeout's limit, for every answer from reading its request
+ATTEMPTS_MOST = 20  # failed attempts before set-up closes, as Matter's nodes
 
 
 class Refusal(Exception):

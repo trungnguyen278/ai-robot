@@ -8,7 +8,7 @@ import { TAU, clamp } from './math.js';
 import { EYE_SPACING } from './pose.js';
 import { SCENES } from './scenes/index.js';
 import { batteryPercent, boltPath, minute } from './scenes/kit.js';
-import { font } from './text.js';
+import { text } from './text.js';
 import { BACKGROUND, TONES, rgba } from './tones.js';
 
 const GLOW = 5;          // blur of the glow, in face units
@@ -202,7 +202,8 @@ function micOff(ctx, cx, cy, size, colour) {
 
 // The time (faded out by `clockAlpha` while a scene shows its own), the battery and,
 // while the microphones are off, a struck microphone. Each keeps its own place, so
-// that none moves when another changes. The time and the level are the catalog's words.
+// that none moves when another changes. The time and the level are the catalog's words,
+// of any length: each shrinks to the room of its place.
 function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
   const time = catalog.text('status.time', { now: minute(now) });
   const percent = batteryPercent(status);
@@ -211,11 +212,11 @@ function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
   const muted = status.muted === true;
   const ink = rgba(rgb, 0.6);
   const warn = rgba(TONES.red.rgb, 0.85);
-  const clock = (x, y) => {
+  const clock = (x, y, size, align, room) => {
     if (clockAlpha <= 0) return;
     ctx.save();
     ctx.globalAlpha *= clockAlpha;
-    ctx.fillText(time, x, y);
+    text(ctx, time, x, y, size, { weight: 600, align, room });
     ctx.restore();
   };
   ctx.save();
@@ -225,20 +226,23 @@ function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
 
   if (layout.shape === 'round') {
     // The time left of the centre and the battery right of it; the time alone, centred.
-    // The microphone under them.
-    const size = layout.radius * 0.085;
-    const y = layout.cy - layout.radius * 0.8;
+    // The microphone under them. Each text reaches no nearer the edge than a gap, where
+    // the disc is narrowest, at the text's top; the level leaves the bolt its room.
+    const r = layout.radius;
+    const size = r * 0.085;
+    const y = layout.cy - r * 0.8;
     const gap = size * 0.4;
+    const reach = Math.sqrt(r * r - (r * 0.8 + size / 2) ** 2) - gap; // from the centre
+    const boltRoom = size * 0.8; // its gap and its width, as drawn after the level
     if (muted) micOff(ctx, layout.cx, y + size * 1.4, size, warn);
-    ctx.font = font(size, 600);
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = percent === null ? 'center' : 'right';
-    clock(percent === null ? layout.cx : layout.cx - gap, y);
-    if (percent !== null) {
-      ctx.textAlign = 'left';
+    if (percent === null) {
+      clock(layout.cx, y, size, 'center', 2 * reach);
+    } else {
+      clock(layout.cx - gap, y, size, 'right', reach - gap);
       if (low) ctx.fillStyle = warn;
-      ctx.fillText(level, layout.cx + gap, y);
-      if (status.charging) bolt(ctx, layout.cx + gap + ctx.measureText(level).width + size * 0.5, y, size);
+      const room = reach - gap - boltRoom;
+      const width = text(ctx, level, layout.cx + gap, y, size, { weight: 600, align: 'left', room });
+      if (status.charging) bolt(ctx, layout.cx + gap + width + size * 0.5, y, size);
     }
     ctx.restore();
     return;
@@ -248,10 +252,8 @@ function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
   const size = rowH * 0.42;
   const pad = rowH * 0.5;
   const y = rowH / 2;
-  ctx.font = font(size, 600);
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  clock(pad, y);
+  const middle = size; // half the microphone's place, in the middle of the row, and a gap
+  clock(pad, y, size, 'left', layout.width / 2 - middle - pad);
   if (muted) micOff(ctx, layout.width / 2, y, size * 1.1, warn); // in the middle of the row
   if (percent === null) {
     ctx.restore();
@@ -272,12 +274,11 @@ function drawStatus(ctx, layout, status, rgb, catalog, now, clockAlpha) {
   ctx.beginPath();
   ctx.roundRect(bx + inset, y - bh / 2 + inset, (bw - 2 * inset) * (percent / 100), bh - 2 * inset, bh * 0.1);
   ctx.fill();
-  ctx.textAlign = 'right';
   let x = bx - size * 0.45;
   if (status.charging) {
     bolt(ctx, x - size * 0.3, y, size);
     x -= size * 0.85;
   }
-  ctx.fillText(level, x, y);
+  text(ctx, level, x, y, size, { weight: 600, align: 'right', room: x - (layout.width / 2 + middle) });
   ctx.restore();
 }

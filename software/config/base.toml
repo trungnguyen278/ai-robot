@@ -26,6 +26,9 @@ level = "INFO"
 
 [app]
 shutdown_step_timeout = 5.0  # seconds each step of the shutdown may take before it is skipped
+# Unread messages of one type that each subscriber of the bus keeps, unless it asks for
+# another number: one that falls further behind loses the oldest, and the log says so once.
+bus_queue = 100
 # Seconds before a part that did not open, and that the robot runs without, is tried
 # again: its identity (docs/decisions/0026, decision 7). The first wait is short, since a
 # TPM whose driver loads late comes within seconds of the start. It doubles after each
@@ -162,7 +165,7 @@ ended_kept = 16  # conversations remembered once over, so that a late start open
 [modules.setup]
 # Set-up from the app, over Bluetooth LE (platform/protocols/setup/README.md; docs/decisions/0015).
 window = 900.0  # seconds set-up stays open with no session: 15 minutes, Matter's longest
-attempts = 20  # failed attempts with the code after which set-up closes, as in Matter
+attempts = 20  # failed attempts with the code after which set-up closes: Matter's, the most (2.5)
 # Seconds a robot already set up may be on none of its Wi-Fi networks before it opens
 # set-up by itself, and keeps it open until it is on one again: ESPHome's wifi_timeout
 # (platform/protocols/setup/README.md, When set-up is open; docs/decisions/0033, decision 1).
@@ -170,7 +173,9 @@ attempts = 20  # failed attempts with the code after which set-up closes, as in 
 # until someone asks for set-up or a session finishes; at attempts it opens no more by itself.
 network_lost = 90.0
 idle = 120.0  # seconds a session may stay silent before it ends
-join_timeout = 60.0  # seconds joining a Wi-Fi network may take
+# Seconds within which each answer comes, from reading its request: 60 at most (set-up
+# 2.4). Joining a Wi-Fi network may take it all, undoing a failed join included.
+join_timeout = 60.0
 bind_timeout = 120.0  # seconds after set-up the screen waits for the server to accept the robot
 # Seconds the screen says that the robot cannot be set up, when its owner asks for set-up in
 # the settings and its identity did not open: the longest that Material shows a short
@@ -179,8 +184,10 @@ note = 10.0
 # What the QR code holds: {setup} stands for the set-up string. An address around it,
 # once the app has one, lets a phone's camera open the app.
 link = "{setup}"
-registration_timeout = 10.0  # seconds the cloud module has to sign a registration
-configure_timeout = 10.0  # seconds the system module has to take the languages and time zone
+# Seconds the cloud module has to sign a registration, and the system module to take the
+# languages and time zone: no more than join_timeout.
+registration_timeout = 10.0
+configure_timeout = 10.0
 
 [modules.reset]
 # The factory reset, from the settings (docs/decisions/0023-factory-reset.md).
@@ -496,6 +503,11 @@ interface = "wlan0"  # the Wi-Fi interface: the Pi's own
 bus = "system"  # the D-Bus NetworkManager is on; tests give another bus's address
 scan_timeout = 10.0  # seconds a scan for networks may take
 scan_poll = 0.5  # seconds between two looks at whether the scan has ended
+# Seconds of a join's time kept for undoing a failed one, out of set-up's join_timeout:
+# stopping its activation and deleting its new profile. nmcli waits 10 s for each by
+# default (nmcli(1), --wait, read 2026-12-25); both are local calls, which NetworkManager
+# answers in milliseconds. Set-up's join_timeout must be longer, or no join is tried.
+undo_timeout = 10.0
 
 # When the sun rises and sets. "fixed" until the robot's place is known; for the real
 # times, select "solar" in local.toml with the robot's latitude and longitude (see

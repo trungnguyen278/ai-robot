@@ -8,6 +8,7 @@ from collections.abc import Coroutine
 from typing import Any, TypeVar
 
 import pytest
+from buses import QUEUE
 
 from ai_robot.adapters.sim.body import SimBody, SimDriveBase, SimJoints, SimRangeSensor
 from ai_robot.core.bus import Bus
@@ -337,7 +338,7 @@ def motion(robot: SimBody) -> MotionModule:
     return MotionModule(
         ModuleContext(
             name="motion",
-            bus=Bus(),
+            bus=Bus(QUEUE),
             ports={"body": robot, "range": SimRangeSensor(distance=2.0)},
             robot=RobotInfo(display_name="Robot", kind="robot", model="concept-v0"),
             log=logging.getLogger("test"),

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from buses import QUEUE
 from waiting import within
 
 from ai_robot import native
@@ -207,7 +208,7 @@ class Robot:
     def __init__(
         self, echo_cancelled: bool = True, speaker: Speaker | None = None, **changes: Any
     ) -> None:
-        self.bus = Bus()
+        self.bus = Bus(QUEUE)
         self.microphones = Microphones(echo_cancelled)
         self.speaker = speaker or Speaker()
         self.microphones.speaker = self.speaker
@@ -744,7 +745,11 @@ def test_engines_that_take_other_audio_are_refused() -> None:
         "voice_activity": Detector(),
     }
     ctx = ModuleContext(
-        "voice", Bus(), ports, RobotInfo("Robot", "robot", "concept-v0"), logging.getLogger("test")
+        "voice",
+        Bus(QUEUE),
+        ports,
+        RobotInfo("Robot", "robot", "concept-v0"),
+        logging.getLogger("test"),
     )
     with pytest.raises(ValueError, match="Spotter takes"):
         VoiceModule(ctx, **SETTINGS)
