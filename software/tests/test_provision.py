@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import jwt
 import pytest
 from aiohttp import web
 from fake_app_api import FakeAppApi, problem, refusal
@@ -123,9 +124,19 @@ def test_sets_the_robot_up_in_a_new_home(shipped_config: Path, tmp_path: Path) -
             )
             assert api.devices[home["id"]][done.robot]["name"] == config["robot"]["display_name"]
             assert done.robot in cloud.robots  # the cloud link knows its key now
-            assert binding(tmp_path) == {"server": cloud.url, "bound": False}  # as set-up
+            kept = binding(tmp_path)  # as set-up keeps it, with the registration it signed
+            assert kept == {
+                "server": cloud.url,
+                "bound": False,
+                "registration": kept["registration"],
+            }
             assert signed_out(api)
             sent = {path: body for _, path, _, body in api.requests}
+            signed = sent[f"/app/v1/homes/{home['id']}/devices"]["registration"]
+            assert (
+                jwt.decode(signed, options={"verify_signature": False})["jti"]
+                == kept["registration"]
+            )
             assert sent["/app/v1/development/id-tokens"]["display_name"] == "Dev"
             exchange = sent["/app/token"]
             assert (exchange["client_id"], exchange["session_label"]) == (
@@ -154,11 +165,17 @@ def test_the_robot_then_links_to_its_cloud_and_is_bound(
                 side = await cloud.connection(timeout=10)
                 await side.next("hello")
                 assert [each["iss"] for each in cloud.assertions] == [done.robot]
+                registration = binding(tmp_path)["registration"]
+                assert cloud.assertions[0]["registration"] == registration  # 3.17
                 await until(lambda: binding(tmp_path)["bound"], timeout=10)
             finally:
                 stop.set()
                 await robot
-            assert binding(tmp_path) == {"server": cloud.url, "bound": True}
+            assert binding(tmp_path) == {
+                "server": cloud.url,
+                "bound": True,
+                "registration": registration,
+            }
 
     asyncio.run(run())
 

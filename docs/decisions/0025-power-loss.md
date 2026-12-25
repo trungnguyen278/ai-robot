@@ -25,6 +25,8 @@
   - 2026-12-22, for the cloud link 3.12: open question 3 answered by [ai-platform ADR-0023](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0023-a-device-that-lost-its-data.md); no new decision.
     - **A robot bound to a home that sets up again** registers again into that home, which keeps its name, and the cloud gives its owner's update choices back at its `hello`, since it keeps them apart from the robot's defaults; the robot reports a fallback as `rolled_back` (its decisions 1 and 2). Its other settings come from the home at set-up's `configure`, as at its first set-up.
     - **The update record stays readable by the release before** (5): from 3.12's release, its reader requires the fields that every release writes, and reads past those that it does not know, such as 3.12's own: the version that started last and the hold on installs. The releases before read only the fields that they wrote, but none of them runs as a release before on a robot, since the images come with this ADR's follow-up.
+  - 2026-12-25, for the cloud link 3.17: open question 3 answered further by [ai-platform ADR-0032](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0032-a-device-that-lost-its-data-set-up-again.md); no new decision here.
+    - **A robot that lost its data and that someone outside its home sets up** is held for its home: it gets no token, and says so on its screen, until a person of that home sets it up again or confirms it in the app ([ADR-0037](0037-held-for-its-home.md)).
 
 ## Context
 

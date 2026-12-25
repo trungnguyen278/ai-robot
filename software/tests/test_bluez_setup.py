@@ -1014,8 +1014,9 @@ def test_only_bluez_and_the_bus_are_heard(bus: str) -> None:
 
 
 def test_only_bluez_calls_the_service(bus: str) -> None:
-    """Another program's calls of set-up's objects, by any interface or none, are refused,
-    and reach no app: its fragments are not taken, and the phone keeps its channel."""
+    """Another program's calls, on any path, by any interface or none, are refused, and
+    reach no app: its fragments are not taken, and the phone keeps its channel. Above the
+    objects too, where dbus-fast itself would list them with their properties."""
     from dbus_fast import Message, MessageType, Variant
 
     from ai_robot.adapters.bluez.setup import (
@@ -1035,6 +1036,12 @@ def test_only_bluez_calls_the_service(bus: str) -> None:
         (ANSWER_PATH, PROPERTIES, "Get", "ss", ANSWER),
         (SERVICE_PATH, PROPERTIES, "GetAll", "s", ["org.bluez.GattService1"]),
         (ROOT, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", []),
+        ("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", []),
+        ("/ai_robot", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", []),
+        ("/", "org.freedesktop.DBus.Introspectable", "Introspect", "", []),
+        ("/ai_robot", "org.freedesktop.DBus.Introspectable", "Introspect", "", []),
+        ("/", "org.freedesktop.DBus.Peer", "GetMachineId", "", []),
+        ("/elsewhere", "org.freedesktop.DBus.Peer", "Ping", "", []),
     ]
 
     async def main() -> None:
@@ -1059,8 +1066,9 @@ def test_only_bluez_calls_the_service(bus: str) -> None:
             assert link.acquired
             await link.send(PHONE, b"info")
             assert await bluez.receive(PHONE, TIMEOUT) == b"info"
-            # BlueZ's own calls are still answered.
+            # BlueZ's own calls are still answered, above the objects too.
             await bluez.call(ANSWER_PATH, PROPERTIES, "Get", "ss", ANSWER)
+            await bluez.call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", "", [])
 
     asyncio.run(main())
 

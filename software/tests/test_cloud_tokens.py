@@ -20,6 +20,7 @@ from fake_cloud import FakeCloud, schema
 from ai_robot.adapters.sim.identity import SimIdentity
 from ai_robot.adapters.websocket.tokens import (
     MAX_ANSWER,
+    Held,
     NoToken,
     NotSetUp,
     access_token,
@@ -48,9 +49,14 @@ async def server_and_robot(
         await server.stop()
 
 
-async def token(server: FakeCloud, identity: SimIdentity, http: aiohttp.ClientSession) -> str:
+async def token(
+    server: FakeCloud,
+    identity: SimIdentity,
+    http: aiohttp.ClientSession,
+    registration: str | None = None,
+) -> str:
     return await access_token(
-        http, server.url, identity, schema("token_response"), TIMEOUT, LIFETIME
+        http, server.url, identity, schema("token_response"), TIMEOUT, LIFETIME, registration
     )
 
 
@@ -74,7 +80,7 @@ def test_the_assertion_is_a_standard_es256_jwt() -> None:
     async def main() -> None:
         identity = SimIdentity()
         await identity.open()
-        signed = await assertion(identity, "https://cloud.example/device/token", LIFETIME)
+        signed = await assertion(identity, "https://cloud.example/device/token", LIFETIME, None)
         jwk = await identity.public_key()
         header = jwt.get_unverified_header(signed)
         assert header == {"alg": "ES256", "typ": "JWT", "kid": thumbprint(jwk)}
@@ -124,6 +130,8 @@ LATER = "Wed, 21 Oct 2099 07:28:00 GMT"  # beyond the longest wait the protocol 
         (400, "invalid_client", {}, "400, invalid_client", None),
         (401, "invalid_grant", {}, "401, invalid_grant", None),
         (401, "secret-code", {}, "401, another error", None),
+        # Only a 400 with authorization_pending holds it (Held for its home).
+        (401, "authorization_pending", {}, "401, authorization_pending", None),
     ],
 )
 def test_a_refused_token_is_no_reason_to_set_up_again(
@@ -137,6 +145,36 @@ def test_a_refused_token_is_no_reason_to_set_up_again(
             assert type(refused.value) is NoToken
             assert str(refused.value) == f"the server refused the robot's token ({said})"
             assert refused.value.retry_after == wait
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("registration", [None, "the-registration-it-signed"])
+def test_the_assertion_names_the_registration_the_robot_keeps(registration: str | None) -> None:
+    """As ``registration``, since the cloud link 3.17; none if it keeps none, as a robot
+    that lost its data (Tokens from the server)."""
+
+    async def main() -> None:
+        async with server_and_robot() as (server, identity, http):
+            await token(server, identity, http, registration)
+            (claims,) = server.assertions
+            assert claims.get("registration", None) == registration
+            assert ("registration" in claims) == (registration is not None)
+
+    asyncio.run(main())
+
+
+def test_a_robot_that_its_home_holds_is_held() -> None:
+    """``400`` ``authorization_pending``: not a reason to set up again, nor to ask after
+    the server's wait; the link asks again in its band (Held for its home)."""
+
+    async def main() -> None:
+        async with server_and_robot() as (server, identity, http):
+            server.refuse_token = (400, "authorization_pending", {"Retry-After": "7"})
+            with pytest.raises(Held) as held:
+                await token(server, identity, http, "the-registration-it-signed")
+            assert str(held.value) == "the robot's home holds it"
+            assert held.value.retry_after is None
 
     asyncio.run(main())
 

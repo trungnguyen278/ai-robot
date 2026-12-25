@@ -68,6 +68,33 @@ def test_a_file_that_is_not_a_binding_counts_as_none(
     assert "binding" in caplog.text
 
 
+@pytest.mark.parametrize("registration", ["the-registration-it-signed", None])
+def test_the_registration_is_kept_with_the_binding(
+    tmp_path: Path, registration: str | None
+) -> None:
+    """The robot names it in its assertions after a restart; a file of before 3.17 has none."""
+    path = tmp_path / "binding.json"
+    kept = Binding("https://cloud.example", False, registration=registration)
+    asyncio.run(FileBindingStore(path=str(path)).save(kept))
+    assert asyncio.run(FileBindingStore(path=str(path)).load()) == kept
+    assert json.loads(path.read_bytes()).get("registration") == registration
+    assert ("registration" in json.loads(path.read_bytes())) == (registration is not None)
+    assert "the-registration" not in repr(kept)  # SEC-5: never logged
+
+
+@pytest.mark.parametrize("named", ["", 7, ["the-registration-it-signed"]])
+def test_a_registration_that_is_not_one_is_none(
+    tmp_path: Path, named: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The binding stays; the robot names no registration, and the log names no value."""
+    path = tmp_path / "binding.json"
+    path.write_bytes(json.dumps({"server": None, "bound": True, "registration": named}).encode())
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(FileBindingStore(path=str(path)).load()) == Binding(None, True)
+    assert "registration" in caplog.text
+    assert "the-registration-it-signed" not in caplog.text
+
+
 def test_the_path_is_needed() -> None:
     with pytest.raises(ValueError, match="path"):
         FileBindingStore(path="")

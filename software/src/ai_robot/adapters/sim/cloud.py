@@ -71,7 +71,9 @@ class SimCloud(Cloud):
         self._offered = False
         self.identity: Identity | None = None
         self.server: str | None = None  # the server the robot was registered with, if any
+        self.registration: str | None = None  # what its assertions name, if anything
         self.knows_robot = True  # set it to False before the robot starts for one not set up
+        self.holds_robot = False  # whether the robot's home holds it (hold)
         self.answers_leave = True  # set it to False for a leave that gets no outcome
         self.left = False  # whether the robot left its home
         self._requests: asyncio.Queue[Request] = asyncio.Queue()
@@ -84,8 +86,9 @@ class SimCloud(Cloud):
     async def identify(self, identity: Identity) -> None:
         self.identity = identity
 
-    async def serve(self, server: str) -> None:
+    async def serve(self, server: str, registration: str | None) -> None:
         self.server = check_url("server", server, ("https", "http"))
+        self.registration = registration
 
     async def describe(self, device: DeviceInfo) -> None:
         self.device = device
@@ -114,7 +117,7 @@ class SimCloud(Cloud):
         if self.device is not None:
             # A server that does not know the robot, or no longer serves its software, opens
             # no session.
-            self.online = self.knows_robot and not self.update_required
+            self.online = self.knows_robot and not self.holds_robot and not self.update_required
             self._statuses.put_nowait(self._status())
 
     async def request(self) -> Request:
@@ -145,31 +148,41 @@ class SimCloud(Cloud):
 
     def _status(self) -> LinkStatus:
         required = self.update_required
+        bound = self.knows_robot and not self.holds_robot
         if not self.online:
-            return LinkStatus(False, bound=self.knows_robot, update_required=required)
+            return LinkStatus(False, bound=bound, held=self.holds_robot, update_required=required)
         events = frozenset(self.event_kinds)
         return LinkStatus(
-            True, "sim", events, self.conversing, bound=self.knows_robot, update_required=required
+            True, "sim", events, self.conversing, bound=bound, update_required=required
         )
 
     def forget(self) -> None:
         """The server no longer knows the robot, as if its owner revoked it: the session
         ends."""
         self.knows_robot = False
+        self.holds_robot = False  # removed from its home: no hold either
         self.online = False
         self._statuses.put_nowait(self._status())
 
     def recognise(self) -> None:
         """The server knows the robot again, as after set-up: a session opens."""
         self.knows_robot = True
+        self.holds_robot = False  # a set-up by a person of its home lifts a hold
         self.online = True
+        self._statuses.put_nowait(self._status())
+
+    def hold(self, held: bool = True) -> None:
+        """The robot's home holds it, as after a set-up by someone outside that home, or a
+        person of that home confirmed it: the session ends, or opens (Held for its home)."""
+        self.holds_robot = held
+        self.online = self.knows_robot and not held and not self.update_required
         self._statuses.put_nowait(self._status())
 
     def require_update(self, required: bool = True) -> None:
         """The cloud no longer serves the robot's software, or serves it again: the
         session ends with ``update_required``, or opens."""
         self.update_required = required
-        self.online = self.knows_robot and not required
+        self.online = self.knows_robot and not self.holds_robot and not required
         self._statuses.put_nowait(self._status())
 
     async def converse(self, part: RobotPart) -> None:

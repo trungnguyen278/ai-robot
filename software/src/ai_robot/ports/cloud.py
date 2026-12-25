@@ -397,7 +397,12 @@ class LinkStatus:
 
     ``bound`` is what the server last said of the robot when it asked for its tokens:
     ``True`` if it accepts it, ``False`` if it does not know it or revoked it (the robot
-    is not set up), ``None`` if it has not said yet.
+    is not set up), or holds it, ``None`` if it has not said yet.
+
+    ``held``: the robot's home holds it, since the registration that its assertion named,
+    or none, is not the one that bound it. It is not bound, serves no one, and the link
+    asks again only now and then, until a person of that home sets it up again or
+    confirms it (platform/protocols/cloud/README.md, Held for its home).
 
     ``update_required``: the cloud no longer speaks the robot's version of the link, or
     no longer serves its software. The robot needs an update, and the link tries again
@@ -408,6 +413,7 @@ class LinkStatus:
     events: frozenset[str] = frozenset()
     conversations: bool = False
     bound: bool | None = None
+    held: bool = False
     update_required: bool = False
 
 
@@ -449,11 +455,13 @@ class Cloud(Port):
         knows, which may be after ``offer``, or never."""
 
     @abstractmethod
-    async def serve(self, server: str) -> None:
+    async def serve(self, server: str, registration: str | None) -> None:
         """Ask ``server`` for the robot's tokens from now on: the ``ai-cloud`` the
         robot was registered with at set-up (platform/protocols/setup/README.md). Until then, the
-        link asks the server of its own settings. ``ValueError`` for an address the link
-        does not accept."""
+        link asks the server of its own settings. Each assertion names ``registration``,
+        the ``jti`` of the registration that the robot signed last, if it keeps one
+        (platform/protocols/cloud/README.md, Tokens from the server, since 3.17). ``ValueError``
+        for an address the link does not accept."""
 
     @abstractmethod
     async def describe(self, device: DeviceInfo) -> None:
