@@ -16,6 +16,7 @@ from ai_robot import software_version
 from ai_robot.core.checks import positive
 from ai_robot.core.config import platform_dir
 from ai_robot.core.module import Module, ModuleContext
+from ai_robot.core.saves import Saves
 from ai_robot.core.settings import SettingsHost
 from ai_robot.core.setup_session import (
     ATTEMPTS_MOST,
@@ -36,7 +37,7 @@ from ai_robot.core.setup_session import (
     ssid_bytes,
     ssid_fields,
 )
-from ai_robot.core.tasks import Saves, start_task
+from ai_robot.core.tasks import start_task
 from ai_robot.messages import (
     BindingChanged,
     LocaleApplied,
@@ -262,7 +263,7 @@ class SetupModule(Module):
         # In the windows that set-up opened by itself, since someone asked or a session
         # finished: kept across restarts.
         self.lost_failures = 0
-        self._saves = Saves("set-up's count of failed attempts", self.log)  # in order
+        self._saves = Saves(self, "set-up's count of failed attempts")  # in order
         self.on_network: bool | None = None  # None until the network says
         # Since when the robot has been on none of its networks, or since set-up closed on
         # a session's end while it was: None while it is on one.
@@ -283,6 +284,7 @@ class SetupModule(Module):
         self._shown: object = _NOTHING_YET  # what the screen was last asked to show
 
     async def start(self) -> None:
+        self._saves.begin()
         self._schema = await asyncio.to_thread(_load_schema)
         self.lost_failures = (await self.record.load()).failures
         await self._read_network()
@@ -312,6 +314,7 @@ class SetupModule(Module):
             tasks.create_task(self._watch_asks())
             tasks.create_task(self._watch_app_asks())
             tasks.create_task(self._watch_network())
+            tasks.create_task(self._saves.serve())
 
     async def stop(self) -> None:
         self.settings.close()
@@ -321,7 +324,7 @@ class SetupModule(Module):
                 await app
         if self.is_open:
             await self._link("stop the set-up service", self.link.stop())
-        await self._saves.landed()  # the count's last change, as an ask's from the app
+        await self._saves.close()  # the count's last change lands, as an ask's from the app
 
     async def _link(self, what: str, call: Awaitable[None]) -> bool:
         """Ask the link for something. A failure, such as Bluetooth turned off, is logged:
@@ -443,12 +446,11 @@ class SetupModule(Module):
         self.lost_failures = failures
         # Saves run one at a time, in the order they were asked, each of the count as it is
         # once its turn comes, so that the last to land is the count in memory; one whose
-        # caller is cancelled, as at a stop, runs all the same (Saves).
+        # caller is cancelled, as at a stop, runs all the same. None begins once a factory
+        # reset began (Saves).
         await self._saves.run(self._save_count)
 
     async def _save_count(self) -> None:
-        if self._resetting():  # erased: nothing of it may come back
-            return
         try:
             await self.record.save(SetupKept(self.lost_failures))
         except OSError as error:

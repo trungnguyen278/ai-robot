@@ -9,9 +9,9 @@ import logging
 import weakref
 
 import pytest
-from waiting import until, within
+from waiting import until
 
-from ai_robot.core.tasks import Saves, start_task
+from ai_robot.core.tasks import start_task
 
 TIMEOUT = 5.0
 log = logging.getLogger("ai_robot.tests")
@@ -80,57 +80,5 @@ def test_a_task_that_nobody_keeps_is_kept_until_it_ends() -> None:
         await asyncio.sleep(0)  # the turn that runs its callbacks
         gc.collect()
         assert task() is None  # nor is it kept once it ended
-
-    asyncio.run(main())
-
-
-def test_saves_land_in_the_order_asked_though_their_callers_are_cancelled() -> None:
-    """As a save in a thread runs on once begun, one whose caller is cancelled, as at a
-    stop, still runs; the next starts only once it has landed, and runs though its caller
-    is cancelled too; ``landed`` waits for both."""
-
-    async def main() -> None:
-        saves = Saves("a value", log)
-        value, landed = [1], []
-        begun, go = asyncio.Event(), asyncio.Event()
-
-        async def save() -> None:
-            seen = value[0]  # what it saves, read when its turn comes
-            begun.set()
-            if seen == 1:
-                await go.wait()
-            landed.append(seen)
-
-        first = asyncio.create_task(saves.run(save))
-        await within(begun.wait(), TIMEOUT)
-        value[0] = 2
-        second = asyncio.create_task(saves.run(save))
-        await asyncio.sleep(0)  # it waits for its turn
-        first.cancel()
-        second.cancel()
-        go.set()
-        await within(saves.landed(), TIMEOUT)
-        assert landed == [1, 2]
-        for caller in (first, second):
-            with pytest.raises(asyncio.CancelledError):
-                await caller
-
-    asyncio.run(main())
-
-
-def test_a_save_that_fails_fails_its_caller_and_is_logged(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    async def fail() -> None:
-        raise RuntimeError("planted")
-
-    async def main() -> None:
-        saves = Saves("a value", log)
-        with pytest.raises(RuntimeError, match="planted"):
-            await saves.run(fail)
-        await asyncio.sleep(0)  # the turn that runs its callbacks
-        [record] = caplog.records
-        assert (record.name, record.getMessage()) == (log.name, "saving a value failed")
-        await within(saves.landed(), TIMEOUT)  # none left
 
     asyncio.run(main())

@@ -14,6 +14,8 @@ from ai_robot.messages import (
     ResetStage,
     Resetting,
     RestartRequested,
+    SavesBegan,
+    SavesEnded,
     SceneRequest,
     ScreenPriority,
     Setting,
@@ -58,19 +60,27 @@ class ResetModule(Module):
       and stay closed.
     - **Erasing.** It erases even when it could not leave, as it must not depend on the
       network (ETSI EN 303 645, provision 5.11-1); its screen first says, for ``note``
-      seconds, to remove the robot in the app. Then it starts again (``RestartRequested``),
-      or the system restarts it.
-    - **Cut short.** A reset cut short, by a power cut for one, goes on at the next start.
+      seconds, to remove the robot in the app. It erases once no module saves any more
+      (``SavesEnded``), so that nothing comes back. Then it starts again
+      (``RestartRequested``), or the system restarts it.
+    - **A save that does not land** within ``saves_timeout`` seconds stops the robot with an
+      error, and it erases nothing: the save could land after the erase, as nothing stops
+      one that has begun (docs/decisions/0039-the-erase-waits-for-the-saves.md).
+    - **Cut short.** A reset cut short, by a power cut or an error, goes on at the next
+      start.
     """
 
     owns = ("factory_reset",)
     needs = ("cloud",)  # which says whether the robot left its home (HomeLeft)
 
-    def __init__(self, ctx: ModuleContext, *, note: float) -> None:
+    def __init__(self, ctx: ModuleContext, *, note: float, saves_timeout: float) -> None:
         super().__init__(ctx)
         self.note = positive("note", note)
+        self.saves_timeout = positive("saves_timeout", saves_timeout)
         self.reset = self.port("factory_reset", FactoryReset)
         self._left = self.bus.subscribe(HomeLeft)
+        self._saves_began = self.bus.subscribe(SavesBegan)
+        self._saves_ended = self.bus.subscribe(SavesEnded)
         self._bindings = self.bus.subscribe(BindingChanged)
         self.settings = SettingsHost(self)
         self.settings.add(
@@ -107,6 +117,8 @@ class ResetModule(Module):
     async def stop(self) -> None:
         self.settings.close()
         self._left.close()
+        self._saves_began.close()
+        self._saves_ended.close()
         self._bindings.close()
 
     async def _watch_identity(self) -> None:
@@ -139,11 +151,30 @@ class ResetModule(Module):
             self._stage(ResetStage.NOT_LEFT)
             await asyncio.sleep(self.note)
         self._stage(ResetStage.ERASING)
+        await self._wait_for_saves()
         restart = await self.reset.erase()
         if restart is Restart.PROCESS:
             self.bus.publish(RestartRequested())
         else:
             self.log.info("the robot waits for the system to restart it")
+
+    async def _wait_for_saves(self) -> None:
+        """Wait until every module that saves what the reset erases has ended its saves,
+        as each does once a reset began. Past ``saves_timeout``, the robot stops with an
+        error: its process ends only once the save has, and its next start erases before
+        anything saves."""
+        saving: set[str] = set()  # the modules that may still save: each said so as it started
+        while self._saves_began.pending:
+            saving.add((await self._saves_began.get()).owner)
+        try:
+            async with asyncio.timeout(self.saves_timeout):
+                while saving:
+                    saving.discard((await self._saves_ended.get()).owner)
+        except TimeoutError:
+            raise TimeoutError(
+                f"the last saves of {', '.join(sorted(saving))} did not land within "
+                f"{self.saves_timeout:g} s: the robot erases nothing until its next start"
+            ) from None
 
     async def _refuse(self) -> None:
         """Say, for ``note`` seconds, that the robot cannot reset now."""
