@@ -48,6 +48,7 @@ from ai_robot.messages import (
 from ai_robot.modules.updates import STATUS_SETTING, UpdatesModule
 from ai_robot.ports import (
     BatteryStatus,
+    FileUnread,
     Install,
     InstallError,
     InstallState,
@@ -287,8 +288,12 @@ def test_the_simulated_channels_read_what_they_publish() -> None:
         files.publish("stable", [])
         assert await files.read("stable") == ChannelFile("stable", ())
         files.unreadable.add("stable")
+        with pytest.raises(FileUnread):
+            await files.read("stable")
+        files.unreadable.clear()
+        files.refused.add("stable")
         assert await files.read("stable") is None
-        assert files.reads == ["stable", "beta", "stable", "stable"]
+        assert files.reads == ["stable", "beta", "stable", "stable", "stable"]
 
     asyncio.run(main())
 
@@ -531,6 +536,8 @@ def module_for(
         "channel": "stable",
         "automatic": True,
         "check_period": 3600.0,
+        "reread_first": 3600.0,
+        "reread_max": 3600.0,
         "defaults_hold": 3600.0,
         **settings,
     }
@@ -667,6 +674,9 @@ def test_the_highest_release_is_available_whatever_its_place_and_phase() -> None
         ({"channel": "nightly"}, "channel"),
         ({"automatic": 1}, "automatic"),
         ({"check_period": 0.0}, "check_period"),
+        ({"reread_first": 0.0}, "reread_first"),
+        ({"reread_max": float("inf")}, "reread_max"),
+        ({"reread_first": 2.0, "reread_max": 1.0}, "reread_max must not be below reread_first"),
     ],
 )
 def test_the_module_takes_only_settings_it_can_follow(settings: dict[str, Any], match: str) -> None:
@@ -1051,6 +1061,64 @@ def test_a_file_read_for_the_channel_that_the_robot_left_is_not_taken(reading: s
             await asyncio.sleep(0.05)  # the time the reads take to end, and an install to start
             assert module.file is None and module.update.available is None
         assert sim.downloads == []
+
+    asyncio.run(main())
+
+
+def next_answers_at_once(files: Gated) -> asyncio.Event:
+    """Let the answers to the reads that begin from now on come at once, past the one that
+    waits: its gate, which the test opens."""
+    held, files.gate = files.gate, asyncio.Event()
+    files.gate.set()
+    return held
+
+
+@pytest.mark.parametrize("reading", ["check", "install"])
+def test_an_older_answer_that_comes_last_is_not_taken(reading: str) -> None:
+    async def main() -> None:
+        bus, sim = Bus(QUEUE), updater()
+        files = Gated(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        if reading == "check":
+            files.gate.clear()
+        async with running(bus, files, sim) as module:
+            if reading == "install":  # it reads the file again before it installs
+                await until(module, lambda u: u.install is not None)
+                files.gate.clear()
+                reads = len(files.reads)
+                bus.publish(CHARGING)
+                await waiting.until(lambda: len(files.reads) == reads + 1, TIMEOUT)
+            await waiting.until(lambda: files.reads, TIMEOUT)
+            older = next_answers_at_once(files)
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await until(module, lambda u: u.available == NEWEST)
+            older.set()
+            if reading == "check":
+                await asyncio.sleep(0.05)  # the time the older answer would take to be taken
+                assert module.update.available == NEWEST
+            else:
+                await waiting.until(lambda: sim.downloads, TIMEOUT)
+                assert [r.version for r in sim.downloads] == [NEWEST]
+
+    asyncio.run(main())
+
+
+def test_a_file_whose_last_read_failed_is_read_again_though_an_older_answer_comes() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        files = Gated(channels=CHANNELS, releases={"stable": (release(NEWER),), "beta": ()})
+        files.gate.clear()
+        async with running(bus, files, automatic=False, reread_first=0.1) as module:
+            await waiting.until(lambda: files.reads, TIMEOUT)
+            older = next_answers_at_once(files)
+            files.unreadable.add("stable")
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.reads) == 2, TIMEOUT)
+            older.set()
+            assert (await read(module)).available == NEWER
+            files.unreadable.clear()
+            files.publish("stable", [release(NEWER), release(NEWEST)])
+            await until(module, lambda u: u.available == NEWEST)
 
     asyncio.run(main())
 
@@ -2005,23 +2073,168 @@ def test_the_last_change_lands_though_the_robot_stops() -> None:
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("files", [BrokenChannels, SimUpdateChannels])
+@pytest.mark.parametrize(
+    ("files", "why"),
+    [(BrokenChannels, ""), (SimUpdateChannels, ": the simulated file is unreadable")],
+)
 def test_a_file_that_cannot_be_read_changes_nothing(
-    files: type[SimUpdateChannels], caplog: pytest.LogCaptureFixture
+    files: type[SimUpdateChannels], why: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def main() -> None:
         channels = files(channels=CHANNELS, releases={"stable": [release(NEWER)]})
         channels.unreadable.add("stable")
         async with running(Bus(QUEUE), channels) as module:
-            await waiting.until(lambda: channels.reads, TIMEOUT)
+            await waiting.until(lambda: caplog.messages, TIMEOUT)
             assert module.file is None
             assert module.update == UpdateState("stable", True, None, None, CHANNELS, BOTH)
 
     with caplog.at_level(logging.WARNING):
         asyncio.run(main())
-    assert "channel's file cannot be read" in caplog.text or "cannot read the stable" in (
-        caplog.text
-    )
+    assert caplog.messages == ["cannot read the stable channel's file" + why]
+
+
+# ---- a file that could not be read, read again ----
+
+
+class Timed(SimUpdateChannels):
+    """Channels that keep when each read came."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.times: list[float] = []
+
+    async def read(self, channel: str) -> ChannelFile | None:
+        self.times.append(time.monotonic())
+        return await super().read(channel)
+
+    def waits(self) -> list[float]:
+        """The seconds between each read and the next."""
+        return [later - earlier for earlier, later in itertools.pairwise(self.times)]
+
+
+def test_a_file_that_could_not_be_read_is_read_again_soon_then_ever_less_often() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        files = Timed(channels=CHANNELS, releases={"stable": (release(NEWER),)})
+        files.unreadable.add("stable")
+        async with running(bus, files, reread_first=0.002, reread_max=60.0) as module:
+            # Read again 0.002 s later, then 0.004 … 0.512 s after the ninth read.
+            await waiting.until(lambda: len(files.times) >= 9, TIMEOUT)
+            files.unreadable.clear()
+            assert (await read(module)).available == NEWER
+            longest = files.waits()[-1]
+            assert len(files.times) == 10 and longest >= 0.512 / 2
+            # The next time that it cannot read it, it starts again from the first wait.
+            files.unreadable.add("stable")
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.times) >= 12, TIMEOUT)
+            assert files.waits()[10] < longest
+
+    asyncio.run(main())
+
+
+def test_a_file_that_cannot_be_read_is_read_again_as_often_as_its_longest_wait() -> None:
+    async def main() -> None:
+        files = Timed(channels=CHANNELS, releases={"stable": ()})
+        files.unreadable.add("stable")
+        async with running(Bus(QUEUE), files, reread_first=0.01, reread_max=0.02):
+            # Without the longest wait, the twelfth read would come after 20 s.
+            await waiting.until(lambda: len(files.times) >= 12, TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_a_file_read_since_it_could_not_be_is_not_read_again() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        files = channels(release(NEWER))
+        files.unreadable.add("stable")
+        async with running(bus, files, reread_first=0.3) as module:
+            await waiting.until(lambda: files.reads, TIMEOUT)
+            files.unreadable.clear()
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWER)))
+            assert (await read(module)).available == NEWER
+            await asyncio.sleep(0.45)  # past the time that it would read it again
+            assert files.reads == ["stable", "stable"]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("files", [BrokenChannels, SimUpdateChannels])
+def test_a_file_that_the_robot_refuses_waits_for_the_next_check(
+    files: type[SimUpdateChannels],
+) -> None:
+    async def main() -> None:
+        channels = files(channels=CHANNELS, releases={"stable": (release(NEWER),)})
+        channels.refused.add("stable")
+        async with running(Bus(QUEUE), channels, reread_first=0.01):
+            await asyncio.sleep(0.2)
+            assert channels.reads == ["stable"]
+        channels.reads.clear()
+        async with running(Bus(QUEUE), channels, check_period=0.01):
+            await waiting.until(lambda: len(channels.reads) >= 3, TIMEOUT)
+
+    asyncio.run(main())
+
+
+class SlowStable(SimUpdateChannels):
+    """A host whose answer for the stable channel comes once the test opens its gate."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.gate = asyncio.Event()
+        self.asked: list[str] = []  # the channels, as each read began
+
+    async def read(self, channel: str) -> ChannelFile | None:
+        self.asked.append(channel)
+        if channel == "stable":
+            await self.gate.wait()
+        return await super().read(channel)
+
+
+@pytest.mark.parametrize("unreadable", ["stable", "beta"])
+def test_only_the_file_of_the_channel_that_it_follows_is_read_again(unreadable: str) -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        answers = bus.subscribe(UpdatesChanged)
+        files = SlowStable(channels=CHANNELS, releases={"stable": (), "beta": ()})
+        files.unreadable.add(unreadable)
+        async with running(bus, files, reread_first=0.1) as module:
+            await waiting.until(lambda: files.asked == ["stable"], TIMEOUT)
+            await ask(module, answers, "configure", channel="beta")
+            await waiting.until(lambda: files.asked == ["stable", "beta"], TIMEOUT)
+            files.gate.set()  # the channel that it left answers last
+            if unreadable == "beta":
+                await waiting.until(lambda: len(files.asked) >= 4, TIMEOUT)
+                assert files.asked[2:4] == ["beta", "beta"]
+            else:
+                await asyncio.sleep(0.25)
+                assert files.asked == ["stable", "beta"]
+
+    asyncio.run(main())
+
+
+def test_reading_a_file_again_is_no_check() -> None:
+    """A failed install is tried again at the next check, not at the next read."""
+
+    async def main() -> None:
+        bus, sim, files = Bus(QUEUE), updater("download_failed"), channels(release(NEWER))
+        async with running(bus, files, sim, reread_first=0.01) as module:
+            bus.publish(CHARGING)
+            await until(module, lambda u: u.install is not None and u.install.error)
+            files.unreadable.add("stable")
+            reads = len(files.reads)
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.reads) >= reads + 3, TIMEOUT)
+            files.unreadable.clear()
+            files.publish("stable", [release(NEWER), release(NEWEST, model="other")])
+            await waiting.until(lambda: module.file == files.files["stable"], TIMEOUT)
+            assert module.update.install == Install(
+                NEWER, FAILED, None, InstallError.DOWNLOAD_FAILED
+            )
+        assert len(sim.downloads) == 1
+
+    asyncio.run(main())
 
 
 # ---- a robot that lost its data (A device that lost its data, since 3.12) ----

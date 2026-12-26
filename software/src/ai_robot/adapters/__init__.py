@@ -10,6 +10,7 @@ adapters is selected:
 - ``silero/``, with pysilero-vad: voice;
 - ``web/``, with aiohttp: the screen served to a browser;
 - ``websocket/``, with aiohttp: the link to the cloud;
+- ``https/``, with aiohttp: the update channels' files, from their publisher;
 - ``keys/``: keys kept in software;
 - ``tpm/``, with tpm2-pytss: keys in the robot's TPM (the ``tpm`` extra, on Linux);
 - ``files/``: the robot's state in files;
@@ -101,7 +102,10 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.clock:SimClock",
         "timedated": "ai_robot.adapters.timedated.clock:TimedatedClock",
     },
-    "update_channels": {"sim": "ai_robot.adapters.sim.updates:SimUpdateChannels"},
+    "update_channels": {
+        "sim": "ai_robot.adapters.sim.updates:SimUpdateChannels",
+        "https": "ai_robot.adapters.https.channels:HttpsUpdateChannels",
+    },
     "updater": {"sim": "ai_robot.adapters.sim.updates:SimUpdater"},
     "update_record": {
         "sim": "ai_robot.adapters.sim.updates:SimUpdateRecord",

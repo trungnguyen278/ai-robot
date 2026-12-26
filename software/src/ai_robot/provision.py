@@ -25,7 +25,8 @@ from typing import Any
 
 import aiohttp
 
-from ai_robot.adapters.websocket.tokens import read_body
+from ai_robot.adapters.http import read_body
+from ai_robot.adapters.websocket.tokens import MAX_ANSWER
 from ai_robot.app import App
 from ai_robot.core.checks import positive
 from ai_robot.core.config import get_table, platform_dir
@@ -440,7 +441,7 @@ class AppApi:
             ) as response:
                 status = response.status
                 try:
-                    read = read_json(await read_body(response))
+                    read = read_json(await read_body(response, MAX_ANSWER))
                 except ValueError:
                     read = None
         except TimeoutError:

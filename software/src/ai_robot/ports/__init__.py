@@ -106,6 +106,7 @@ from ai_robot.ports.setup import (
 from ai_robot.ports.shutdown import Blocker, Shutdown, ShutdownRefused
 from ai_robot.ports.time_zone import TimeZone
 from ai_robot.ports.updates import (
+    FileUnread,
     Install,
     InstallError,
     InstallFailed,
@@ -193,6 +194,7 @@ __all__ = [
     "EmergencyStopEngaged",
     "EventKind",
     "FactoryReset",
+    "FileUnread",
     "Frame",
     "Hold",
     "Identity",

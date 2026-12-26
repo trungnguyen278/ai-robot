@@ -35,6 +35,7 @@ from ai_robot.messages import (
 from ai_robot.ports.clock import Clock
 from ai_robot.ports.updates import (
     CHOICES,
+    FileUnread,
     Install,
     InstallError,
     InstallFailed,
@@ -85,6 +86,15 @@ def whole_percent(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= WHOLE
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class Reading:
+    """What a read of a channel's file gave: ``number``, its place among the reads, in the
+    order in which they began, and ``file``, or ``None`` if the read failed."""
+
+    number: int
+    file: ChannelFile | None
+
+
 class UpdatesModule(Module):
     """The robot's updates (docs/decisions/0014-updates.md), as the cloud link has them
     (platform/protocols/cloud/README.md, Updates, Update notices, Update requests and
@@ -93,7 +103,9 @@ class UpdatesModule(Module):
     - **It reads the file** of the channel that it follows every ``check_period``, at
       once when the cloud announces a version that it does not know, when its owner
       moves it to another channel, when the cloud requires an update, and before an
-      install starts, but one that the cloud requires. What the file offers, whatever
+      install starts, but one that the cloud requires. One that it could not read, as at
+      its start before its network is up, it reads again soon: ``reread_first`` later,
+      then twice as long after each, up to ``reread_max``. What the file offers, whatever
       its phase, it reports as ``available``.
     - **It installs by itself,** if its owner allows it (``automatic``), the highest
       release that passes and whose phase takes it in, above a version whose install
@@ -138,6 +150,8 @@ class UpdatesModule(Module):
         channel: str,
         automatic: bool,
         check_period: float,
+        reread_first: float,
+        reread_max: float,
         defaults_hold: float,
     ) -> None:
         super().__init__(ctx)
@@ -152,6 +166,10 @@ class UpdatesModule(Module):
         self.default_channel = channel
         self.default_automatic = automatic
         self.check_period = positive("check_period", check_period)
+        self.reread_first = positive("reread_first", reread_first)
+        self.reread_max = positive("reread_max", reread_max)
+        if self.reread_max < self.reread_first:
+            raise ValueError("reread_max must not be below reread_first")
         self.defaults_hold = positive("defaults_hold", defaults_hold)
         self.software = software_version()
         self.kept = Kept()  # the owner's choices and the install, as last kept
@@ -174,6 +192,11 @@ class UpdatesModule(Module):
         self._installing: asyncio.Task[None] | None = None
         self._download: str | None = None  # the version whose download the robot may hold
         self._reads: set[asyncio.Task[Any]] = set()
+        # Reads may be under way at once, each numbered as it began: a slow answer to an
+        # earlier one is an older copy, and may come last.
+        self._begun = 0  # the last read that began
+        self._taken = 0  # the read whose file the robot took last
+        self._unread = asyncio.Event()  # while its channel's file could not be read last
         self._subscriptions: list[Subscription[Any]] = []
         self._requests = self._subscribe(UpdateRequested)
         self._notices = self._subscribe(UpdateNoticed)
@@ -260,6 +283,7 @@ class UpdatesModule(Module):
             )
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._check())
+            tasks.create_task(self._reread())
             tasks.create_task(self._follow(self._requests, self._on_request))
             tasks.create_task(self._follow(self._notices, self._on_notice))
             tasks.create_task(self._follow(self._statuses, self._on_status))
@@ -294,6 +318,19 @@ class UpdatesModule(Module):
             await asyncio.sleep(self.check_period)
             self._checks += 1
 
+    async def _reread(self) -> None:
+        """Read the channel's file again while the last read of it could not be done. It
+        is no check: a failed install waits for the next one (``_failed``), and so does a
+        file that the robot refused (Reading the file)."""
+        while True:
+            await self._unread.wait()
+            wait = self.reread_first
+            while self._unread.is_set():
+                await asyncio.sleep(wait)
+                wait = min(2 * wait, self.reread_max)
+                if self._unread.is_set():  # no other read was done meanwhile
+                    await self._read()
+
     def _read_soon(self, announced: str | None = None) -> None:
         """Read the channel's file now, without holding up what asked for it: after a
         notice of the version ``announced``, if any."""
@@ -303,20 +340,28 @@ class UpdatesModule(Module):
         task.add_done_callback(self._reads.discard)
 
     async def _read(self) -> ChannelFile | None:
-        """Read the channel's file, and choose again from it: the file, once taken."""
-        channel = self.channel
-        file = await self._fetch(channel)
+        """Read the channel's file, and choose again from it: the file, if the robot has
+        one from this read."""
+        reading = await self._fetch(self.channel)
         now = await self._now() if self._holding() else None
         async with self._lock:
-            if file is None or channel != self.channel:
-                return None  # a read that fails changes nothing; nor does another channel's
-            self.file = file
-            self._count_hold(now)
-            self._review()
-            self._publish()
-            self._consider()
-            await self._keep()
-        return file
+            if self._take(reading):
+                self._count_hold(now)
+                self._review()
+                self._publish()
+                self._consider()
+                await self._keep()
+        return reading.file
+
+    def _take(self, reading: Reading) -> bool:
+        """Take the file of ``reading`` as the one that the robot chooses from, and say
+        whether it did: a read that failed changes nothing, nor does one of a channel that
+        the robot left, or one that began before the read taken last."""
+        file = reading.file
+        if file is None or file.channel != self.channel or reading.number < self._taken:
+            return False
+        self.file, self._taken = file, reading.number
+        return True
 
     async def _read_announced(self, version: str) -> None:
         """Read the channel's file after a notice of ``version``, and once more when the
@@ -333,12 +378,23 @@ class UpdatesModule(Module):
         """Whether the file read last lists ``version``."""
         return self.file is not None and any(r.version == version for r in self.file.releases)
 
-    async def _fetch(self, channel: str) -> ChannelFile | None:
+    async def _fetch(self, channel: str) -> Reading:
+        self._begun += 1
+        number = self._begun
+        file, unread = None, False
         try:
-            return await self.files.read(channel)
+            file = await self.files.read(channel)
+        except FileUnread as error:
+            self.log.warning("cannot read the %s channel's file: %s", channel, error)
+            unread = True
         except Exception:
             self.log.exception("cannot read the %s channel's file", channel)
-            return None
+        if number == self._begun:  # the one that says whether to read again
+            if unread:
+                self._unread.set()
+            else:
+                self._unread.clear()
+        return Reading(number, file)
 
     async def _now(self) -> float | None:
         """The time, if the robot's clock is synchronized: ``None`` if it is not, or if
@@ -525,11 +581,10 @@ class UpdatesModule(Module):
         that the cloud requires (Reading the file): with its download, from what the robot
         holds of it, or straight with its write, if the robot holds it whole. The state
         that it started in; ``None`` if it did not start."""
-        file = None if origin is Origin.REQUIRED else await self._fetch(self.channel)
+        reading = None if origin is Origin.REQUIRED else await self._fetch(self.channel)
         held = await self._held(release)
         async with self._lock:
-            if file is not None and file.channel == self.channel:
-                self.file = file
+            if reading is not None and self._take(reading):
                 self._review()
             install = self.kept.install
             started = (

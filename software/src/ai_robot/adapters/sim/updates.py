@@ -12,6 +12,7 @@ from typing import Any
 
 from ai_robot.core.releases import ChannelFile, Release, checked
 from ai_robot.ports.updates import (
+    FileUnread,
     InstallError,
     InstallFailed,
     Kept,
@@ -29,8 +30,9 @@ class SimUpdateChannels(UpdateChannels):
     a release's fields, as a channel file has them (platform/protocols/updates/
     README.md), checked against its schema, so that a release that the file could not
     hold fails the build. A channel that it names, and that ``channels`` does not, fails
-    it too. Tests change a channel's releases (``publish``), make it unreadable, or
-    give its copies a time to go stale, as a cache would."""
+    it too. Tests change a channel's releases (``publish``), make its file one that cannot
+    be read (``unreadable``) or that the robot refuses (``refused``), or give its copies a
+    time to go stale, as a cache would (``stale_in``)."""
 
     def __init__(
         self, *, channels: Sequence[str], releases: Mapping[str, Sequence[Mapping[str, Any]]]
@@ -44,6 +46,7 @@ class SimUpdateChannels(UpdateChannels):
             self.publish(channel, releases.get(channel, ()))
         self.reads: list[str] = []  # the channels it was asked to read, in order
         self.unreadable: set[str] = set()  # channels whose file cannot be read
+        self.refused: set[str] = set()  # channels whose file the robot refuses
         self.stale_in: float | None = None  # how soon a copy goes stale, as a cache says
 
     @property
@@ -53,7 +56,9 @@ class SimUpdateChannels(UpdateChannels):
     async def read(self, channel: str) -> ChannelFile | None:
         self.reads.append(channel)
         if channel in self.unreadable:
-            log.warning("the simulated %s channel's file cannot be read", channel)
+            raise FileUnread("the simulated file is unreadable")
+        if channel in self.refused:
+            log.warning("refused the simulated %s channel's file", channel)
             return None
         return dataclasses.replace(self.files[channel], stale_in=self.stale_in)
 

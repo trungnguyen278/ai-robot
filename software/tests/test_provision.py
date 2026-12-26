@@ -543,13 +543,16 @@ def respond(status: int, body: Any = None, **headers: str) -> Any:
     return lambda: web.json_response(body, status=status, headers=headers)
 
 
+NO_HOMES = b'{"homes": [], "next_page_token": ""}'  # JSON, which may end with white space
+
+
 @pytest.mark.parametrize(
     ("step", "answer", "said"),
     [
         ("homes", respond(307, Location="/elsewhere"), "homes: the cloud redirects (307)"),
         ("nonces", respond(201, {"nonce": "short"}), "nonce: the cloud's answer is not one"),
         ("challenges", respond(201, b"not JSON"), "robot: the cloud's answer is not one"),
-        ("homes", respond(200, b" " * (MAX_ANSWER + 1)), "homes: the cloud's answer is not"),
+        ("homes", respond(200, NO_HOMES.ljust(MAX_ANSWER + 1)), "homes: the cloud's answer is not"),
         ("devices", lambda: problem(409, "device_taken"), HINTS["device_taken"]),
         ("challenges", lambda: problem(403, "role_required"), "(403, role_required): only"),
         ("create", lambda: problem(409, "home_limit_reached"), HINTS["home_limit_reached"]),

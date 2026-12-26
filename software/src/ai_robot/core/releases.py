@@ -23,6 +23,7 @@ from ai_robot.core.data import Schema
 from ai_robot.core.versions import newer
 
 WHOLE = 100  # a release's phase when its file gives none: every device (Phased releases)
+LARGEST_FILE = 4 << 20  # bytes in a channel file at most, the bound included (The channel file)
 
 
 @dataclass(frozen=True, slots=True)
