@@ -179,7 +179,6 @@ class SettingsModule(Module):
             subscription.close()
         self.capabilities.close()
         self.own.close()
-        await self._saves.landed()  # the last choice, as one made just before a stop
 
     @staticmethod
     async def _follow(
