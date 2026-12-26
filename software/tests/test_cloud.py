@@ -942,6 +942,67 @@ def test_the_binding_kept_is_the_last_one_changed() -> None:
     asyncio.run(main())
 
 
+class Landing(SimBindingStore):
+    """Its saves, once begun, run to their end, as ones in a thread do: the first save
+    once ``slow`` is set lands only once ``go`` is; ``landed`` is Drop In in each that has,
+    in the order they landed."""
+
+    def __init__(self, binding: Binding) -> None:
+        super().__init__(bound=binding.bound)
+        self.binding = binding
+        self.slow = False
+        self.saving = asyncio.Event()
+        self.go = asyncio.Event()
+        self.landed: list[bool | None] = []
+        self._landing: set[asyncio.Future[None]] = set()
+
+    async def save(self, binding: Binding) -> None:
+        landing = asyncio.ensure_future(self._land(binding))
+        self._landing.add(landing)
+        await asyncio.shield(landing)
+
+    async def _land(self, binding: Binding) -> None:
+        if self.slow:
+            self.slow = False
+            self.saving.set()
+            await self.go.wait()
+        self.binding = binding
+        self.landed.append(binding.drop_in)
+
+
+def test_the_binding_s_last_change_lands_though_the_robot_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Drop In turned off on the robot while another save lands, just before a stop: that
+    change lands before the module has stopped, or Drop In would be on again at the next
+    start."""
+
+    async def main() -> None:
+        bus, cloud = Bus(QUEUE), SimCloud()
+        store = Landing(Binding(None, True, True))  # Drop In on, as the owner chose
+        talker = DropInTalker(context("voice", bus, {}))
+        module = cloud_module(bus, cloud, store=store)
+        stop = module.stop
+        at_stop: list[bool | None] = []  # what had landed once the module stopped
+
+        async def stopping() -> None:  # its run cancelled already, as the app does
+            store.go.set()  # the save under way lands
+            await stop()
+            at_stop.extend(store.landed)
+
+        monkeypatch.setattr(module, "stop", stopping)
+        async with running(talker, module):
+            await until(lambda: cloud.online and module._drop_in_offered)
+            store.slow = True
+            cloud.configure_drop_in(True)  # the same, saved again
+            await within(store.saving.wait(), TIMEOUT)  # Drop In on is being saved
+            bus.publish(SettingPressed(DROP_IN_SETTING))  # then turned off on the robot
+            await until(lambda: module.binding.drop_in is False)
+        assert at_stop[-2:] == [True, False]  # the save under way, then the last change
+
+    asyncio.run(main())
+
+
 class Mute(SimIdentity):
     """The identity of a TPM that does not answer: it did not open, and fails whatever
     it is asked, which it records."""

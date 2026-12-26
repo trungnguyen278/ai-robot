@@ -15,7 +15,7 @@ from ai_robot.core.data import Schema
 from ai_robot.core.jose import b64url, b64url_json, jwt_id
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
-from ai_robot.core.tasks import start_task
+from ai_robot.core.tasks import Saves, start_task
 from ai_robot.messages import (
     BatteryReport,
     BindingChanged,
@@ -214,7 +214,8 @@ class CloudModule(Module):
       README.md, Held for its home). ``binding`` keeps the hold too, as it keeps that the
       robot is bound, so that set-up knows it from the robot's start
       (docs/decisions/0038-a-held-robot-keeps-its-hold.md). Its saves run one at a time,
-      in the order asked, so that the last to land is the binding in memory.
+      in the order asked, so that the last to land is the binding in memory, and the last
+      lands before the module stops.
     - Settings (docs/decisions/0016): one switch for each safety class, which the owner
       changes at the robot only (SEC-9). The owner's choices apply before the first
       session; ``allowed_classes`` is what they are as shipped.
@@ -262,7 +263,7 @@ class CloudModule(Module):
         self.identity = self.port("identity", Identity)
         self.store = self.port("binding", BindingStore)
         self.binding = Binding()
-        self._saving = asyncio.Lock()  # one save of the binding at a time, in order
+        self._saves = Saves("the robot's binding", self.log)  # one at a time, in order
         self.robot_id: str | None = None  # none until its identity opens
         self.capabilities: dict[str, Offer] = {}  # by name
         self.events: dict[str, tuple[EventKind, Schema]] = {}
@@ -376,6 +377,7 @@ class CloudModule(Module):
         for subscription in self.subscriptions:
             subscription.close()
         self.settings.close()
+        await self._saves.landed()  # the binding's last change, as a Drop In turned off
 
     @staticmethod
     async def _follow(
@@ -718,16 +720,18 @@ class CloudModule(Module):
     async def _keep(self) -> None:
         """Save the binding. If it cannot be saved, the robot goes on with it in memory.
 
-        Saves run in threads: one at a time, in the order they were asked (asyncio.Lock
-        wakes its first waiter), each of the binding as it is once its turn comes, so that
-        the last to land is the binding in memory."""
-        async with self._saving:
-            if self.resetting or self.resets.pending:  # erased: nothing of it may come back
-                return
-            try:
-                await self.store.save(self.binding)
-            except OSError as error:
-                self.log.error("cannot keep the robot's binding: %s", error)
+        Saves run one at a time, in the order they were asked, each of the binding as it is
+        once its turn comes, so that the last to land is the binding in memory; one whose
+        caller is cancelled, as at a stop, runs all the same (``Saves``)."""
+        await self._saves.run(self._save)
+
+    async def _save(self) -> None:
+        if self.resetting or self.resets.pending:  # erased: nothing of it may come back
+            return
+        try:
+            await self.store.save(self.binding)
+        except OSError as error:
+            self.log.error("cannot keep the robot's binding: %s", error)
 
     async def _bind(self, bound: bool, held: bool) -> None:
         """The server said that it accepts the robot, no longer knows it, or that its home

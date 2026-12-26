@@ -1658,6 +1658,65 @@ def test_the_count_kept_is_the_last_one_counted() -> None:
     asyncio.run(main())
 
 
+class LandingRecord(SimSetupRecord):
+    """Its saves, once begun, run to their end, as ones in a thread do: one of a count
+    above zero lands only once let ``go``; ``landed`` is the count in each that has, in
+    the order they landed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.saving = asyncio.Event()
+        self.go = asyncio.Event()
+        self.landed: list[int] = []
+        self._landing: set[asyncio.Future[None]] = set()
+
+    async def save(self, kept: SetupKept) -> None:
+        landing = asyncio.ensure_future(self._land(kept))
+        self._landing.add(landing)
+        await asyncio.shield(landing)
+
+    async def _land(self, kept: SetupKept) -> None:
+        if kept.failures:
+            self.saving.set()
+            await self.go.wait()
+        self.kept = kept
+        self.landed.append(kept.failures)
+
+
+def test_the_count_s_last_change_lands_though_the_robot_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ask from the app counts from zero while a failed attempt's count lands, just
+    before a stop: zero lands before set-up has stopped, or the robot would count on from
+    one."""
+
+    async def main() -> None:
+        record = LandingRecord()
+        robot = lost_robot(attempts=2, record=record)
+        app = App(robot)
+        stop = robot.module.stop
+        at_stop: list[int] = []  # what had landed once set-up stopped
+
+        async def stopping() -> None:  # its run cancelled already, as the app does
+            record.go.set()  # the save under way lands
+            await stop()
+            at_stop.extend(record.landed)
+
+        monkeypatch.setattr(robot.module, "stop", stopping)
+        async with running(robot):
+            robot.bind(True)
+            failing = asyncio.create_task(fail(app, (await robot.code_shown())["code"]))
+            await within(record.saving.wait(), TIMEOUT)  # the count of 1 is being saved
+            robot.bus.publish(SetupOpenRequested(SetupRequest("1:1")))
+            await until(lambda: robot.module.lost_failures == 0, TIMEOUT)
+        failing.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await failing
+        assert at_stop[-2:] == [1, 0]  # the save under way, then the last count
+
+    asyncio.run(main())
+
+
 def test_failures_in_a_request_s_window_do_not_count_as_set_up_s_own() -> None:
     """A request's window spent while the loss lasts closes set-up, which opens by itself
     ``network_lost`` later, with none of them counted."""
