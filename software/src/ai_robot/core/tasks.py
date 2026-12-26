@@ -61,7 +61,7 @@ class Saves:
         task = start_task(self._turn(save), f"saving {self.what}", self.log)
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
-        await asyncio.shield(task)  # cancelled, the caller leaves the save to run
+        await task
 
     async def _turn(self, save: Callable[[], Awaitable[None]]) -> None:
         async with self._turns:
