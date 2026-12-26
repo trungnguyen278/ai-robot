@@ -39,6 +39,8 @@ from ai_robot.messages import (
     ScreenHeld,
     ScreenTouched,
     SettingOffered,
+    SettingRequested,
+    SetupRequested,
 )
 from ai_robot.modules.reset import ACTION, CONFIRM, CONFIRM_UNIDENTIFIED, REFUSED, SCENE
 from ai_robot.modules.screen import SLEEP_SETTING
@@ -267,6 +269,58 @@ def test_news_of_the_home_that_comes_late_is_not_kept(
     monkeypatch.setattr(FileFactoryReset, "erase", erase_then_hear)
     robot = Robot(shipped_config, tmp_path)
     keep(robot.state / "binding.json", {"server": SERVER, "bound": True})
+    robot.build()
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.erase()
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+
+
+def test_a_choice_that_comes_late_is_not_kept(
+    shipped_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A choice made elsewhere comes as the robot is erased, as the languages of a set-up
+    that the reset ended: the settings do not come back (PRIV-6)."""
+    erase = FileFactoryReset.erase
+
+    async def erase_then_choose(reset: FileFactoryReset) -> Restart:
+        restart = await erase(reset)
+        robot.bus.publish(SettingRequested(SLEEP_SETTING, 10))  # a choice as shipped
+        await asyncio.sleep(0.2)
+        return restart
+
+    monkeypatch.setattr(FileFactoryReset, "erase", erase_then_choose)
+    robot = Robot(shipped_config, tmp_path)
+    robot.build()
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.erase()
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+
+
+def test_a_count_that_comes_late_is_not_kept(
+    shipped_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set-up asked for, with two presses of the power button, as the robot is erased: it
+    counts its failed attempts from zero again, and that count does not come back."""
+    erase = FileFactoryReset.erase
+
+    async def erase_then_ask(reset: FileFactoryReset) -> Restart:
+        restart = await erase(reset)
+        robot.bus.publish(SetupRequested())
+        await asyncio.sleep(0.2)
+        return restart
+
+    monkeypatch.setattr(FileFactoryReset, "erase", erase_then_ask)
+    robot = Robot(shipped_config, tmp_path)
+    count = robot.state / "setup.json"
+    robot.table["ports"]["setup_record"]["adapter"] = "file"
+    robot.table["ports"]["setup_record"]["file"]["path"] = str(count)
+    keep(count, {"failures": 1})  # an attempt failed in a window that set-up opened
     robot.build()
 
     async def owner(_: asyncio.Event) -> None:
