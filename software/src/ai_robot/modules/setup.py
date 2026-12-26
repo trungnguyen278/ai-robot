@@ -166,7 +166,7 @@ class SetupModule(Module):
       offers (``LocaleRequested``, ``LocaleApplied``), and tells them (``LocaleChanged``)
       for ``info``.
     - **A factory reset** (``Resetting``) ends set-up and its session, and keeps it
-      closed: the robot starts again as a new one once erased
+      closed, its count no longer kept: the robot starts again as a new one once erased
       (docs/decisions/0023-factory-reset.md).
     - **No identity.** A robot whose identity did not open, as ``cloud`` says, cannot
       sign its registration: set-up does not open, and a robot that is not set up says
@@ -447,6 +447,8 @@ class SetupModule(Module):
         await self._saves.run(self._save_count)
 
     async def _save_count(self) -> None:
+        if self._resetting():  # erased: nothing of it may come back
+            return
         try:
             await self.record.save(SetupKept(self.lost_failures))
         except OSError as error:
