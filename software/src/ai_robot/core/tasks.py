@@ -51,7 +51,7 @@ class Saves:
     def __init__(self, what: str, log: logging.Logger) -> None:
         self.what = what
         self.log = log
-        self._turns = asyncio.Lock()  # wakes its first waiter: saves land in the order asked
+        self._turns = asyncio.Semaphore(2)
         self._pending: set[asyncio.Task[None]] = set()
 
     async def run(self, save: Callable[[], Awaitable[None]]) -> None:
