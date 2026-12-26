@@ -15,6 +15,7 @@ from ai_robot.core.capabilities import CapabilityHost
 from ai_robot.core.data import Schema
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.settings import SettingsHost
+from ai_robot.core.tasks import Saves
 from ai_robot.messages import (
     DropInChanged,
     PanelAction,
@@ -108,7 +109,9 @@ class SettingsModule(Module):
       set-up (``SettingRequested``), is checked against the setting's schema, kept in
       the ``settings`` port, and sent to its module
       (``SettingChanged``). At start, the values kept are sent again, before the
-      modules run, so that they apply them before anything relies on them.
+      modules run, so that they apply them before anything relies on them. The saves go
+      one at a time, in the order asked, and a stop waits for the last (``Saves``). Once
+      a factory reset began (``Resetting``), nothing more is kept: it erases them (PRIV-6).
     - **The panel.** A press held on the face (``ScreenHeld``), or the cloud's
       ``settings.open``, opens it; the owner closes it, or the screen does after a
       while (``PanelClosed``). An action pressed goes to its module (``SettingPressed``):
@@ -139,6 +142,7 @@ class SettingsModule(Module):
         self.settings: dict[str, Setting] = {}  # by name, in the order first offered
         self._schemas: dict[str, Schema] = {}
         self.kept: dict[str, Any] = {}
+        self._saves = Saves("the robot's settings", self.log)  # one at a time, in order
         self.is_open = False
         self.resetting = False  # a factory reset began: the panel stays closed
         self.dropping_in = False  # a Drop In lasts: the panel stays closed until it ends
@@ -176,6 +180,7 @@ class SettingsModule(Module):
             subscription.close()
         self.capabilities.close()
         self.own.close()
+        await self._saves.landed()  # the last choice, as one made just before a stop
 
     @staticmethod
     async def _follow(
@@ -212,8 +217,12 @@ class SettingsModule(Module):
         self._open()
         return {"open": self.is_open}
 
+    def _resetting(self) -> bool:
+        """Whether a factory reset began. At start, its news may still wait to be read."""
+        return self.resetting or self.resets.pending > 0
+
     def _open(self) -> None:
-        if self.dropping_in or self.resetting or self.resets.pending:  # a reset unread, at start
+        if self.dropping_in or self._resetting():
             return
         if not self.is_open:
             self.is_open = True
@@ -287,8 +296,18 @@ class SettingsModule(Module):
         if self.is_open:
             self._show()
         self.kept[setting.name] = value
+        # Two tasks choose, the panel's and that of the choices made elsewhere: their saves
+        # go in turn, each of the values as they are once its turn comes, so that the last
+        # to land holds the latest (``Saves``).
+        await self._saves.run(self._save)
+        self.bus.publish(SettingChanged(setting.name, value))
+
+    async def _save(self) -> None:
+        """Keep the values chosen. If they cannot be kept, the robot goes on with them in
+        memory."""
+        if self._resetting():  # erased: nothing of them may come back
+            return
         try:
             await self.store.save(self.kept)
         except OSError as error:
             self.log.error("cannot keep the robot's settings: %s", error)
-        self.bus.publish(SettingChanged(setting.name, value))

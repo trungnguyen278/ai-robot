@@ -69,6 +69,6 @@ class Saves:
 
     async def landed(self) -> None:
         """Wait until every save asked has landed, or failed: a module's ``stop`` does,
-        which the app gives ``shutdown_timeout``."""
+        which the app gives ``[app] shutdown_step_timeout``."""
         while self._pending:
             await asyncio.wait(set(self._pending))
