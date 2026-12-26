@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,31 +27,43 @@ from ai_robot.adapters.files import json_file, reset_record
 from ai_robot.adapters.files.factory_reset import FileFactoryReset
 from ai_robot.adapters.files.reset_record import Record
 from ai_robot.adapters.sim.setup import SimSetupLink
-from ai_robot.app import App
+from ai_robot.app import App, ModuleError
 from ai_robot.core.bus import Subscription
-from ai_robot.core.config import load_config, protocol_dir
+from ai_robot.core.config import ConfigError, load_config, protocol_dir
 from ai_robot.messages import (
     BindingChanged,
     PanelAction,
     PanelRequest,
     ResetStage,
     Resetting,
+    SavesBegan,
+    SavesEnded,
     SceneRequest,
     ScreenHeld,
     ScreenTouched,
     SettingOffered,
     SettingRequested,
     SetupRequested,
+    UpdateRequested,
 )
 from ai_robot.modules.reset import ACTION, CONFIRM, CONFIRM_UNIDENTIFIED, REFUSED, SCENE
 from ai_robot.modules.screen import SLEEP_SETTING
 from ai_robot.modules.settings import PANEL
+from ai_robot.ports import PORT_TYPES
 from ai_robot.ports.factory_reset import ResetRefused, Restart
 from ai_robot.ports.screen import Panel
+from ai_robot.ports.updates import UpdateAction, UpdateRequest
 
 TIMEOUT = 10.0  # seconds any step may take
 SERVER = "https://cloud.example"
 LEAVING, NOT_LEFT, ERASING = ResetStage.LEAVING, ResetStage.NOT_LEFT, ResetStage.ERASING
+# What the modules save of the robot's state: the port that keeps it, and its file.
+SAVED = {
+    "binding": "binding.json",
+    "settings": "settings.json",
+    "setup_record": "setup.json",
+    "update_record": "update.json",
+}
 
 
 def keep(path: Path, value: Any) -> None:
@@ -78,9 +91,9 @@ class Robot:
         table = load_config("desktop", shipped_config)
         ports = table["ports"]
         ports["screen"]["web"]["port"] = 0  # any free port
-        for port in ("settings", "binding"):
+        for port, file in SAVED.items():
             ports[port]["adapter"] = "file"
-            ports[port]["file"]["path"] = str(self.state / f"{port}.json")
+            ports[port]["file"]["path"] = str(self.state / file)
         ports["identity"]["adapter"] = "file"
         ports["identity"]["file"] = {"path": str(self.identity)}
         ports["factory_reset"]["adapter"] = "files"
@@ -135,6 +148,36 @@ class Robot:
         """The state folder is empty, the key file gone, and the unrelated file kept."""
         empty = self.state.is_dir() and not any(self.state.iterdir())
         return empty and not self.identity.exists() and self.unrelated.exists()
+
+
+class SlowDisk:
+    """Holds the next write of ``path`` in its thread, once told to, until it lets it go,
+    as a disk that is slow to answer does."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+        self.path = path
+        self._slow = False
+        self._holding = threading.Event()
+        self._gone = threading.Event()
+        put = json_file._put
+
+        def held(path: Path, *write: Any) -> None:
+            if self._slow and path == self.path:
+                self._slow = False
+                self._holding.set()
+                self._gone.wait(TIMEOUT)  # not for ever, or a test that fails would not end
+            put(path, *write)
+
+        monkeypatch.setattr(json_file, "_put", held)
+
+    async def hold(self, change: Callable[[], object]) -> None:
+        """Make ``change``, whose write is now in its thread."""
+        self._slow = True
+        change()
+        await waiting.until(self._holding.is_set, TIMEOUT)
+
+    def let_go(self) -> None:
+        self._gone.set()
 
 
 async def taken(subscription: Subscription[Any]) -> list[Any]:
@@ -317,10 +360,129 @@ def test_a_count_that_comes_late_is_not_kept(
 
     monkeypatch.setattr(FileFactoryReset, "erase", erase_then_ask)
     robot = Robot(shipped_config, tmp_path)
-    count = robot.state / "setup.json"
-    robot.table["ports"]["setup_record"]["adapter"] = "file"
-    robot.table["ports"]["setup_record"]["file"]["path"] = str(count)
-    keep(count, {"failures": 1})  # an attempt failed in a window that set-up opened
+    keep(robot.state / "setup.json", {"failures": 1})  # in a window that set-up opened
+    robot.build()
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.erase()
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+
+
+def change(robot: Robot, port: str) -> None:
+    """Change what ``port`` keeps, so that its module saves it."""
+    match port:
+        case "binding":
+            robot.cloud.forget()  # its owner removed it in the app
+        case "settings":
+            robot.bus.publish(SettingRequested(SLEEP_SETTING, 10))
+        case "setup_record":  # counted from zero again
+            robot.bus.publish(SetupRequested())
+        case "update_record":
+            request = UpdateRequest("1:1", UpdateAction.CONFIGURE, automatic=False)
+            robot.bus.publish(UpdateRequested(request))
+
+
+@pytest.mark.parametrize("port", SAVED)
+def test_the_erase_waits_for_a_save_already_in_its_thread(
+    shipped_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, port: str
+) -> None:
+    """Nothing stops a save that has begun: it lands before the erase, or the robot would
+    put back what it erased (docs/decisions/0039)."""
+    robot = Robot(shipped_config, tmp_path)
+    keep(robot.state / "binding.json", {"server": SERVER, "bound": True})
+    keep(robot.state / "setup.json", {"failures": 1})
+    disk = SlowDisk(monkeypatch, robot.state / SAVED[port])
+    robot.build()
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.open_settings()
+        await disk.hold(lambda: change(robot, port))
+        robot.bus.publish(PanelAction(PANEL, ACTION))
+        while (await robot.resets.get()).stage is not ERASING:
+            pass
+        await asyncio.sleep(0.2)  # long enough to erase, for a robot that did not wait
+        disk.let_go()
+
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+
+
+@pytest.mark.parametrize("setting", ["note", "saves_timeout"])
+def test_the_times_of_a_reset_are_positive(
+    shipped_config: Path, tmp_path: Path, setting: str
+) -> None:
+    robot = Robot(shipped_config, tmp_path)
+    robot.table["modules"]["reset"][setting] = 0
+    with pytest.raises(ConfigError, match=rf"modules\.reset: {setting} must be a positive number"):
+        robot.build()
+
+
+def test_a_save_that_does_not_land_leaves_the_erase_to_the_next_start(
+    shipped_config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past ``saves_timeout`` the robot stops with an error, having erased nothing. The save
+    ends with the robot's process, which waits for its threads, and the next start erases
+    what it wrote with the rest."""
+    robot = Robot(shipped_config, tmp_path)
+    robot.table["modules"]["reset"]["saves_timeout"] = 0.1
+    robot.table["app"]["shutdown_step_timeout"] = 0.1
+    keep(robot.state / "binding.json", {"server": SERVER, "bound": True})
+    disk = SlowDisk(monkeypatch, robot.state / "settings.json")
+    robot.build()
+
+    async def main() -> None:
+        running = asyncio.create_task(robot.app.run(asyncio.Event()))
+        await within(robot.open_settings(), TIMEOUT)
+        await disk.hold(lambda: change(robot, "settings"))
+        robot.bus.publish(PanelAction(PANEL, ACTION))
+        with pytest.raises(ModuleError, match="'reset' failed") as stopped:
+            await within(running, TIMEOUT)
+        assert isinstance(stopped.value.__cause__, ExceptionGroup)
+        [error] = stopped.value.__cause__.exceptions
+        assert "the last saves of settings did not land within 0.1 s" in str(error)
+        disk.let_go()
+
+    asyncio.run(main())
+    assert not robot.app.restart
+    assert robot.record.exists() and robot.identity.exists()
+    assert kept(robot.state / "settings.json") == {SLEEP_SETTING: 10}
+
+    async def owner(_: asyncio.Event) -> None:
+        pass  # the robot goes on by itself
+
+    robot.build()
+    robot.drive(owner)
+    assert robot.app.restart and robot.erased()
+
+
+def test_a_reset_waits_for_each_module_that_saves(shipped_config: Path, tmp_path: Path) -> None:
+    """Each that owns a port which saves says so as it starts, and ends once a reset
+    began."""
+    robot = Robot(shipped_config, tmp_path)
+    robot.build()
+    began, ended = robot.bus.subscribe(SavesBegan), robot.bus.subscribe(SavesEnded)
+
+    async def owner(_: asyncio.Event) -> None:
+        await robot.erase()
+
+    robot.drive(owner)
+    savers = sorted(
+        module.name
+        for module in robot.app.modules
+        if any(hasattr(PORT_TYPES[port], "save") for port in module.owns)
+    )
+    assert len(savers) == len(SAVED)
+    for subscription in (began, ended):
+        assert sorted(m.owner for m in asyncio.run(taken(subscription))) == savers
+
+
+def test_a_reset_waits_for_no_module_that_does_not_run(
+    shipped_config: Path, tmp_path: Path
+) -> None:
+    robot = Robot(shipped_config, tmp_path)
+    robot.table["modules"]["disabled"] = ["updates"]  # which would save as it starts
     robot.build()
 
     async def owner(_: asyncio.Event) -> None:

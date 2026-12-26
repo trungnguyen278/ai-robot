@@ -14,8 +14,8 @@ from ai_robot.core.bus import Message, Subscription
 from ai_robot.core.capabilities import CapabilityHost
 from ai_robot.core.data import Schema
 from ai_robot.core.module import Module, ModuleContext
+from ai_robot.core.saves import Saves
 from ai_robot.core.settings import SettingsHost
-from ai_robot.core.tasks import Saves
 from ai_robot.messages import (
     DropInChanged,
     PanelAction,
@@ -110,8 +110,8 @@ class SettingsModule(Module):
       the ``settings`` port, and sent to its module
       (``SettingChanged``). At start, the values kept are sent again, before the
       modules run, so that they apply them before anything relies on them. The saves go
-      one at a time, in the order asked, and a stop waits for the last (``Saves``). Once
-      a factory reset began (``Resetting``), nothing more is kept: it erases them (PRIV-6).
+      one at a time, in the order asked, and a stop waits for the last; once a factory
+      reset began, none begins, and the erase waits for the last too (``Saves``).
     - **The panel.** A press held on the face (``ScreenHeld``), or the cloud's
       ``settings.open``, opens it; the owner closes it, or the screen does after a
       while (``PanelClosed``). An action pressed goes to its module (``SettingPressed``):
@@ -142,7 +142,7 @@ class SettingsModule(Module):
         self.settings: dict[str, Setting] = {}  # by name, in the order first offered
         self._schemas: dict[str, Schema] = {}
         self.kept: dict[str, Any] = {}
-        self._saves = Saves("the robot's settings", self.log)  # one at a time, in order
+        self._saves = Saves(self, "the robot's settings")  # one at a time, in order
         self.is_open = False
         self.resetting = False  # a factory reset began: the panel stays closed
         self.dropping_in = False  # a Drop In lasts: the panel stays closed until it ends
@@ -153,6 +153,7 @@ class SettingsModule(Module):
         return subscription
 
     async def start(self) -> None:
+        self._saves.begin()
         self.kept = await self.store.load()
         for name, value in list(self.kept.items()):
             try:
@@ -174,13 +175,14 @@ class SettingsModule(Module):
             tasks.create_task(self._follow(self.drop_ins, self._on_drop_in))
             tasks.create_task(self.capabilities.serve())
             tasks.create_task(self.own.serve())
+            tasks.create_task(self._saves.serve())
 
     async def stop(self) -> None:
         for subscription in self.subscriptions:
             subscription.close()
         self.capabilities.close()
         self.own.close()
-        await self._saves.landed()  # the last choice, as one made just before a stop
+        await self._saves.close()  # the last choice lands, as one made just before a stop
 
     @staticmethod
     async def _follow(
@@ -305,8 +307,6 @@ class SettingsModule(Module):
     async def _save(self) -> None:
         """Keep the values chosen. If they cannot be kept, the robot goes on with them in
         memory."""
-        if self._resetting():  # erased: nothing of them may come back
-            return
         try:
             await self.store.save(self.kept)
         except OSError as error:

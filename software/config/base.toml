@@ -197,6 +197,11 @@ configure_timeout = 10.0
 # Seconds the screen says to remove the robot in the app, if it could not leave its home;
 # and that it cannot reset now, if the system refuses to (docs/decisions/0028).
 note = 10.0
+# Seconds the modules' last saves have to land before the robot erases itself: as long as a
+# stop gives them ([app] shutdown_step_timeout). Past it, as on a disk that does not answer,
+# the robot stops with an error, having erased nothing, and erases at its next start
+# (docs/decisions/0039-the-erase-waits-for-the-saves.md).
+saves_timeout = 5.0
 
 [modules.screen]
 # Microphone loudness (dBFS) that the face's voice reaction maps to 0 and to 1.
