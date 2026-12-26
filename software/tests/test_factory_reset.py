@@ -897,11 +897,13 @@ def test_the_files_adapter_forgets_only_the_networks_set_up_joined(
 ) -> None:
     from fake_networkmanager import FakeNetworkManager
 
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
     async def main() -> None:
         manager = FakeNetworkManager(bus, [])
         await manager.start()
         try:
-            joined = manager.save(b"Home", "secret", {"ai-robot.setup": "joined"})
+            manager.save(b"Home", "secret", own=OWN[0])
             theirs = manager.save(b"Office", "secret")  # its owner made it
             tools = manager.save(b"Cafe", None, {"other.tool": "joined"})  # another program did
             reset = FileFactoryReset(
@@ -910,12 +912,41 @@ def test_the_files_adapter_forgets_only_the_networks_set_up_joined(
             await reset.begin()
             await reset.erase()
             assert set(manager.profiles) == {theirs, tools}
-            assert joined not in manager.profiles
         finally:
             await manager.stop()
 
     asyncio.run(main())
     assert not home["record"].exists()
+
+
+def test_a_reset_that_cannot_tell_whether_a_network_stayed_is_not_done(
+    bus: str, home: dict[str, Path]
+) -> None:
+    """NetworkManager refuses the robot its own profile, as when the bus does not say in time
+    who asks: the reset goes on at the next start."""
+    from fake_networkmanager import FakeNetworkManager
+
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    async def main() -> None:
+        manager = FakeNetworkManager(bus, [])
+        await manager.start()
+        try:
+            manager.private.add(manager.save(b"Home", "secret", own=OWN[0]))
+            reset = FileFactoryReset(
+                record=str(home["record"]), erase=[str(home["state"])], wifi=True, bus=bus
+            )
+            await reset.begin()
+            with pytest.raises(ConnectionError, match="GetConnectionByUuid failed"):
+                await reset.erase()
+            assert await reset.pending()
+            manager.private.clear()
+            await reset.erase()
+            assert manager.profiles == {} and not await reset.pending()
+        finally:
+            await manager.stop()
+
+    asyncio.run(main())
 
 
 BOOT = "5c4f2fbd-9e2c-4a8e-8f53-4b1f3b0e6a10"  # this boot's ID, as the kernel gives it

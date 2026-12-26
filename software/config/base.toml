@@ -527,10 +527,11 @@ interface = "wlan0"  # the Wi-Fi interface: the Pi's own
 bus = "system"  # the D-Bus NetworkManager is on; tests give another bus's address
 scan_timeout = 10.0  # seconds a scan for networks may take
 scan_poll = 0.5  # seconds between two looks at whether the scan has ended
-# Seconds of a join's time kept for undoing a failed one, out of set-up's join_timeout:
-# stopping its activation and deleting its new profile. nmcli waits 10 s for each by
-# default (nmcli(1), --wait, read 2026-12-25); both are local calls, which NetworkManager
-# answers in milliseconds. Set-up's join_timeout must be longer, or no join is tried.
+# Seconds of a join's time kept for undoing one that failed, out of set-up's join_timeout:
+# deleting its new profile, or stopping the activation of a network known before. One cut
+# short, as by a factory reset, may take as many. nmcli waits 10 s for each by default
+# (nmcli(1), --wait, read 2026-12-25); both are local calls, which NetworkManager answers
+# in milliseconds. Set-up's join_timeout must be longer, or no join is tried.
 undo_timeout = 10.0
 
 # When the sun rises and sets. "fixed" until the robot's place is known; for the real

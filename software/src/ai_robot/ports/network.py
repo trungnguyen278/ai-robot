@@ -93,7 +93,8 @@ class Network(Port):
         with the others. ``password`` is needed for a protected network the robot does
         not know yet. A network that does not announce itself is ``hidden``, and needs
         its ``security``. Within ``timeout`` seconds, undoing a failed attempt included
-        (set-up 2.4): ``JoinError`` if it fails, or does not succeed in that time."""
+        (set-up 2.4): ``JoinError`` if it fails, or does not succeed in that time. A join
+        that fails, or is cancelled before it succeeds, keeps nothing of the network."""
 
     @abstractmethod
     async def status(self) -> NetworkStatus:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator
 from typing import Any
 
 from dbus_fast import Message, MessageType, Variant
@@ -47,6 +47,7 @@ NM_PATH = "/org/freedesktop/NetworkManager"
 DEVICE = f"{NM}.Device"
 WIRELESS = f"{NM}.Device.Wireless"
 ACCESS_POINT = f"{NM}.AccessPoint"
+ACTIVE = f"{NM}.Connection.Active"
 IP4_CONFIG = f"{NM}.IP4Config"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 NO_OBJECT = "/"
@@ -66,6 +67,7 @@ KEY_MGMT_802_1X = 0x200
 KEY_MGMT_SAE = 0x400
 KEY_MGMT_OWE = 0x800
 KEY_MGMT_EAP_SUITE_B_192 = 0x2000
+VOLATILE = 0x4  # a profile in memory only, which goes with its activation
 KEY_MGMT = {Security.WPA2: "wpa-psk", Security.WPA3: "sae"}  # for a network not in sight
 TOO_LONG = "joining the network took too long"  # what a join out of time says
 
@@ -109,8 +111,11 @@ async def _by(when: float) -> AsyncIterator[None]:
 class NetworkManagerNetwork(Network):
     """The Wi-Fi interface ``interface`` (``wlan0``), through NetworkManager on the
     D-Bus ``bus``: ``system``, or the address of another bus, as the tests use. A scan
-    may take ``scan_timeout`` seconds; undoing a failed join, ``undo_timeout`` of its
-    time."""
+    may take ``scan_timeout`` seconds; undoing a join that failed or was cut short,
+    ``undo_timeout``, which a join keeps of its time.
+
+    A join that works is kept, and nothing of any other: NetworkManager holds a new
+    network's profile in memory only until then (``_add``)."""
 
     def __init__(
         self,
@@ -137,8 +142,8 @@ class NetworkManagerNetwork(Network):
         self._changed = asyncio.Event()  # the device's state may have changed (``changed``)
 
     async def open(self) -> None:
-        """Connect, and find the Wi-Fi device. ``ConnectionError`` if NetworkManager does
-        not run, or has no such device."""
+        """Connect, find the Wi-Fi device, and undo a join that the robot did not live to
+        end. ``ConnectionError`` if NetworkManager does not run, or has no such device."""
         self._bus = await connect(self.bus_address)
         self._bus.add_message_handler(self._on_message)
         try:
@@ -147,7 +152,7 @@ class NetworkManagerNetwork(Network):
                 self._bus,
                 f"type='signal',sender='{NM}',interface='{DEVICE}',member='StateChanged'",
             )
-            await self._reach()
+            await self._undo_unfinished()
         except BaseException:
             self._bus.disconnect()
             self._bus = None
@@ -207,26 +212,20 @@ class NetworkManagerNetwork(Network):
         async with _by(trying):
             nm, device = await self._reach()
             saved = (await self._saved(nm)).get(ssid)
-            if saved is not None and password is None:
-                method, signature = "ActivateConnection", "ooo"
-                body: list[Any] = [saved, device, NO_OBJECT]
-            else:
+            new = None  # the profile to make, or None to join by the one saved
+            if saved is None or password is not None:
                 point = NO_OBJECT if hidden else await self._access_point(nm, device, ssid)
                 if point is None:
                     raise JoinError(JoinFailure.NOT_FOUND, "the network is not in reach")
-                settings = self._settings(ssid, password, hidden=hidden, security=security)
-                method, signature = "AddAndActivateConnection2", "a{sa{sv}}ooa{sv}"
-                body = [settings, device, point, {"persist": Variant("s", "disk")}]
+                own = await self._own(nm)
+                new = self._settings(own, ssid, password, hidden=hidden, security=security)
         with self._listening(nm, device):
-            async with _by(trying):
-                reply = await self._call(nm, NM_PATH, NM, method, signature, body)
-            if method == "ActivateConnection":
-                added, (active,) = None, reply
+            if new is None:
+                await self._activate(nm, [saved, device, NO_OBJECT], trying)
             else:
-                added, active, _ = reply
-            await self._activate(nm, active=active, added=added, trying=trying, deadline=deadline)
+                await self._add(nm, [new, device, point], trying)
         async with _by(deadline):
-            if added is not None and saved is not None:  # the new password works: forget
+            if new is not None and saved is not None:  # the new password works: forget
                 await self._call(nm, saved, CONNECTION, "Delete", "", [])  # the old one
             return await self.status()
 
@@ -262,19 +261,36 @@ class NetworkManagerNetwork(Network):
 
     # ---- joining ----
 
+    async def _own(self, nm: str) -> str:
+        """A UUID for a new profile, one of the robot's own, by which the factory reset
+        finds it. A robot that has given them all joins no new network until it is reset."""
+        assert self._bus is not None, "the network is not open"
+        own = await profiles.free(self._bus, nm)
+        if own is None:
+            log.error("the robot keeps %d networks, the most it can", len(profiles.OWN))
+            raise JoinError(JoinFailure.OTHER, "the robot keeps no more networks")
+        return own
+
     def _settings(
-        self, ssid: bytes, password: str | None, *, hidden: bool, security: Security | None
+        self,
+        own: str,
+        ssid: bytes,
+        password: str | None,
+        *,
+        hidden: bool,
+        security: Security | None,
     ) -> dict[str, dict[str, Variant]]:
-        """A new connection profile. NetworkManager completes what is missing from the
-        access point in sight, such as how its keys are managed. The profile is named after
-        the network as a person reads it (``shown_name``): a D-Bus string cannot hold the
-        NUL byte that a network's name may, and NetworkManager, left to name it, would cut
-        the name at that byte, and refuse a name that begins with one as empty
-        (``nm_utils_ssid_to_utf8`` and ``get_new_connection_name``, 1.54, read
+        """A new connection profile, whose UUID is ``own``. NetworkManager completes what is
+        missing from the access point in sight, such as how its keys are managed. The
+        profile is named after the network as a person reads it (``shown_name``): a D-Bus
+        string cannot hold the NUL byte that a network's name may, and NetworkManager, left
+        to name it, would cut the name at that byte, and refuse a name that begins with one
+        as empty (``nm_utils_ssid_to_utf8`` and ``get_new_connection_name``, 1.54, read
         2026-11-21). A name with no other character is named by its bytes, in hex."""
         settings: dict[str, dict[str, Variant]] = {
             "connection": {
                 "id": Variant("s", shown_name(ssid) or ssid.hex()),
+                "uuid": Variant("s", own),
                 "type": Variant("s", "802-11-wireless"),
                 "autoconnect": Variant("b", True),
             },
@@ -291,7 +307,6 @@ class NetworkManagerNetwork(Network):
             wireless_security["psk"] = Variant("s", password)
         if wireless_security:
             settings["802-11-wireless-security"] = wireless_security
-        profiles.mark(settings)  # the factory reset forgets it
         return settings
 
     @contextlib.contextmanager
@@ -306,46 +321,89 @@ class NetworkManagerNetwork(Network):
         finally:
             self._joining = None
 
-    async def _activate(
-        self, nm: str, *, active: str, added: str | None, trying: float, deadline: float
-    ) -> None:
-        """Wait until the device is on the network, as ``nm`` activates it, until
-        ``trying``. On failure, the activation stops and the profile just ``added`` is
-        deleted, by ``deadline`` (``_undo``). If ``nm`` stops, the join ends at once, and
-        the profile stays: the next NetworkManager reads it from the disk, under another
-        path, marked as the robot's; a join that works replaces it, and the factory reset
-        forgets it. So does a profile whose activation was cut short, whose path the robot
-        never heard."""
+    async def _add(self, nm: str, body: list[Any], trying: float) -> None:
+        """Join by a new profile, which NetworkManager keeps only once the join works, as
+        iwd saves a network once its settings work (``network_sync_settings`` in its
+        src/network.c, 3.10). Until then the profile is ``volatile``, in NetworkManager's
+        memory only: it goes with its activation, and with NetworkManager. So a password
+        that does not work is never on the disk; nor is the profile of a join that something
+        cuts short, such as the factory reset, whose add NetworkManager may finish after the
+        reset has looked for the robot's profiles: once asked, an add goes on whether or not
+        the robot still waits (``_add_and_activate_auth_done`` in nm-manager.c). ``Save``
+        fails on a profile that the reset deleted first ("connection was deleted",
+        ``pk_auth_cb`` in nm-settings-connection.c). NetworkManager 1.54.3, read and tried
+        2026-12-26."""
+        options = {"persist": Variant("s", "volatile")}
+        adding = asyncio.create_task(
+            self._call(
+                nm, NM_PATH, NM, "AddAndActivateConnection2", "a{sa{sv}}ooa{sv}", [*body, options]
+            )
+        )
         try:
-            async with asyncio.timeout_at(trying):
-                while True:
-                    change = await self._changes.get()
-                    if change is None:
-                        raise ConnectionError("NetworkManager stopped while the robot joined")
-                    state, reason = change
-                    if state == DEVICE_ACTIVATED:
-                        return
-                    if state == DEVICE_FAILED:  # disconnecting from another network is not
-                        raise JoinError(failure_of(reason), f"NetworkManager's reason {reason}")
-        except TimeoutError:
-            await self._undo(nm, deadline, active=active, added=added)
-            raise JoinError(JoinFailure.OTHER, TOO_LONG) from None
-        except JoinError:
-            await self._undo(nm, deadline, active=None, added=added)
+            async with _by(trying):
+                path, *_ = await asyncio.shield(adding)
+                await self._activated()
+                await self._call(nm, path, CONNECTION, "Save", "", [])
+        except BaseException:  # a cancelled join too, as the factory reset cancels it
+            await self._undo(self._delete(nm, adding))
             raise
 
-    async def _undo(
-        self, nm: str, deadline: float, *, active: str | None, added: str | None
-    ) -> None:
-        """Stop the activation ``active`` and delete the profile ``added``, by ``deadline``:
-        what is left then stays, as when NetworkManager stops."""
+    async def _delete(self, nm: str, adding: asyncio.Task[list[Any]]) -> None:
+        """Delete the profile that ``adding`` makes, once NetworkManager has made it, which
+        ends its activation."""
+        path, *_ = await adding
+        await self._call(nm, path, CONNECTION, "Delete", "", [])
+
+    async def _activate(self, nm: str, body: list[Any], trying: float) -> None:
+        """Join by a profile NetworkManager keeps, and stop trying if it takes too long."""
+        active = None
+        try:
+            async with asyncio.timeout_at(trying):
+                (active,) = await self._call(nm, NM_PATH, NM, "ActivateConnection", "ooo", body)
+                await self._activated()
+        except TimeoutError:
+            if active is not None:
+                await self._undo(self._call(nm, NM_PATH, NM, "DeactivateConnection", "o", [active]))
+            raise JoinError(JoinFailure.OTHER, TOO_LONG) from None
+
+    async def _activated(self) -> None:
+        """Return once the device is on the network that the robot joins. ``JoinError`` if
+        it fails to join, and ``ConnectionError`` as soon as its NetworkManager stops."""
+        while True:
+            change = await self._changes.get()
+            if change is None:
+                raise ConnectionError("NetworkManager stopped while the robot joined")
+            state, reason = change
+            if state == DEVICE_ACTIVATED:
+                return
+            if state == DEVICE_FAILED:  # disconnecting from another network is not
+                raise JoinError(failure_of(reason), f"NetworkManager's reason {reason}")
+
+    async def _undo(self, undoing: Coroutine[Any, Any, Any]) -> None:
+        """Undo what a join did, for up to ``undo_timeout``. A new profile left then, or as
+        NetworkManager stops, is in its memory only (``_add``)."""
         with contextlib.suppress(TimeoutError, ConnectionError):
-            async with asyncio.timeout_at(deadline):
-                if active is not None:
-                    with contextlib.suppress(ConnectionError):
-                        await self._call(nm, NM_PATH, NM, "DeactivateConnection", "o", [active])
-                if added is not None:
-                    await self._call(nm, added, CONNECTION, "Delete", "", [])
+            async with asyncio.timeout(self.undo_timeout):
+                await undoing
+
+    async def _undo_unfinished(self) -> None:
+        """Forget the network of a join that the robot did not live to end, as one killed as
+        it joined: NetworkManager went on, and may be on that network, whose profile it holds
+        in memory only and loses as it stops, and the app never heard that the robot joined.
+        It gives the network again."""
+        nm, device = await self._reach()
+        try:
+            active = await self._get(nm, device, DEVICE, "ActiveConnection")
+            if active == NO_OBJECT:
+                return
+            if await self._get(nm, active, ACTIVE, "Uuid") not in profiles.OWN:
+                return
+            path = await self._get(nm, active, ACTIVE, "Connection")
+            if await self._get(nm, path, CONNECTION, "Flags") & VOLATILE:
+                await self._call(nm, path, CONNECTION, "Delete", "", [])
+                log.warning("forgot the network of a join that was cut short")
+        except ConnectionError as error:  # the robot starts all the same
+            log.warning("cannot tell whether a join was cut short: %s", error)
 
     def _on_message(self, message: Message) -> None:
         """NetworkManager comes or goes, or says the device's state changed. Only the
