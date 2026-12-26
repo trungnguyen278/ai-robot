@@ -302,5 +302,5 @@ class SettingsModule(Module):
         memory."""
         try:
             await self.store.save(self.kept)
-        except OSError as error:
+        except LookupError as error:
             self.log.error("cannot keep the robot's settings: %s", error)
