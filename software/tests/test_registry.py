@@ -108,6 +108,9 @@ MACHINE_SPECIFIC = {
     ("cloud", "websocket"): {"server": "https://cloud.example"},
     ("identity", "file"): {"path": "identity.json"},
     ("daylight", "solar"): {"latitude": 21.03, "longitude": 105.85},
+    ("update_channels", "https"): {
+        "channels": {"stable": "https://updates.example/v1/stable.json"}
+    },
 }
 
 

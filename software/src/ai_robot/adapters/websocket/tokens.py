@@ -13,6 +13,7 @@ import time
 
 import aiohttp
 
+from ai_robot.adapters.http import read_body
 from ai_robot.adapters.websocket.retry import retry_after
 from ai_robot.core.data import Schema, read_json
 from ai_robot.core.jose import b64url, b64url_json, jwt_id, thumbprint
@@ -120,7 +121,8 @@ async def access_token(
                 f"the token endpoint redirects ({response.status}); the robot does not follow"
             )
         try:
-            answer = read_json(await read_body(response))  # JSON that every side can hold
+            # JSON that every side can hold.
+            answer = read_json(await read_body(response, MAX_ANSWER))
         except ValueError:
             answer = None
         if response.status != 200:
@@ -141,15 +143,3 @@ async def access_token(
         raise NoToken("the server gave a token of another type; the robot uses bearer")
     token: str = answer["access_token"]
     return token
-
-
-async def read_body(response: aiohttp.ClientResponse) -> bytes:
-    """The body of ``response``, unless it is longer than ``MAX_ANSWER``: ``ValueError``
-    then, without reading the rest."""
-    body = bytearray()
-    while len(body) <= MAX_ANSWER:
-        chunk = await response.content.read(MAX_ANSWER + 1 - len(body))
-        if not chunk:
-            return bytes(body)
-        body += chunk
-    raise ValueError(f"the answer is longer than {MAX_ANSWER} bytes")

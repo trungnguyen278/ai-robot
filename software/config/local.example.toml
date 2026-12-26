@@ -46,6 +46,14 @@
 # [ports.binding]
 # adapter = "file"
 
+# Read the update channels' files from a publisher over HTTPS, in place of the simulated
+# ones: the address of each, by the channel's name, in the order the app shows them. The
+# updater stays simulated: it installs nothing.
+# [ports.update_channels]
+# adapter = "https"
+# [ports.update_channels.https.channels]
+# stable = "https://updates.example/v1/stable.json"
+
 # Talk to the robot with this computer's microphone and speaker. Nothing cancels its
 # own voice there, so it takes turns with you; with headphones, which carry no echo,
 # "device" lets you talk over it (docs/decisions/0032-echo.md).

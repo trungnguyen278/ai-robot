@@ -109,6 +109,10 @@ night_check = 30.0  # seconds between two looks at the time of day
 channel = "stable"  # the channel it follows, one of [ports.update_channels]' channels
 automatic = true  # whether it installs updates by itself; on as shipped (ADR-0014)
 check_period = 86400.0  # seconds between two reads of its channel's file: a day (ADR-0014)
+# Seconds until the robot reads again a file that it could not read, as at a start before its
+# network is up: reread_first, then twice as long after each such read, up to reread_max.
+reread_first = 60.0
+reread_max = 3600.0
 # Seconds that a robot holding a choice only as its default, from its first start or the
 # loss of its data, holds back the installs it would choose by itself while no cloud's
 # hello comes: 7 days, counted on a synchronized clock from the first release it held
@@ -410,7 +414,8 @@ path = "~/.local/state/ai-robot/binding.json"
 
 # The update channels that the robot can follow, and their files
 # (platform/protocols/updates/README.md; docs/decisions/0014-updates.md). "sim" serves
-# files that list the releases below, by channel, as a channel file has them.
+# files that list the releases below, by channel, as a channel file has them; "https"
+# reads each channel's file from its publisher.
 [ports.update_channels]
 adapter = "sim"
 
@@ -420,6 +425,15 @@ channels = ["stable", "beta"]  # in the order the app shows them
 # stable = [{kind = "robot", model = "concept-v0", version = "0.8.0", url = "https://...",
 #            size = 700000000, sha256 = "<64 hexadecimal digits>"}]
 [ports.update_channels.sim.releases]
+
+[ports.update_channels.https]
+timeout = 30.0  # seconds that a read may take: the largest file, 4 MiB, at 1.2 Mbit/s
+redirects = 20  # redirects that a read follows at most, as a browser does (the Fetch standard)
+
+# The address of each channel's file, by the channel's name, in the order the app shows
+# them, such as stable = "https://updates.example/v1/stable.json". None is shipped: they are
+# their publisher's, and the robot's image, or local.toml, gives them.
+[ports.update_channels.https.channels]
 
 # The robot's updater: it downloads a release's bundle whole, then writes it
 # (docs/decisions/0014-updates.md; docs/decisions/0029-download-then-install.md). "sim"

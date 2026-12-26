@@ -213,6 +213,11 @@ class UpdateNotice:
 # ---- Ports ----
 
 
+class FileUnread(Exception):
+    """A channel's file could not be read now, as while the robot has no network. The
+    message says why, and names neither an address nor a value."""
+
+
 class UpdateChannels(Port):
     """The update channels that the robot can follow, and their files
     (platform/protocols/updates/README.md), from the addresses in its configuration.
@@ -226,10 +231,14 @@ class UpdateChannels(Port):
 
     @abstractmethod
     async def read(self, channel: str) -> ChannelFile | None:
-        """Read ``channel``'s file now (Reading the file): ``None`` when it cannot be
-        read, or is refused (past its size, not JSON that every side can hold, failing
-        ``$defs/from_publisher``, or of another channel), which the adapter logs, and
-        which changes nothing. ``channel`` is one of ``channels``.
+        """Read ``channel``'s file now (Reading the file). ``channel`` is one of
+        ``channels``. Neither of its two failures changes what the robot knew:
+
+        - ``FileUnread`` is raised when its host did not give it, as while the robot has no
+          network: the robot asks again soon.
+        - ``None`` is returned for a file that the robot refuses (past its size, not JSON
+          that every side can hold, failing ``$defs/from_publisher``, or of another
+          channel), which the adapter logs: the robot reads it again at its next check.
 
         The file says when the copy read goes stale (``stale_in``), if its host says:
         after a notice of a version that the copy does not list, the robot reads once
