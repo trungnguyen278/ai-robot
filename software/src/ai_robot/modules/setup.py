@@ -321,7 +321,6 @@ class SetupModule(Module):
                 await app
         if self.is_open:
             await self._link("stop the set-up service", self.link.stop())
-        await self._saves.landed()  # the count's last change, as an ask's from the app
 
     async def _link(self, what: str, call: Awaitable[None]) -> bool:
         """Ask the link for something. A failure, such as Bluetooth turned off, is logged:

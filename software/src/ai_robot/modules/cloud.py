@@ -377,7 +377,6 @@ class CloudModule(Module):
         for subscription in self.subscriptions:
             subscription.close()
         self.settings.close()
-        await self._saves.landed()  # the binding's last change, as a Drop In turned off
 
     @staticmethod
     async def _follow(
