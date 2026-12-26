@@ -176,7 +176,10 @@ idle = 120.0  # seconds a session may stay silent before it ends
 # Seconds within which each answer comes, from reading its request: 60 at most (set-up
 # 2.4). Joining a Wi-Fi network may take it all, undoing a failed join included.
 join_timeout = 60.0
-bind_timeout = 120.0  # seconds after set-up the screen waits for the server to accept the robot
+# Seconds after set-up the screen waits for the server to accept the robot. It must be longer
+# than [ports.cloud.websocket] reconnect_max, the longest a robot that its home holds waits to
+# ask again, or the screen could say "held" before the server has the set-up; set-up logs it.
+bind_timeout = 120.0
 # Seconds the screen says that the robot cannot be set up, when its owner asks for set-up in
 # the settings and its identity did not open: the longest that Material shows a short
 # message (material-components-web, packages/mdc-snackbar/constants.ts), as [modules.reset] note.
@@ -339,7 +342,9 @@ adapter = "sim"
 connect_timeout = 10.0  # seconds for each step: the token, the handshake, the close after a bye
 hello_timeout = 5.0  # seconds the cloud has to answer the robot's hello
 reconnect_first = 1.0  # seconds: the longest wait before the first new attempt
-reconnect_max = 60.0  # seconds: the longest wait between attempts
+# Seconds: the longest wait between attempts, and between two requests of a robot that its
+# home holds. [modules.setup] bind_timeout must be longer, which set-up logs if it is not.
+reconnect_max = 60.0
 replay = 1000  # messages the robot keeps until the cloud has them, to resume a session
 rate = 50.0  # messages a second the robot handles from the cloud...
 burst = 100  # ...in bursts of up to this many...

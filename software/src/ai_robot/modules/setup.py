@@ -36,7 +36,7 @@ from ai_robot.core.setup_session import (
     ssid_bytes,
     ssid_fields,
 )
-from ai_robot.core.tasks import start_task
+from ai_robot.core.tasks import Saves, start_task
 from ai_robot.messages import (
     BindingChanged,
     LocaleApplied,
@@ -262,7 +262,7 @@ class SetupModule(Module):
         # In the windows that set-up opened by itself, since someone asked or a session
         # finished: kept across restarts.
         self.lost_failures = 0
-        self._saving = asyncio.Lock()  # one save of the count at a time, in order
+        self._saves = Saves("set-up's count of failed attempts", self.log)  # in order
         self.on_network: bool | None = None  # None until the network says
         # Since when the robot has been on none of its networks, or since set-up closed on
         # a session's end while it was: None while it is on one.
@@ -321,6 +321,7 @@ class SetupModule(Module):
                 await app
         if self.is_open:
             await self._link("stop the set-up service", self.link.stop())
+        await self._saves.landed()  # the count's last change, as an ask's from the app
 
     async def _link(self, what: str, call: Awaitable[None]) -> bool:
         """Ask the link for something. A failure, such as Bluetooth turned off, is logged:
@@ -440,13 +441,16 @@ class SetupModule(Module):
         if failures == self.lost_failures:
             return
         self.lost_failures = failures
-        # Saves run in threads: one at a time, in the order they were asked (asyncio.Lock
-        # wakes its first waiter), so that the last to land is the count in memory.
-        async with self._saving:
-            try:
-                await self.record.save(SetupKept(failures))
-            except OSError as error:
-                self.log.error("set-up cannot keep its count of failed attempts: %s", error)
+        # Saves run one at a time, in the order they were asked, each of the count as it is
+        # once its turn comes, so that the last to land is the count in memory; one whose
+        # caller is cancelled, as at a stop, runs all the same (Saves).
+        await self._saves.run(self._save_count)
+
+    async def _save_count(self) -> None:
+        try:
+            await self.record.save(SetupKept(self.lost_failures))
+        except OSError as error:
+            self.log.error("set-up cannot keep its count of failed attempts: %s", error)
 
     def _show(self) -> None:
         """What the screen shows of set-up (PROV-3: an unbound robot says so)."""
