@@ -110,7 +110,8 @@ class SettingsModule(Module):
       the ``settings`` port, and sent to its module
       (``SettingChanged``). At start, the values kept are sent again, before the
       modules run, so that they apply them before anything relies on them. The saves go
-      one at a time, in the order asked, and a stop waits for the last (``Saves``).
+      one at a time, in the order asked, and a stop waits for the last (``Saves``). Once
+      a factory reset began (``Resetting``), nothing more is kept: it erases them (PRIV-6).
     - **The panel.** A press held on the face (``ScreenHeld``), or the cloud's
       ``settings.open``, opens it; the owner closes it, or the screen does after a
       while (``PanelClosed``). An action pressed goes to its module (``SettingPressed``):
@@ -216,8 +217,12 @@ class SettingsModule(Module):
         self._open()
         return {"open": self.is_open}
 
+    def _resetting(self) -> bool:
+        """Whether a factory reset began. At start, its news may still wait to be read."""
+        return self.resetting
+
     def _open(self) -> None:
-        if self.dropping_in or self.resetting or self.resets.pending:  # a reset unread, at start
+        if self.dropping_in or self._resetting():
             return
         if not self.is_open:
             self.is_open = True
@@ -300,6 +305,8 @@ class SettingsModule(Module):
     async def _save(self) -> None:
         """Keep the values chosen. If they cannot be kept, the robot goes on with them in
         memory."""
+        if self._resetting():  # erased: nothing of them may come back
+            return
         try:
             await self.store.save(self.kept)
         except OSError as error:

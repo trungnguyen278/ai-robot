@@ -328,6 +328,21 @@ def test_a_factory_reset_closes_the_panel_and_keeps_it_closed() -> None:
     asyncio.run(main())
 
 
+def test_a_reset_said_at_start_keeps_the_panel_closed_from_a_press_beside_it() -> None:
+    """A reset cut short says so as the modules start, and a press may wait beside its
+    news, read first: the reset is unread still, and the panel stays closed."""
+
+    async def main() -> None:
+        robot = Robot()
+        robot.bus.publish(Resetting(ResetStage.LEAVING))  # as the reset module's start does
+        robot.bus.publish(ScreenHeld(0.5, 0.5))
+        async with running(robot):
+            await until(lambda: robot.settings.resetting)  # once the press was handled
+            assert robot.panels.pending == 0
+
+    asyncio.run(main())
+
+
 def test_a_drop_in_closes_the_panel_and_keeps_it_closed_until_it_ends() -> None:
     """Nothing covers a Drop In's sign: not the panel open as it came, nor one that a
     press held or the cloud would open while it lasts (docs/decisions/0031)."""
