@@ -294,7 +294,7 @@ class SettingsModule(Module):
         # Two tasks choose, the panel's and that of the choices made elsewhere: their saves
         # go in turn, each of the values as they are once its turn comes, so that the last
         # to land holds the latest (``Saves``).
-        await self._saves.run(self._save)
+        await self._save()
         self.bus.publish(SettingChanged(setting.name, value))
 
     async def _save(self) -> None:
