@@ -15,6 +15,7 @@ from ai_robot.core.bus import Message, Subscription
 from ai_robot.core.checks import positive
 from ai_robot.core.module import Module, ModuleContext
 from ai_robot.core.releases import ChannelFile, Reader, Release, choose, passes
+from ai_robot.core.saves import Saves
 from ai_robot.core.settings import SettingsHost
 from ai_robot.core.tasks import start_task
 from ai_robot.core.versions import newer
@@ -111,7 +112,8 @@ class UpdatesModule(Module):
       ``update`` as the request leaves it, or a refusal (``UpdatesChanged``).
     - **It keeps** its owner's choices, an install that waits and the last failed one
       across its restarts (``update_record``), and forgets its owner's choices once the
-      robot is no longer bound to them.
+      robot is no longer bound to them. A stop waits for the last save, and so does a
+      factory reset, after whose beginning none begins (``Saves``).
     - **It names its defaults:** the choices that it holds only as its defaults, because
       it lost its data or was never given them. From its first start or the loss of its
       data, it installs nothing by itself while it holds one, until it reads a cloud's
@@ -161,6 +163,7 @@ class UpdatesModule(Module):
         self.required = False  # the cloud requires an update
         self.update: UpdateState | None = None  # as the cloud sees it, once said
         self._saved: Kept | None = None  # what the record holds
+        self._saves = Saves(self, "what the robot keeps of its updates")
         # The check period that the robot is in, from the first, which begins as it
         # starts: a failure waits for the next, the start's included, so that one found at
         # start is not tried again at once (ADR-0029, decision 5: a second cut fails).
@@ -196,6 +199,7 @@ class UpdatesModule(Module):
     # ---- life ----
 
     async def start(self) -> None:
+        self._saves.begin()
         self._saved = await self.record.load()
         self.kept = self._settle(self._saved)
         self._download = self._wanted()
@@ -262,6 +266,7 @@ class UpdatesModule(Module):
             tasks.create_task(self._follow(self._interactions, self._on_interaction))
             tasks.create_task(self._follow(self._batteries, self._on_battery))
             tasks.create_task(self._follow(self._bindings, self._on_binding))
+            tasks.create_task(self._saves.serve())
             tasks.create_task(self.settings.serve())
 
     async def stop(self) -> None:
@@ -272,6 +277,7 @@ class UpdatesModule(Module):
         for subscription in self._subscriptions:
             subscription.close()
         self.settings.close()
+        await self._saves.close()  # the last change lands, as a choice made just before a stop
 
     @staticmethod
     async def _follow(
@@ -869,9 +875,8 @@ class UpdatesModule(Module):
         )
 
     async def _keep(self) -> None:
-        """Keep what the robot keeps of its updates, across restarts, if it changed: but
-        an install's progress, which only the cloud needs. Then let go of a download that
-        no install wants."""
+        """Keep what the robot keeps of its updates, across restarts, if it changed. Then
+        let go of a download that no install wants."""
         cut, install = self.kept.cut, self.kept.install
         if cut is not None and (
             install is None
@@ -879,20 +884,29 @@ class UpdatesModule(Module):
             or install.state in (InstallState.FAILED, InstallState.RESTARTING)
         ):
             self.kept = dataclasses.replace(self.kept, cut=None)  # that install has ended
-        kept = self.kept
-        if install is not None:
-            kept = dataclasses.replace(kept, install=dataclasses.replace(install, progress=None))
-        if kept != self._saved:
-            try:
-                await self.record.save(kept)
-            except OSError as error:
-                self.log.error("cannot keep what the robot keeps of its updates: %s", error)
-            else:
-                self._saved = kept
+        if self._to_keep() != self._saved:
+            await self._saves.run(self._save)
         wanted = self._wanted()
         if self._download is not None and wanted != self._download:
             await self._discard()
         self._download = wanted
+
+    def _to_keep(self) -> Kept:
+        """What the record is to hold: all but an install's progress, which only the cloud
+        needs."""
+        if self.kept.install is None:
+            return self.kept
+        install = dataclasses.replace(self.kept.install, progress=None)
+        return dataclasses.replace(self.kept, install=install)
+
+    async def _save(self) -> None:
+        kept = self._to_keep()
+        try:
+            await self.record.save(kept)
+        except OSError as error:
+            self.log.error("cannot keep what the robot keeps of its updates: %s", error)
+        else:
+            self._saved = kept
 
     def _wanted(self) -> str | None:
         """The version whose download the robot keeps (ADR-0029, decision 4): that of the

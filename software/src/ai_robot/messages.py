@@ -670,8 +670,9 @@ class ResetStage(StrEnum):
 @dataclass(frozen=True, slots=True)
 class Resetting(Message):
     """The robot is being reset, now at ``stage``. Published by reset. From the first,
-    set-up and the settings close and stay closed, and ``LEAVING`` has cloud take the
-    robot out of its home."""
+    set-up and the settings close and stay closed, no module begins a save of what the
+    reset erases (``SavesEnded``), and ``LEAVING`` has cloud take the robot out of its
+    home."""
 
     stage: ResetStage
 
@@ -682,6 +683,24 @@ class HomeLeft(Message):
     cloud in time. Published by cloud for a reset's ``LEAVING``; read by reset."""
 
     left: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SavesBegan(Message):
+    """Module ``owner`` saves, from now on, what a factory reset erases. Published by each
+    module that does, as it starts; read by reset, which erases only once each of them
+    has said ``SavesEnded`` (docs/decisions/0039)."""
+
+    owner: str  # the module's name
+
+
+@dataclass(frozen=True, slots=True)
+class SavesEnded(Message):
+    """Module ``owner`` begins no more saves, since a reset began (``Resetting``), and its
+    last has landed, or failed: nothing that it saved comes back once erased. Published
+    by each module that said ``SavesBegan``; read by reset."""
+
+    owner: str
 
 
 @dataclass(frozen=True, slots=True)

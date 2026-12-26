@@ -1386,6 +1386,7 @@ def test_the_settings_say_who_the_robot_is_and_whether_it_is_set_up() -> None:
             assert lines["cloud.physical"] is False and lines["cloud.informational"] is True
             cloud.recognise()
             await until(lambda: module.binding.bound)
+            await until(lambda: offered.pending)  # told once the binding is saved
             await read()
             assert lines["cloud.account"] == "Set up"
 

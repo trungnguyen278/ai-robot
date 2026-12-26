@@ -14,8 +14,9 @@ from ai_robot.core.checks import count, positive
 from ai_robot.core.data import Schema
 from ai_robot.core.jose import b64url, b64url_json, jwt_id
 from ai_robot.core.module import Module, ModuleContext
+from ai_robot.core.saves import Saves
 from ai_robot.core.settings import SettingsHost
-from ai_robot.core.tasks import Saves, start_task
+from ai_robot.core.tasks import start_task
 from ai_robot.messages import (
     BatteryReport,
     BindingChanged,
@@ -263,7 +264,7 @@ class CloudModule(Module):
         self.identity = self.port("identity", Identity)
         self.store = self.port("binding", BindingStore)
         self.binding = Binding()
-        self._saves = Saves("the robot's binding", self.log)  # one at a time, in order
+        self._saves = Saves(self, "the robot's binding")  # one at a time, in order
         self.robot_id: str | None = None  # none until its identity opens
         self.capabilities: dict[str, Offer] = {}  # by name
         self.events: dict[str, tuple[EventKind, Schema]] = {}
@@ -298,7 +299,6 @@ class CloudModule(Module):
         self.microphones = self._subscribe(MicrophonesChanged)
         self.resets = self._subscribe(Resetting)
         self.opened_ports = self._subscribe(PortOpened)
-        self.resetting = False  # a factory reset began: the binding is no longer kept
         self._drop_in_offered = False  # whether the settings show cloud.drop_in
 
     def _subscribe(self, kind: type[M], maxsize: int | None = None) -> Subscription[M]:
@@ -307,6 +307,7 @@ class CloudModule(Module):
         return subscription
 
     async def start(self) -> None:
+        self._saves.begin()
         if self.opened("identity"):
             self.robot_id = await self.identity.robot_id()
         else:
@@ -366,6 +367,7 @@ class CloudModule(Module):
             tasks.create_task(self._follow(self.microphones, self._on_microphones))
             tasks.create_task(self._follow(self.resets, self._on_reset))
             tasks.create_task(self._follow(self.opened_ports, self._on_port_opened))
+            tasks.create_task(self._saves.serve())
             tasks.create_task(self.settings.serve())
             tasks.create_task(self._serve_calls())
             tasks.create_task(self._hear())
@@ -377,7 +379,7 @@ class CloudModule(Module):
         for subscription in self.subscriptions:
             subscription.close()
         self.settings.close()
-        await self._saves.landed()  # the binding's last change, as a Drop In turned off
+        await self._saves.close()  # the binding's last change lands, as a Drop In turned off
 
     @staticmethod
     async def _follow(
@@ -722,12 +724,11 @@ class CloudModule(Module):
 
         Saves run one at a time, in the order they were asked, each of the binding as it is
         once its turn comes, so that the last to land is the binding in memory; one whose
-        caller is cancelled, as at a stop, runs all the same (``Saves``)."""
+        caller is cancelled, as at a stop, runs all the same. None begins once a factory
+        reset began (``Saves``)."""
         await self._saves.run(self._save)
 
     async def _save(self) -> None:
-        if self.resetting or self.resets.pending:  # erased: nothing of it may come back
-            return
         try:
             await self.store.save(self.binding)
         except OSError as error:
@@ -760,7 +761,6 @@ class CloudModule(Module):
         self.bus.publish(BindingChanged(self.robot_id, binding.bound, binding.held, within))
 
     async def _on_reset(self, message: Resetting) -> None:
-        self.resetting = True
         if message.stage is not ResetStage.LEAVING:
             return
         if self.binding.server is None and not self.binding.bound:
