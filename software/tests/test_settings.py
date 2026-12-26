@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -424,6 +424,108 @@ def test_a_change_that_cannot_be_kept_still_applies(caplog: pytest.LogCaptureFix
             await robot.panel()
             robot.act("lamp.brightness", 90)
             await robot.panel_where(lambda p: value(p, "lamp.brightness") == 90)
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(main())
+    assert "cannot keep the robot's settings: no space left on device" in caplog.text
+
+
+class Landing(SimSettingsStore):
+    """Its saves, once begun, run to their end, as ones in a thread do: the first save
+    once ``slow`` is set lands, or fails if ``fails`` is, only once ``go`` is set;
+    ``landed`` is each copy that has, in the order they landed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.slow = False
+        self.fails = False
+        self.saving = asyncio.Event()
+        self.go = asyncio.Event()
+        self.landed: list[dict[str, Any]] = []
+        self._landing: set[asyncio.Future[None]] = set()
+
+    async def save(self, values: Mapping[str, Any]) -> None:
+        landing = asyncio.ensure_future(self._land(dict(values)))  # copied as the file's is
+        self._landing.add(landing)
+        await asyncio.shield(landing)
+
+    async def _land(self, values: dict[str, Any]) -> None:
+        if self.slow:
+            self.slow = False
+            self.saving.set()
+            await self.go.wait()
+            if self.fails:
+                raise OSError("no space left on device")
+        self.values = values
+        self.landed.append(values)
+
+
+async def choose_twice(robot: Robot, store: Landing) -> None:
+    """A choice on the panel, then one from elsewhere while the first is being saved:
+    they come from two tasks, so the second's save is asked before the first's lands."""
+    robot.bus.publish(ScreenHeld(0.5, 0.5))
+    await robot.panel()
+    store.slow = True
+    robot.act("lamp.brightness", 70)
+    await within(store.saving.wait(), TIMEOUT)  # the first copy is being saved
+    robot.bus.publish(SettingRequested("lamp.colour", "green"))  # as the app's languages
+    await until(lambda: robot.settings.kept.get("lamp.colour") == "green")  # its save asked
+
+
+BOTH = {"lamp.brightness": 70, "lamp.colour": "green"}
+
+
+def test_the_newer_copy_of_the_settings_lands_last() -> None:
+    """The second save waits for the first to land, then saves both choices: run beside
+    it, the older copy could land last, and the file miss the newer choice."""
+
+    async def main() -> None:
+        store = Landing()
+        async with running(Robot(store)) as robot:
+            await choose_twice(robot, store)
+            store.go.set()
+            await until(lambda: len(store.landed) == 2)
+            assert store.landed == [{"lamp.brightness": 70}, BOTH]
+
+    asyncio.run(main())
+
+
+def test_the_last_choice_lands_though_the_robot_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A choice made while another lands, just before a stop: it lands before the module
+    has stopped, or the robot would start again without it."""
+
+    async def main() -> None:
+        store = Landing()
+        robot = Robot(store)
+        stop = robot.settings.stop
+        at_stop: list[dict[str, Any]] = []  # what had landed once the module stopped
+
+        async def stopping() -> None:  # its run cancelled already, as the app does
+            store.go.set()  # the save under way lands
+            await stop()
+            at_stop.extend(store.landed)
+
+        monkeypatch.setattr(robot.settings, "stop", stopping)
+        async with running(robot):
+            await choose_twice(robot, store)
+        assert at_stop == [{"lamp.brightness": 70}, BOTH]
+
+    asyncio.run(main())
+
+
+def test_a_save_that_fails_is_logged_and_the_next_lands(caplog: pytest.LogCaptureFixture) -> None:
+    """A copy that cannot be kept, as on a full disk, holds up none after it: the next
+    keeps both choices, and the module applies both."""
+
+    async def main() -> None:
+        store = Landing()
+        store.fails = True
+        async with running(Robot(store)) as robot:
+            await choose_twice(robot, store)
+            store.go.set()
+            await until(lambda: (robot.lamp.brightness, robot.lamp.colour) == (70, "green"))
+            await until(lambda: len(store.landed) == 1)
+            assert store.landed == [BOTH]
 
     with caplog.at_level(logging.ERROR):
         asyncio.run(main())
