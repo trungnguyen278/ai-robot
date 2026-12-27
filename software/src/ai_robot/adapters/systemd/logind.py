@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""logind, systemd's login manager: the lock that takes the power key from it, and the
+"""logind, systemd's login manager: the lock that takes the power key from it, the
 shutdown that it starts (docs/decisions/0033-set-up-from-the-power-button.md), or refuses,
-with the locks that block it (docs/decisions/0034-the-words-of-a-refused-shutdown.md).
+with the locks that block it (docs/decisions/0034-the-words-of-a-refused-shutdown.md), and
+the restart into an update (``adapters/rauc``).
 
 logind handles the power key itself, and shuts the system down on a press
 (logind.conf(5): ``HandlePowerKey=`` defaults to ``poweroff``), unless a program holds
@@ -15,7 +16,8 @@ The user who runs the robot must be allowed, through polkit, the actions
 only to the user of an active or inactive session, never to a service's, and
 ``org.freedesktop.login1.power-off``, with ``power-off-multiple-sessions`` for when
 someone else is logged in (src/login/org.freedesktop.login1.policy, systemd v259; read
-2026-12-24). software/README.md gives the rule.
+2026-12-24); a robot that updates itself, ``reboot`` and ``reboot-multiple-sessions`` too.
+software/README.md gives the rule.
 
 logind refuses a shutdown that a lock on ``shutdown`` blocks: one in ``block`` mode, or in
 ``block-weak`` mode taken by another user than the one who asks, unless polkit lets the
@@ -35,10 +37,10 @@ import os
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from dbus_fast import AuthError, Message, MessageType
+from dbus_fast import Message, MessageType
 from dbus_fast.aio import MessageBus
 
-from ai_robot.adapters.dbus import CallError, call, connect
+from ai_robot.adapters.dbus import CallError, call, reach
 from ai_robot.core.checks import positive
 from ai_robot.ports.shutdown import Blocker, Shutdown, ShutdownRefused
 
@@ -79,7 +81,7 @@ async def inhibit(address: str, what: str, reason: str, timeout: float) -> int:
     deadline = asyncio.get_running_loop().time() + timeout
     try:
         async with asyncio.timeout_at(deadline):
-            bus = await _connect(address, unix_fds=True)
+            bus = await reach(address, unix_fds=True)
     except TimeoutError as error:
         raise ConnectionError("the D-Bus did not answer the request for logind's lock") from error
     request = Message(
@@ -117,14 +119,21 @@ async def inhibit(address: str, what: str, reason: str, timeout: float) -> int:
     return lock
 
 
-async def _connect(address: str, *, unix_fds: bool = False) -> MessageBus:
-    """``connect``, with a bus that cannot be reached a ``ConnectionError``, as a call
-    that fails is: dbus-fast raises the socket's ``OSError``, or ``AuthError``
-    (``MessageBus.connect``, dbus-fast 5.2.0)."""
+async def ask(
+    address: str, timeout: float, member: str, signature: str = "", body: Sequence[Any] = ()
+) -> list[Any]:
+    """Call ``member`` of logind's manager, on the D-Bus ``address``; its reply's values.
+    ``CallError`` if logind refuses, and ``ConnectionError`` if the bus cannot be reached, or
+    logind does not answer within ``timeout`` seconds."""
     try:
-        return await connect(address, unix_fds=unix_fds)
-    except (OSError, AuthError) as error:
-        raise ConnectionError(f"cannot reach the D-Bus: {type(error).__name__}") from error
+        async with asyncio.timeout(timeout):
+            bus = await reach(address)
+            try:
+                return await call(bus, LOGIN1, LOGIN1_PATH, MANAGER, member, signature, body)
+            finally:
+                bus.disconnect()
+    except (TimeoutError, EOFError) as error:  # EOFError: the bus was lost meanwhile
+        raise ConnectionError(f"logind did not answer {member}") from error
 
 
 async def _end(bus: MessageBus, pending: asyncio.Future[Message]) -> None:
@@ -206,12 +215,4 @@ class LogindShutdown(Shutdown):
         return blockers
 
     async def _call(self, member: str, signature: str = "", body: Sequence[Any] = ()) -> list[Any]:
-        try:
-            async with asyncio.timeout(self.timeout):
-                bus = await _connect(self.bus_address)
-                try:
-                    return await call(bus, LOGIN1, LOGIN1_PATH, MANAGER, member, signature, body)
-                finally:
-                    bus.disconnect()
-        except TimeoutError as error:
-            raise ConnectionError(f"logind did not answer {member}") from error
+        return await ask(self.bus_address, self.timeout, member, signature, body)

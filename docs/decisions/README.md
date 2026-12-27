@@ -36,7 +36,7 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0026](0026-a-reset-clears-the-tpm.md) | A reset always ends with a new identity: the TPM cleared by early boot, or the clear owed | Accepted; amended by [0027](0027-trials-rehearse-the-reset.md) and [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md); revised 2026-12-16 and 2026-12-22 | 2026-12-15 |
 | [0027](0027-trials-rehearse-the-reset.md) | An update's trial rehearses the reset and judges the TPM by the boot that installed it; a clear once made is owed no more | Accepted | 2026-12-16 |
 | [0028](0028-a-second-reset-goes-on.md) | A second reset goes on; a reset the system refuses changes nothing, and the screen says so | Accepted; revised 2026-12-22 | 2026-12-20 |
-| [0029](0029-download-then-install.md) | An update is downloaded whole, then installed; installs held after a loss of data wait 7 days at most | Accepted; revised 2026-12-22, twice | 2026-12-22 |
+| [0029](0029-download-then-install.md) | An update is downloaded whole, then installed; installs held after a loss of data wait 7 days at most | Accepted; revised 2026-12-22, twice, and 2026-12-27 | 2026-12-22 |
 | [0030](0030-the-boot-waits-for-the-tpm-in-the-initrd.md) | The boot waits for the TPM in the initrd only, and for `tpm_wait` at most | Accepted | 2026-12-22 |
 | [0031](0031-drop-in-chime-and-sign.md) | A Drop In's chime, sign and hang-up on the robot | Proposed | 2026-12-23 |
 | [0032](0032-echo.md) | Echo: PipeWire's canceller, a device's own, or none, chosen in the configuration | Accepted | 2026-12-23 |

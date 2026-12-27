@@ -16,7 +16,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import Any, TypeAlias
 
 from ai_robot.core.config import platform_dir
 from ai_robot.core.data import Schema
@@ -24,6 +24,8 @@ from ai_robot.core.versions import newer
 
 WHOLE = 100  # a release's phase when its file gives none: every device (Phased releases)
 LARGEST_FILE = 4 << 20  # bytes in a channel file at most, the bound included (The channel file)
+
+Bundle: TypeAlias = tuple[str, int, str]  # a release's version, size and SHA-256
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +45,12 @@ class Release:
     lowest: str | None = None
     notes: str | None = None
     rollout_percent: int = WHOLE
+
+    @property
+    def bundle(self) -> Bundle:
+        """What tells its bundle from every other: its version, size and SHA-256. The same
+        version may get another bundle, as when its publisher signs it again."""
+        return self.version, self.size, self.sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +114,7 @@ def channel_file(data: Mapping[str, Any]) -> ChannelFile:
             model=release["model"],
             version=release["version"],
             url=release["url"],
-            size=release["size"],
+            size=int(release["size"]),  # JSON may write a whole number as 1.0 or 1e3
             sha256=release["sha256"],
             lowest=release.get("from"),
             notes=release.get("notes"),

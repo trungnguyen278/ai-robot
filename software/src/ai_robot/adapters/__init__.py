@@ -19,6 +19,8 @@ adapters is selected:
 - ``timedated/``, with dbus-fast: the robot's time zone (Linux);
 - ``systemd/``, with dbus-fast: the factory reset of the robot's image, and its shutdown
   through logind (Linux);
+- ``rauc/``, with aiohttp and dbus-fast: the updates, downloaded, then installed by RAUC
+  (Linux);
 - ``evdev/``, with dbus-fast: the power button, read from its input device (Linux);
 - ``sun/``: sunrise and sunset;
 - ``wake/``: the screen woken by the kiosk's helper, ``ai-robot-wake`` (Linux);
@@ -106,7 +108,10 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "sim": "ai_robot.adapters.sim.updates:SimUpdateChannels",
         "https": "ai_robot.adapters.https.channels:HttpsUpdateChannels",
     },
-    "updater": {"sim": "ai_robot.adapters.sim.updates:SimUpdater"},
+    "updater": {
+        "sim": "ai_robot.adapters.sim.updates:SimUpdater",
+        "rauc": "ai_robot.adapters.rauc.updater:RaucUpdater",
+    },
     "update_record": {
         "sim": "ai_robot.adapters.sim.updates:SimUpdateRecord",
         "file": "ai_robot.adapters.files.update_record:FileUpdateRecord",

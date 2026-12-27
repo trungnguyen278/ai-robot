@@ -32,6 +32,7 @@ EXTRAS = {
     ("factory_reset", "systemd"): "dbus_fast",
     ("buttons", "evdev"): "dbus_fast",
     ("shutdown", "logind"): "dbus_fast",
+    ("updater", "rauc"): "dbus_fast",
     ("display_power", "helper"): "fcntl",  # its helper's ABI is Linux's
 }
 PROFILES = sorted(

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from local_dbus import private_bus
+from local_dbus import lose, private_bus
 from waiting import until, within
 
 from ai_robot.ports.buttons import Button, ButtonEvent
@@ -307,6 +307,19 @@ def test_a_bus_that_cannot_be_reached_fails_each_call(
     asyncio.run(main())
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "cannot ask logind" in warnings[0]
+
+
+def test_a_bus_that_goes_while_logind_is_asked_fails_the_call(bus: str) -> None:
+    async def main() -> None:
+        async with logind_on(bus) as logind:
+            logind.silent.add("PowerOff")
+            asked = asyncio.create_task(logind_shutdown(bus, timeout=2 * TIMEOUT).power_off())
+            await until(lambda: logind.calls, TIMEOUT)
+            await lose(bus)
+            with pytest.raises(ConnectionError, match="did not answer PowerOff"):
+                await within(asked, TIMEOUT)
+
+    asyncio.run(main())
 
 
 def test_the_robot_s_own_locks_are_the_reasons_the_screen_names() -> None:

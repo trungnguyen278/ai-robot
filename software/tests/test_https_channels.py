@@ -18,6 +18,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 from fake_publisher import HOST, Answer, Authority, FakePublisher
+from logs import of_the_test
 from waiting import until, within
 
 from ai_robot.adapters import create_adapter
@@ -68,7 +69,7 @@ def quiet(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
     """No log of a read names an address."""
     with caplog.at_level(logging.DEBUG, logger="ai_robot"):
         yield
-    assert not [text for text in caplog.messages if HOST in text or PATH in text]
+    assert not [line for line in of_the_test(caplog) if HOST in line or PATH in line]
 
 
 @contextlib.asynccontextmanager
@@ -311,9 +312,11 @@ def test_a_read_takes_no_longer_than_its_time(authority: Authority, slow: str) -
     async def trickle(request: web.Request) -> web.StreamResponse:
         response = web.StreamResponse()
         await response.prepare(request)
-        while True:
-            await response.write(b" ")
-            await asyncio.sleep(0.01)
+        with contextlib.suppress(ConnectionResetError):  # until the robot gives up
+            while True:
+                await response.write(b" ")
+                await asyncio.sleep(0.01)
+        return response
 
     async def redirect(_: web.Request) -> web.StreamResponse:
         await asyncio.sleep(0.1)

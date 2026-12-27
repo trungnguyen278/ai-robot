@@ -7,10 +7,9 @@ The user who runs the robot must be allowed to set the time zone through polkit.
 
 from __future__ import annotations
 
-from dbus_fast import Message, MessageType
 from dbus_fast.aio import MessageBus
 
-from ai_robot.adapters.dbus import call, connect
+from ai_robot.adapters.dbus import CallError, call, connect
 from ai_robot.ports.time_zone import TimeZone
 
 # Fixed by systemd-timedated and D-Bus (org.freedesktop.timedate1(5)).
@@ -46,23 +45,12 @@ class TimedatedTimeZone(TimeZone):
 
     async def set(self, zone: str) -> None:
         assert self._bus is not None, "the time zone is not open"
+        body = [zone, False]  # never ask a person to authenticate
         try:
-            reply = await self._bus.call(
-                Message(
-                    destination=TIMEDATE,
-                    path=TIMEDATE_PATH,
-                    interface=TIMEDATE,
-                    member="SetTimezone",
-                    signature="sb",
-                    body=[zone, False],  # never ask a person to authenticate
-                )
-            )
+            await call(self._bus, TIMEDATE, TIMEDATE_PATH, TIMEDATE, "SetTimezone", "sb", body)
+        except CallError as error:
+            if error.name == INVALID_ARGS:
+                raise ValueError(f"{zone!r} is not a time zone the system knows") from error
+            raise OSError(f"systemd-timedated refused the time zone: {error}") from error
         except Exception as error:  # the bus itself failed: the robot goes on without it
             raise OSError(f"cannot reach systemd-timedated: {error}") from error
-        if reply is not None and reply.message_type is not MessageType.ERROR:
-            return
-        detail = reply.body[0] if reply is not None and reply.body else "no reply"
-        if reply is not None and reply.error_name == INVALID_ARGS:
-            raise ValueError(f"{zone!r} is not a time zone the system knows: {detail}")
-        name = reply.error_name if reply is not None else "?"
-        raise OSError(f"systemd-timedated refused the time zone: {name}: {detail}")

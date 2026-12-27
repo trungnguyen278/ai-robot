@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: MIT
-"""Following a service's owner on the bus (``adapters/dbus.py``), from the bus's own
-messages: the bus sets each message's sender (the D-Bus specification)."""
+"""What the adapters of system services share of D-Bus (``adapters/dbus.py``): following a
+service's owner, from the bus's own messages, whose sender the bus sets (the D-Bus
+specification), and calls, on private buses (local_dbus.py)."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
+from local_dbus import lose, private_bus
+from waiting import within
 
 pytest.importorskip("dbus_fast")
 
 from dbus_fast import Message, MessageType
 
-from ai_robot.adapters.dbus import BUS_NAME, BUS_PATH, Owner
+from ai_robot.adapters.dbus import BUS_NAME, BUS_PATH, Owner, call, connect
 
 NAME = "org.bluez"
+TIMEOUT = 10.0  # seconds that a call here may take, far above what it needs
 
 
 def owner_changed(name: str, old: str, new: str, sender: str = BUS_NAME) -> Message:
@@ -69,6 +74,8 @@ class Bus:
     """A bus that answers ``GetNameOwner`` with ``owner``, after the name has changed
     owner to ``new``, as a reply can come after a change it does not know of."""
 
+    connected = True
+
     def __init__(self, owner: Owner, answer: str, new: str | None) -> None:
         self.owner, self.answer, self.new = owner, answer, new
 
@@ -95,3 +102,36 @@ def test_following_starts_from_the_bus_answer_unless_a_change_came(
     bus: Any = Bus(owner, answer, new)
     asyncio.run(owner.follow(bus))
     assert owner.unique == unique
+
+
+async def ping(bus: Any) -> None:
+    await within(call(bus, BUS_NAME, BUS_PATH, "org.freedesktop.DBus.Peer", "Ping"), TIMEOUT)
+
+
+def test_a_call_on_a_lost_connection_fails_at_once_and_leaves_the_others_alone(
+    tmp_path: Path,
+) -> None:
+    """Another connection may have the lost one's descriptor by then: the system gives the
+    lowest number that is free (open(2))."""
+
+    async def main(first: str, second: str) -> None:
+        lost = await connect(first)
+        ended = asyncio.ensure_future(lost.wait_for_disconnect())
+        await lose(first)
+        with pytest.raises(EOFError):
+            await within(ended, TIMEOUT)
+        others = [await connect(second)]
+        while others[-1]._fd != lost._fd:
+            others.append(await connect(second))
+            assert len(others) < 20, "no connection took the lost one's descriptor"
+        with pytest.raises(ConnectionError, match="lost the D-Bus"):
+            await ping(lost)
+        for other in others:
+            await ping(other)
+            other.disconnect()
+
+    folders = tmp_path / "1", tmp_path / "2"  # short: a socket's path holds 99 bytes (libdbus)
+    for folder in folders:
+        folder.mkdir()
+    with private_bus(folders[0]) as first, private_bus(folders[1]) as second:
+        asyncio.run(main(first, second))

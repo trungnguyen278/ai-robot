@@ -254,6 +254,11 @@ class InstallFailed(Exception):
         self.error = InstallError(error)
 
 
+class WrongBundle(Exception):
+    """The bundle at a release's address is not the one that its channel's file names, as
+    after its publisher signed the release again."""
+
+
 class Updater(Port):
     """Installs a release in two steps (docs/decisions/0014-updates.md, as
     docs/decisions/0029-download-then-install.md amends it):
@@ -283,10 +288,17 @@ class Updater(Port):
     async def download(self, release: Release, progress: Callable[[int], None]) -> None:
         """Download what the robot does not hold yet of ``release``'s bundle, telling
         ``progress`` how much it holds, in whole percent, as it changes; a download of
-        another release takes the place of the one held. Returns once the bundle is whole
+        another bundle takes the place of the one held. Returns once the bundle is whole
         and checked; raises ``InstallFailed`` (``download_failed``, ``invalid_update``)
         if it cannot be. Cancelled, it stops and keeps what it holds: a pause, which the
-        next call goes on from."""
+        next call goes on from.
+
+        ``WrongBundle`` is raised, with nothing held any more, when the address gives
+        another bundle than ``release``'s. It judges nothing yet: the file that named the
+        bundle may be older than the bundle. The caller reads the channel's file again,
+        and asks for the release that it names then. Asked for the same bundle once more,
+        the updater downloads it from the start, or raises ``InstallFailed`` at once
+        (ADR-0029, decision 2)."""
 
     @abstractmethod
     async def discard(self) -> None:
@@ -311,7 +323,8 @@ class Updater(Port):
 
     @abstractmethod
     async def restart(self) -> None:
-        """Restart the robot into the release just written, on trial."""
+        """Restart the robot into the release just written, on trial. Raises
+        ``InstallFailed`` (``install_failed``) if the system does not restart it."""
 
 
 @dataclass(frozen=True, slots=True)
