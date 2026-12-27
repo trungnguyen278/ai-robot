@@ -15,7 +15,7 @@ import waiting
 from local_dbus import impersonate, private_bus
 from waiting import within
 
-from ai_robot.ports.network import JoinError, JoinFailure, NetworkState, Security
+from ai_robot.ports.network import JoinError, JoinFailure, NetworkState, NetworkStatus, Security
 
 PSK, SAE, OWE, EAP = 0x100, 0x400, 0x800, 0x200
 TIMEOUT = 5.0
@@ -48,27 +48,50 @@ def points() -> list[Any]:
     ]
 
 
-@contextlib.asynccontextmanager
-async def started(bus: str, scan_timeout: float = 1.0) -> AsyncIterator[tuple[Any, Any]]:
-    from fake_networkmanager import FakeNetworkManager
-
+def robot(bus: str, scan_timeout: float = 1.0) -> Any:
     from ai_robot.adapters.networkmanager.network import NetworkManagerNetwork
 
-    manager = FakeNetworkManager(bus, points())
-    await manager.start()
-    network = NetworkManagerNetwork(
+    return NetworkManagerNetwork(
         interface="wlan0",
         bus=bus,
         scan_timeout=scan_timeout,
         scan_poll=SCAN_POLL,
         undo_timeout=UNDO,
     )
+
+
+@contextlib.asynccontextmanager
+async def started(bus: str, scan_timeout: float = 1.0) -> AsyncIterator[tuple[Any, Any]]:
+    from fake_networkmanager import FakeNetworkManager
+
+    manager = FakeNetworkManager(bus, points())
+    await manager.start()
+    network = robot(bus, scan_timeout)
     await network.open()
     try:
         yield manager, network
     finally:
         await network.close()
         await manager.stop()
+
+
+@contextlib.asynccontextmanager
+async def resetting(bus: str) -> AsyncIterator[Any]:
+    """The factory reset's own connection to the bus."""
+    from ai_robot.adapters.dbus import connect
+
+    client = await connect(bus)
+    try:
+        yield client
+    finally:
+        client.disconnect()
+
+
+def joining_home(network: Any, timeout: float = 60.0) -> asyncio.Task[NetworkStatus]:
+    """The robot joins the network Home, with a good password."""
+    return asyncio.create_task(
+        network.join(b"Home", "correct horse", hidden=False, security=None, timeout=timeout)
+    )
 
 
 def test_a_scan_lists_each_network_once_with_its_security(bus: str) -> None:
@@ -118,11 +141,11 @@ def test_joining_with_the_right_password(bus: str) -> None:
                 "192.168.1.23",
                 True,
             )
-            (profile,) = manager.profiles.values()
+            (path,) = manager.saved
+            profile = manager.profiles[path]
             assert profile["802-11-wireless"]["ssid"] == b"Home"
             assert profile["802-11-wireless-security"] == {"psk": "correct horse"}
             assert profile["connection"]["autoconnect"] is True
-            assert profile["user"] == {"data": {"ai-robot.setup": "joined"}}  # forgotten on reset
 
     asyncio.run(main())
 
@@ -144,8 +167,255 @@ def test_a_failed_join_leaves_no_profile(
                 await network.join(ssid, password, hidden=False, security=None, timeout=5.0)
             assert error.value.failure is failure
             assert manager.profiles == {}
+            assert "Save" not in manager.calls  # nor was its password ever on the disk
 
     asyncio.run(main())
+
+
+def test_a_network_is_on_the_disk_only_once_the_robot_is_on_it(bus: str) -> None:
+    """Until then, NetworkManager has its profile in memory only, and its password."""
+    from fake_networkmanager import ACTIVATED
+
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.held["Save"] = saving = asyncio.Event()
+            joining = joining_home(network)
+            await waiting.until(lambda: "Save" in manager.calls, timeout=TIMEOUT)
+            assert manager.state == ACTIVATED
+            assert len(manager.profiles) == 1 and manager.saved == []
+            saving.set()
+            assert (await within(joining, TIMEOUT)).state is NetworkState.CONNECTED
+            (path,) = manager.saved
+            assert manager.profiles[path]["connection"]["uuid"] == OWN[0]
+
+    asyncio.run(main())
+
+
+def test_a_network_that_cannot_be_kept_is_not_joined(bus: str) -> None:
+    """As when the disk is full: the robot would lose it at its next start."""
+    from fake_networkmanager import DISCONNECTED, EXITING
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.refused["Save"] = EXITING
+            with pytest.raises(ConnectionError, match="Save"):
+                await within(joining_home(network), TIMEOUT)
+            assert manager.profiles == {}
+            await waiting.until(lambda: manager.state == DISCONNECTED, timeout=TIMEOUT)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("step", ["AddAndActivateConnection2", "joining", "Save"])
+def test_a_join_cut_short_leaves_nothing(bus: str, step: str) -> None:
+    """Cancelled as NetworkManager adds the profile, joins or saves the profile, as the
+    factory reset ends an app's session: NetworkManager goes on, so the join waits until it
+    has added the profile, and deletes it."""
+    from fake_networkmanager import CONFIG, DISCONNECTED
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.held[step] = going = asyncio.Event()
+            manager.stall = step == "joining"
+            joining = joining_home(network)
+            await waiting.until(
+                lambda: manager.state == CONFIG if manager.stall else step in manager.calls,
+                timeout=TIMEOUT,
+            )
+            joining.cancel()
+            if step == "AddAndActivateConnection2":
+                await asyncio.sleep(UNDO / 4)
+                assert not joining.done()  # it waits for what it asked
+            else:
+                await waiting.until(lambda: manager.profiles == {}, timeout=TIMEOUT)
+            going.set()
+            with pytest.raises(asyncio.CancelledError):
+                await within(joining, TIMEOUT)
+            assert "Delete" in manager.calls and manager.profiles == {}
+            await waiting.until(lambda: manager.state == DISCONNECTED, timeout=TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_a_join_cut_short_at_any_moment_leaves_nothing_the_reset_would_miss(bus: str) -> None:
+    """Cancelled a little later each time, until past the time that a whole join takes."""
+    from ai_robot.adapters.networkmanager.profiles import forget_made
+
+    steps = 30
+
+    async def main() -> None:
+        async with started(bus) as (manager, network), resetting(bus) as client:
+            began = asyncio.get_running_loop().time()
+            await within(joining_home(network), TIMEOUT)
+            whole = asyncio.get_running_loop().time() - began
+            assert await forget_made(client) == 1
+            for step in range(steps):
+                manager.calls.clear()
+                joining = joining_home(network)
+                await asyncio.sleep(1.2 * whole * step / steps)
+                joining.cancel()
+                await within(asyncio.wait([joining]), TIMEOUT)
+                assert manager.volatile == set()  # nor does any profile come later
+                assert "Save" in manager.calls or manager.profiles == {}
+                await forget_made(client)
+                assert manager.profiles == {}
+
+    asyncio.run(main())
+
+
+def test_undoing_a_cancelled_join_takes_no_longer_than_undo_timeout(bus: str) -> None:
+    """Whatever was left of the join's time: the reset, or the robot's stop, waits for it."""
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.silent = {"AddAndActivateConnection2"}  # NetworkManager hangs
+            joining = joining_home(network, timeout=60.0)
+            await waiting.until(
+                lambda: "AddAndActivateConnection2" in manager.calls, timeout=TIMEOUT
+            )
+            began = asyncio.get_running_loop().time()
+            joining.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await within(joining, TIMEOUT)
+            assert asyncio.get_running_loop().time() - began >= UNDO * 0.9
+
+    asyncio.run(main())
+
+
+def test_a_profile_added_after_the_factory_reset_looked_is_never_on_the_disk(bus: str) -> None:
+    """NetworkManager adds a profile whether or not the robot still waits, and may do so
+    once the reset has looked for the robot's: it has it in memory only, and the robot
+    forgets it as it starts again."""
+    from fake_networkmanager import ACTIVATED
+
+    from ai_robot.adapters.networkmanager.profiles import forget_made
+
+    async def main() -> None:
+        async with started(bus) as (manager, network), resetting(bus) as client:
+            manager.held["AddAndActivateConnection2"] = adding = asyncio.Event()
+            joining = joining_home(network)
+            await waiting.until(
+                lambda: "AddAndActivateConnection2" in manager.calls, timeout=TIMEOUT
+            )
+            assert await forget_made(client) == 0
+            await network.close()  # the robot is killed: nothing undoes its join
+            adding.set()
+            await waiting.until(lambda: manager.state == ACTIVATED, timeout=TIMEOUT)
+            assert len(manager.profiles) == 1 and manager.saved == []
+            again = robot(bus)
+            await again.open()
+            try:
+                assert manager.profiles == {}
+                assert (await again.status()).state is NetworkState.DISCONNECTED
+            finally:
+                await again.close()
+                joining.cancel()
+                await asyncio.wait([joining])
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("ours", "in_memory"),
+    [(True, False), (False, True)],
+    ids=["saved", "another program's"],
+)
+def test_the_robot_keeps_any_other_network_as_it_starts(
+    bus: str, ours: bool, in_memory: bool
+) -> None:
+    from fake_networkmanager import ACTIVATED
+
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    async def main() -> None:
+        async with started(bus) as (manager, _):
+            path = manager.save(b"Home", "correct horse", own=OWN[7] if ours else None)
+            if in_memory:
+                manager.volatile.add(path)
+            manager.active, manager.state = path, ACTIVATED
+            again = robot(bus)
+            await again.open()
+            await again.close()
+            assert list(manager.profiles) == [path]
+
+    asyncio.run(main())
+
+
+def test_a_robot_on_no_network_starts_without_a_warning(
+    bus: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        async with started(bus) as (_, network):
+            assert (await network.status()).state is NetworkState.DISCONNECTED
+
+    asyncio.run(main())
+    assert [record for record in caplog.records if record.name.startswith("ai_robot")] == []
+
+
+def test_the_robot_starts_when_it_cannot_tell_whether_a_join_was_cut_short(
+    bus: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def main() -> None:
+        async with started(bus) as (manager, _):
+            manager.exit_after = "GetDeviceByIpIface"
+            again = robot(bus)
+            await again.open()
+            await again.close()
+
+    asyncio.run(main())
+    assert "cannot tell whether a join was cut short" in caplog.text
+
+
+def test_a_new_network_takes_a_uuid_that_no_profile_has(bus: str) -> None:
+    """Not one of a profile that NetworkManager does not show the robot either."""
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.save(b"Office", "office password", own=OWN[0])
+            manager.private.add(manager.save(b"Cafe", "cafe password", own=OWN[1]))
+            await within(joining_home(network), TIMEOUT)
+            assert [manager.profiles[path]["connection"]["uuid"] for path in manager.saved] == [
+                *OWN[:3]
+            ]
+
+    asyncio.run(main())
+
+
+def test_a_join_fails_when_networkmanager_stops_as_it_is_asked_for_a_free_uuid(bus: str) -> None:
+    """The robot does not take its failures for UUIDs that are all taken."""
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            manager.save(b"Office", "office password", own=OWN[0])
+            manager.exit_after = "GetConnectionByUuid"
+            with pytest.raises(ConnectionError, match="NetworkManager is exiting"):
+                await within(joining_home(network), TIMEOUT)
+
+    asyncio.run(main())
+
+
+def test_a_robot_that_can_keep_no_more_networks_says_so(
+    bus: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from ai_robot.adapters.networkmanager import profiles
+
+    monkeypatch.setattr(profiles, "OWN", profiles.OWN[:1])
+
+    async def main() -> None:
+        async with started(bus) as (manager, network):
+            office = manager.save(b"Office", "office password", own=profiles.OWN[0])
+            with pytest.raises(JoinError, match="keeps no more networks") as error:
+                await within(joining_home(network), TIMEOUT)
+            assert error.value.failure is JoinFailure.OTHER
+            assert "AddAndActivateConnection2" not in manager.calls
+            assert manager.saved == [office]
+
+    asyncio.run(main())
+    assert "the robot keeps 1 networks, the most it can" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -201,39 +471,52 @@ def test_a_new_password_replaces_the_saved_one_once_it_works(bus: str) -> None:
                 await network.join(b"Home", "wrong horse", hidden=False, security=None, timeout=5.0)
             assert list(manager.profiles) == [old]  # a wrong one loses nothing
             await network.join(b"Home", "correct horse", hidden=False, security=None, timeout=5.0)
-            assert old not in manager.profiles and len(manager.profiles) == 1
+            assert old not in manager.profiles and len(manager.saved) == 1
 
     asyncio.run(main())
 
 
-def test_a_join_that_takes_too_long_is_abandoned(bus: str) -> None:
+@pytest.mark.parametrize("known", [False, True])
+def test_a_join_that_takes_too_long_is_abandoned(bus: str, known: bool) -> None:
     """Given more than undoing takes, as set-up's join_timeout is: the attempt stops, and
-    what it did is undone within the join's time."""
+    what it did is undone within the join's time. A network the robot knows stays known."""
+    from fake_networkmanager import DISCONNECTED
+
     limit = UNDO + 0.3
 
     async def main() -> None:
         async with started(bus) as (manager, network):
+            password = "correct horse"
+            before = [manager.save(b"Home", password)] if known else []
             manager.stall = True
             began = asyncio.get_running_loop().time()
             with pytest.raises(JoinError) as error:
-                await network.join(
-                    b"Home", "correct horse", hidden=False, security=None, timeout=limit
+                await within(
+                    network.join(
+                        b"Home",
+                        None if known else password,
+                        hidden=False,
+                        security=None,
+                        timeout=limit,
+                    ),
+                    TIMEOUT,
                 )
             assert asyncio.get_running_loop().time() - began < limit  # undone in its time
             assert error.value.failure is JoinFailure.OTHER
-            assert "DeactivateConnection" in manager.calls and manager.profiles == {}
+            assert list(manager.profiles) == before
+            await waiting.until(lambda: manager.state == DISCONNECTED, timeout=TIMEOUT)
 
     asyncio.run(main())
 
 
 def test_undoing_a_join_stops_at_its_time(bus: str) -> None:
     """Set-up 2.4: the join answers within its time, however long NetworkManager takes to
-    undo it; what is left stays, marked as the robot's."""
+    undo it; what is left is in its memory only."""
 
     async def main() -> None:
         async with started(bus) as (manager, network):
             manager.stall = True
-            manager.silent = {"DeactivateConnection"}
+            manager.silent = {"Delete"}
             began = asyncio.get_running_loop().time()
             with pytest.raises(JoinError) as error:
                 await within(
@@ -244,24 +527,35 @@ def test_undoing_a_join_stops_at_its_time(bus: str) -> None:
                 )
             assert asyncio.get_running_loop().time() - began >= 1.0 - UNDO / 2
             assert error.value.failure is JoinFailure.OTHER
-            assert "Delete" not in manager.calls and len(manager.profiles) == 1
+            assert "Delete" in manager.calls and manager.saved == []
 
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("hung", ["GetAllAccessPoints", "AddAndActivateConnection2"])
-def test_a_step_that_hangs_ends_the_join_with_time_to_undo(bus: str, hung: str) -> None:
-    """Before the activation, and the call that starts it, whose profile the robot never
-    hears of: there is nothing to undo."""
+@pytest.mark.parametrize(
+    ("known", "hung"),
+    [(False, "GetAllAccessPoints"), (True, "ActivateConnection")],
+)
+def test_a_step_that_hangs_ends_the_join_with_time_to_undo(
+    bus: str, known: bool, hung: str
+) -> None:
+    """Before the activation, and the call that starts it with a profile saved before:
+    there is nothing to undo."""
 
     async def main() -> None:
         async with started(bus) as (manager, network):
+            if known:
+                manager.save(b"Home", "correct horse")
             manager.silent = {hung}
             began = asyncio.get_running_loop().time()
             with pytest.raises(JoinError) as error:
                 await within(
                     network.join(
-                        b"Home", "correct horse", hidden=False, security=None, timeout=1.0
+                        b"Home",
+                        None if known else "correct horse",
+                        hidden=False,
+                        security=None,
+                        timeout=1.0,
                     ),
                     TIMEOUT,
                 )
@@ -480,68 +774,149 @@ def test_a_path_from_one_networkmanager_never_reaches_the_next(bus: str) -> None
     asyncio.run(main())
 
 
+def test_the_robot_s_own_uuids_never_change() -> None:
+    """A network that an earlier release joined is found by the UUID it gave."""
+    pytest.importorskip("dbus_fast")
+    from ai_robot.adapters.networkmanager.profiles import OWN
+
+    assert len(set(OWN)) == 256
+    assert (OWN[0], OWN[-1]) == (
+        "c8e25abc-f58a-51b3-ba26-fdb31a05affb",
+        "ef8702e6-e013-56b7-a335-312a800bf366",
+    )
+
+
 @pytest.mark.parametrize(
     ("knob", "member"),
     [
+        ("leave_after", "GetConnectionByUuid"),  # the profile is deleted of one that left
+        ("exit_after", "GetConnectionByUuid"),  # it keeps its name, and fails each call
         ("leave_after", "ListConnections"),  # each profile is asked of one no longer there
         ("leave_after", "GetSettings"),
-        ("exit_after", "ListConnections"),  # it keeps its name, and fails each call
+        ("exit_after", "ListConnections"),
     ],
 )
 def test_the_factory_reset_fails_when_networkmanager_stops(
     bus: str, knob: str, member: str
 ) -> None:
-    """A reset that cannot read every profile fails, to be done again, and deletes no
-    profile of the NetworkManager that follows: had it taken the profiles it read for all
-    of them, the next NetworkManager would join a network set-up joined."""
+    """A reset that cannot look for every profile fails, to be done again, and deletes no
+    profile of the NetworkManager that follows: had it taken the profiles it found for all
+    of them, the next NetworkManager would join a network set-up joined. The profiles that
+    it lists are those set-up made before they had UUIDs of their own."""
     from fake_networkmanager import FakeNetworkManager
 
-    from ai_robot.adapters.dbus import connect
-    from ai_robot.adapters.networkmanager.profiles import MADE, MARK, forget_made
+    from ai_robot.adapters.networkmanager.profiles import MADE, MARK, OWN, forget_made
+
+    def old(own: str) -> dict[str, Any]:
+        return {"own": own} if member == "GetConnectionByUuid" else {"user": {MARK: MADE}}
 
     async def main() -> None:
         manager = FakeNetworkManager(bus, [])
-        home = manager.save(b"Home", "correct horse", user={MARK: MADE})
-        cafe = manager.save(b"Cafe", "cafe password", user={MARK: MADE})
+        home = manager.save(b"Home", "correct horse", **old(OWN[0]))
+        cafe = manager.save(b"Cafe", "cafe password", **old(OWN[1]))
         setattr(manager, knob, member)
         following = FakeNetworkManager(bus, [])
         office = following.save(b"Office", "office password")  # the same path as Home's
         await manager.start()
         await following.start()
-        client = await connect(bus)
         try:
-            with pytest.raises(ConnectionError):
-                await forget_made(client)
+            async with resetting(bus) as client:
+                with pytest.raises(ConnectionError):
+                    await forget_made(client)
             assert list(following.profiles) == [office]
             assert list(manager.profiles) == [home, cafe]
         finally:
-            client.disconnect()
             await following.stop()
             await manager.stop()
 
     asyncio.run(main())
 
 
-def test_the_factory_reset_passes_over_a_profile_gone_or_private(bus: str) -> None:
+def test_the_factory_reset_forgets_every_network_set_up_joined_and_no_other(bus: str) -> None:
+    """Those with a UUID of the robot's, in memory too, and those that set-up marked before;
+    not one gone as NetworkManager listed it, nor another user's own."""
     from fake_networkmanager import SETTINGS_PATH, FakeNetworkManager
 
-    from ai_robot.adapters.dbus import connect
-    from ai_robot.adapters.networkmanager.profiles import MADE, MARK, forget_made
+    from ai_robot.adapters.networkmanager.profiles import MADE, MARK, OWN, forget_made
 
     async def main() -> None:
         manager = FakeNetworkManager(bus, [])
-        manager.ghosts.add(f"{SETTINGS_PATH}/90")  # deleted as NetworkManager listed it
-        private = manager.save(b"Hers", "her password")  # another user's own
+        manager.ghosts.add(f"{SETTINGS_PATH}/90")
+        private = manager.save(b"Hers", "her password")
         manager.private.add(private)
-        manager.save(b"Home", "correct horse", user={MARK: MADE})
+        office = manager.save(b"Office", "office password")
+        manager.save(b"Home", "correct horse", own=OWN[0])
+        manager.save(b"Cafe", "cafe password", own=OWN[-1])
+        manager.volatile.add(manager.save(b"Hotel", "hotel password", own=OWN[2]))
+        manager.save(b"Old", "old password", user={MARK: MADE})
         await manager.start()
-        client = await connect(bus)
         try:
-            assert await forget_made(client) == 1
-            assert list(manager.profiles) == [private]
+            async with resetting(bus) as client:
+                assert await forget_made(client) == 4
+            assert list(manager.profiles) == [private, office]
         finally:
-            client.disconnect()
             await manager.stop()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("refused", ["GetConnectionByUuid", "Delete"])
+def test_the_factory_reset_never_passes_over_a_network_of_the_robot_s(
+    bus: str, refused: str
+) -> None:
+    """NetworkManager refuses the robot its own profile when the bus does not say in time who
+    asks: the reset fails, to be done again."""
+    from fake_networkmanager import PRIVATE, FakeNetworkManager
+
+    from ai_robot.adapters.dbus import CallError
+    from ai_robot.adapters.networkmanager.profiles import OWN, forget_made
+
+    async def main() -> None:
+        manager = FakeNetworkManager(bus, [])
+        home = manager.save(b"Home", "correct horse", own=OWN[3])
+        if refused == "Delete":
+            manager.refused["Delete"] = PRIVATE
+        else:
+            manager.private.add(home)
+        await manager.start()
+        try:
+            async with resetting(bus) as client:
+                with pytest.raises(CallError, match=f"{refused} failed") as error:
+                    await forget_made(client)
+                assert error.value.name == PRIVATE
+                assert list(manager.profiles) == [home]
+                manager.refused.clear()
+                manager.private.clear()
+                assert await forget_made(client) == 1
+            assert manager.profiles == {}
+        finally:
+            await manager.stop()
+
+    asyncio.run(main())
+
+
+def test_the_factory_reset_goes_on_when_a_join_cut_short_deletes_its_profile_first(
+    bus: str,
+) -> None:
+    from fake_networkmanager import CONFIG
+
+    from ai_robot.adapters.networkmanager.profiles import forget_made
+
+    async def main() -> None:
+        async with started(bus) as (manager, network), resetting(bus) as client:
+            manager.stall = True
+            joining = joining_home(network)
+            await waiting.until(lambda: manager.state == CONFIG, timeout=TIMEOUT)
+            manager.held["Delete"] = deleting = asyncio.Event()
+            forgetting = asyncio.create_task(forget_made(client))
+            await waiting.until(lambda: "Delete" in manager.calls, timeout=TIMEOUT)
+            del manager.held["Delete"]  # the join's is answered first
+            joining.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await within(joining, TIMEOUT)
+            assert manager.profiles == {}
+            deleting.set()
+            assert await within(forgetting, TIMEOUT) == 1
 
     asyncio.run(main())
 
