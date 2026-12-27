@@ -27,15 +27,34 @@ concurrency:
 jobs:
   test:
     name: Tests in headless Chrome
-    runs-on: ubuntu-latest
-    # A hung page or browser fails here, not at GitHub's 6-hour default. Of the 33 passing jobs
-    # of the 40 latest runs (2026-10-15 to 2026-12-05), the slowest took 42 s; 10 min is a wide
-    # margin over that, and over the 100 s of virtual time the three pages may take.
+    # The robot's own OS (docs/decisions/0017-ros-2.md), not whatever ubuntu-latest becomes: the
+    # tests measure text in the fonts of the runner's image.
+    runs-on: ubuntu-26.04
+    # A hung page or browser fails here, not at GitHub's 6-hour default. Of the 40 passing jobs
+    # of the 41 latest runs (2026-12-05 to 2026-12-27), the slowest took 37 s; the first with the
+    # pinned Chrome took 27 s, 6 s of them to install it. 10 min is a wide margin over that, and
+    # over the 100 s of virtual time the three pages may take.
     timeout-minutes: 10
+    env:
+      # Chrome for Testing starts with features that Chromium only tries out, which no release of
+      # Chrome turns on by itself, and asks for newer parts of itself. The last two switches stop
+      # both, as Playwright does (chromiumSwitches.ts, v1.66.1).
+      CHROME_SWITCHES: >-
+        --headless=new --no-sandbox --disable-gpu
+        --disable-field-trial-config --disable-component-update
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: true  # ai-platform, at platform/: the catalogs' tests, and its vectors
+      # The version that ui/tests/package-lock.json pins and Dependabot moves, not the runner's,
+      # which changes with its image. Puppeteer's own install script only warns when it fails.
+      - name: Install the pinned Chrome
+        working-directory: ui/tests
+        run: |
+          npm ci --ignore-scripts
+          chrome=$(npx puppeteer browsers install chrome --format '{{path}}')
+          "$chrome" --version
+          echo "CHROME=$chrome" >> "$GITHUB_ENV"
       - name: The single-file tool's checks
         run: python3 -m unittest discover -s ui/tools
       - name: Serve the repository
@@ -44,7 +63,7 @@ jobs:
           for _ in $(seq 30); do curl -fs http://127.0.0.1:8771/ > /dev/null && break; sleep 0.5; done
       - name: Renderer
         run: |
-          google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=20000 \
+          "$CHROME" $CHROME_SWITCHES --virtual-time-budget=20000 \
             --dump-dom http://127.0.0.1:8771/ui/tests/runtime.html > result.html
           python3 ui/tests/result.py result.html
       - name: Single-file builds (the renderer's tests, run on a build of their page)
@@ -52,10 +71,11 @@ jobs:
           python3 ui/tools/single_file.py --out studio.html
           python3 ui/tools/single_file.py --fragment --out studio-fragment.html
           python3 ui/tools/single_file.py --page tests/runtime.html --out ui/tests/runtime-single.html
-          google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=20000             --dump-dom http://127.0.0.1:8771/ui/tests/runtime-single.html > result.html
+          "$CHROME" $CHROME_SWITCHES --virtual-time-budget=20000 \
+            --dump-dom http://127.0.0.1:8771/ui/tests/runtime-single.html > result.html
           python3 ui/tests/result.py result.html
       - name: Previous library (smoke test)
         run: |
-          google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=60000 \
+          "$CHROME" $CHROME_SWITCHES --virtual-time-budget=60000 \
             --dump-dom http://127.0.0.1:8771/ui/legacy/tests/smoke.html > result.html
           python3 ui/tests/result.py result.html

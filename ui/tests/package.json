@@ -1,0 +1,9 @@
+{
+  "name": "ui-tests",
+  "description": "The Chrome that CI runs the renderer's tests in: the one that this release of Puppeteer names (ui/README.md, Test)",
+  "private": true,
+  "license": "MIT",
+  "devDependencies": {
+    "puppeteer": "26.3.0"
+  }
+}
