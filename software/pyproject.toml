@@ -15,7 +15,7 @@ dependencies = [
   "yarl>=1.17,<2",  # addresses, as aiohttp reads them (adapters/http.py)
   "cryptography>=46,<51",  # keys kept in software (adapters/keys); set-up's encryption (core)
   "pycryptodome>=4.0.1,<5",  # set-up's SPAKE2+: arithmetic on P-256 points (core/spake2plus.py)
-  "dbus-fast>=5.2,<6; sys_platform == 'linux'",  # D-Bus: BlueZ, NetworkManager, timedated
+  "dbus-fast>=5.2,<6; sys_platform == 'linux'",  # D-Bus: BlueZ, NetworkManager, systemd, RAUC
   # IANA time zones where the system has none (Windows), for the simulated time zone. It
   # is data only, with no API to break: no upper bound.
   "tzdata>=2025.2; sys_platform == 'win32'",

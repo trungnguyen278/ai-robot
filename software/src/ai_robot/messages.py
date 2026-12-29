@@ -670,9 +670,9 @@ class ResetStage(StrEnum):
 @dataclass(frozen=True, slots=True)
 class Resetting(Message):
     """The robot is being reset, now at ``stage``. Published by reset. From the first,
-    set-up and the settings close and stay closed, no module begins a save of what the
-    reset erases (``SavesEnded``), and ``LEAVING`` has cloud take the robot out of its
-    home."""
+    set-up and the settings close and stay closed, no update downloads or starts, no module
+    begins a save of what the reset erases (``SavesEnded``), and ``LEAVING`` has cloud take
+    the robot out of its home."""
 
     stage: ResetStage
 

@@ -8,14 +8,14 @@ import asyncio
 import contextlib
 import dataclasses
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, TypeVar
 
 from ai_robot import software_version
 from ai_robot.core.bus import Message, Subscription
 from ai_robot.core.checks import positive
 from ai_robot.core.module import Module, ModuleContext
-from ai_robot.core.releases import ChannelFile, Reader, Release, choose, passes
+from ai_robot.core.releases import Bundle, ChannelFile, Reader, Release, choose, passes
 from ai_robot.core.saves import Saves
 from ai_robot.core.settings import SettingsHost
 from ai_robot.core.tasks import start_task
@@ -26,6 +26,7 @@ from ai_robot.messages import (
     CloudStatus,
     InteractionChanged,
     InteractionState,
+    Resetting,
     Setting,
     SettingKind,
     SettingSection,
@@ -51,6 +52,7 @@ from ai_robot.ports.updates import (
     UpdateRequest,
     UpdateState,
     WaitingFor,
+    WrongBundle,
     is_version,
 )
 
@@ -69,6 +71,8 @@ WAITS = {
     WaitingFor.IDLE: "once the robot is idle",
     WaitingFor.CHARGER: "once the robot is on its charger",
 }
+# What an install that waits for no state needs, while the robot does not know its release.
+UNKNOWN = "once the robot checks for updates again"
 
 # Under way: an install in these states can no longer be cancelled or replaced.
 UNDER_WAY = frozenset({InstallState.DOWNLOADING, InstallState.INSTALLING, InstallState.RESTARTING})
@@ -122,6 +126,10 @@ class UpdatesModule(Module):
       a cut stopped, it writes again, once (docs/decisions/0029-download-then-install.md,
       decisions 3 and 5; platform/protocols/cloud/README.md, Updates). ``progress``
       counts each of the two from 0 to 100.
+    - **It reads the file again** when a release's address gives another bundle than the
+      file says, as after its publisher signed it again: the install waits, then goes on
+      with the bundle that the file names (the same, decision 2).
+    - **It pauses at a factory reset,** which erases the download.
     - **It answers its owner's requests** at once (``UpdateRequested``), with its
       ``update`` as the request leaves it, or a refusal (``UpdatesChanged``).
     - **It keeps** its owner's choices, an install that waits and the last failed one
@@ -179,6 +187,7 @@ class UpdatesModule(Module):
         self.release: Release | None = None  # of the install that waits or is under way
         self.robot_id = ""  # once the cloud module says it: phases need it
         self.idle = True  # in no conversation (InteractionChanged)
+        self._resetting = False  # a factory reset began (Resetting)
         self.charging = False  # on its charger (BatteryReport)
         self.required = False  # the cloud requires an update
         self.update: UpdateState | None = None  # as the cloud sees it, once said
@@ -201,6 +210,8 @@ class UpdatesModule(Module):
         self._unread = asyncio.Event()  # while its channel's file could not be read last
         # Set as a read fails after one that did not: its rereads start again from the first.
         self._unread_again = asyncio.Event()
+        # The bundles that their addresses did not hold, each until the file is read again.
+        self._doubted: set[Bundle] = set()
         self._subscriptions: list[Subscription[Any]] = []
         self._requests = self._subscribe(UpdateRequested)
         self._notices = self._subscribe(UpdateNoticed)
@@ -208,6 +219,7 @@ class UpdatesModule(Module):
         self._interactions = self._subscribe(InteractionChanged)
         self._batteries = self._subscribe(BatteryReport)
         self._bindings = self._subscribe(BindingChanged)
+        self._resets = self._subscribe(Resetting)
         self.settings = SettingsHost(self)
 
     def _subscribe(self, kind: type[M]) -> Subscription[M]:
@@ -294,6 +306,7 @@ class UpdatesModule(Module):
             tasks.create_task(self._follow(self._interactions, self._on_interaction))
             tasks.create_task(self._follow(self._batteries, self._on_battery))
             tasks.create_task(self._follow(self._bindings, self._on_binding))
+            tasks.create_task(self._follow(self._resets, self._on_reset))
             tasks.create_task(self._saves.serve())
             tasks.create_task(self.settings.serve())
 
@@ -343,10 +356,9 @@ class UpdatesModule(Module):
                 if self._unread.is_set():  # no other read was done meanwhile
                     await self._read()
 
-    def _read_soon(self, announced: str | None = None) -> None:
-        """Read the channel's file now, without holding up what asked for it: after a
-        notice of the version ``announced``, if any."""
-        reading = self._read() if announced is None else self._read_announced(announced)
+    def _read_soon(self, reading: Coroutine[Any, Any, Any]) -> None:
+        """Read the channel's file now, as ``reading`` does, without holding up what asked
+        for it."""
         task = start_task(reading, "reading the update channel", self.log)
         self._reads.add(task)
         task.add_done_callback(self._reads.discard)
@@ -389,6 +401,29 @@ class UpdatesModule(Module):
     def _lists(self, version: str) -> bool:
         """Whether the file read last lists ``version``."""
         return self.file is not None and any(r.version == version for r in self.file.releases)
+
+    async def _read_doubted(self, release: Release) -> None:
+        """Read the channel's file again, since the address of ``release`` gave another
+        bundle than the file says, and once more when the copy read goes stale, or at the
+        next check at the latest, if that copy still names the same bundle: a cache may have
+        held the copy from before its publisher signed it again. The install goes on then,
+        with the bundle that the file names, or fails if the file cannot be read."""
+        file = await self._read()
+        if file is not None and file.stale_in is not None and self._names(release):
+            await asyncio.sleep(min(file.stale_in, self.check_period))
+            file = await self._read()
+        async with self._lock:
+            self._doubted.discard(release.bundle)
+            if file is None and self.release is not None and self.release.bundle == release.bundle:
+                self._set_failed(release.version, InstallError.DOWNLOAD_FAILED)
+                self._publish()
+                await self._keep()
+            else:
+                self._consider()
+
+    def _names(self, release: Release) -> bool:
+        """Whether the file read last names the bundle of ``release``."""
+        return self.file is not None and any(r.bundle == release.bundle for r in self.file.releases)
 
     async def _fetch(self, channel: str) -> Reading:
         self._begun += 1
@@ -539,13 +574,17 @@ class UpdatesModule(Module):
 
     def _known(self) -> bool:
         """Whether the robot knows its channel's file, which passed the install that
-        waits, or needs not: one that the cloud requires goes on."""
+        waits, or needs not: one that the cloud requires goes on. While it reads the file
+        again for a bundle in doubt, it does not know that install's."""
+        if self.release is not None and self.release.bundle in self._doubted:
+            return False
         return self.file is not None or self.kept.origin is Origin.REQUIRED
 
     def _waiting_for(self) -> WaitingFor | None:
         """What an install that waits needs and lacks: the first of being idle and, but
-        for one that its owner asked for, being on its charger (ADR-0014, decision 7)."""
-        if not self.idle:
+        for one that its owner asked for, being on its charger (ADR-0014, decision 7). A
+        robot that resets itself is not idle."""
+        if not self.idle or self._resetting:
             return WaitingFor.IDLE
         if self.kept.origin is not Origin.OWNER and not self.charging:
             return WaitingFor.CHARGER
@@ -644,6 +683,12 @@ class UpdatesModule(Module):
         except InstallFailed as error:
             await self._fail(release.version, error.error)
             return False
+        except WrongBundle:
+            # Before anything is awaited: the next install to start sees the doubt.
+            self._doubted.add(release.bundle)
+            self._read_soon(self._read_doubted(release))
+            await self._doubt(release)
+            return False
         except Exception:
             self.log.exception("the updater failed to download version %s", release.version)
             await self._fail(release.version, InstallError.DOWNLOAD_FAILED)
@@ -661,6 +706,15 @@ class UpdatesModule(Module):
                 self._publish()
                 await self._keep()
             return whole
+
+    async def _doubt(self, release: Release) -> None:
+        """The address of ``release`` gave another bundle: its install waits until the
+        channel's file is read again (``_read_doubted``)."""
+        async with self._lock:
+            waits = Install(release.version, InstallState.WAITING)
+            self.kept = dataclasses.replace(self.kept, install=waits)
+            self._publish()
+            await self._keep()
 
     async def _written(self, version: str) -> None:
         """Settle the write of ``version`` that began before the robot started (ADR-0029,
@@ -703,13 +757,21 @@ class UpdatesModule(Module):
             await self._keep()
 
     async def _restart(self, version: str) -> None:
-        """``version`` is written: the robot restarts into it, on trial."""
+        """``version`` is written: the robot restarts into it, on trial. A restart that the
+        system refuses fails the install: left restarting, it would count as rolled back at
+        the next start, and that version would never be tried again."""
         async with self._lock:
             restarts = Install(version, InstallState.RESTARTING)
             self.kept = dataclasses.replace(self.kept, install=restarts)
             self._publish()
             await self._keep()
-        await self.updater.restart()
+        try:
+            await self.updater.restart()
+        except InstallFailed as error:
+            await self._fail(version, error.error)
+        except Exception:
+            self.log.exception("the updater failed to restart into version %s", version)
+            await self._fail(version, InstallError.INSTALL_FAILED)
 
     async def _done(self) -> None:
         """The install's task ends: another may start."""
@@ -754,15 +816,19 @@ class UpdatesModule(Module):
 
     async def _fail(self, version: str, error: InstallError) -> None:
         async with self._lock:
-            # Its progress counted a state that it has left (Updates, ``progress``).
-            failed = Install(version, InstallState.FAILED, error=error)
-            self.release = None
-            self.kept = dataclasses.replace(self.kept, install=failed, origin=None)
-            self._failed_at = self._checks
-            self.log.warning("version %s did not install: %s", version, error)
-            self._review()
+            self._set_failed(version, error)
             self._publish()
             await self._keep()
+
+    def _set_failed(self, version: str, error: InstallError) -> None:
+        """The install of ``version`` failed: the robot chooses again."""
+        # Its progress counted a state that it has left (Updates, ``progress``).
+        failed = Install(version, InstallState.FAILED, error=error)
+        self.release = None
+        self.kept = dataclasses.replace(self.kept, install=failed, origin=None)
+        self._failed_at = self._checks
+        self.log.warning("version %s did not install: %s", version, error)
+        self._review()
 
     # ---- what the robot hears ----
 
@@ -839,7 +905,7 @@ class UpdatesModule(Module):
             return
         if self._lists(notice.version):
             return  # it knows that version already
-        self._read_soon(announced=notice.version)
+        self._read_soon(self._read_announced(notice.version))
 
     async def _on_status(self, message: CloudStatus) -> None:
         async with self._lock:
@@ -848,7 +914,7 @@ class UpdatesModule(Module):
             required, self.required = self.required, message.update_required
             if self.required and not required:
                 self.kept = dataclasses.replace(self.kept, skipped=None)
-                self._read_soon()  # look for the update at once
+                self._read_soon(self._read())  # look for the update at once
             install = self.kept.install
             if (
                 message.online
@@ -897,6 +963,11 @@ class UpdatesModule(Module):
             self._consider()
             await self._keep()
 
+    async def _on_reset(self, _: Resetting) -> None:
+        async with self._lock:
+            self._resetting = True
+            self._changed()
+
     def _forget(self) -> None:
         """The robot is no longer bound to its owner: their choices go with their
         registration (platform/protocols/cloud/README.md, Update requests)."""
@@ -913,7 +984,7 @@ class UpdatesModule(Module):
         available, and an install that waits starts only once the new one's file passes
         its release, but one that the cloud requires (Update requests, ``channel``)."""
         self.file = None
-        self._read_soon()
+        self._read_soon(self._read())
 
     # ---- what the robot says ----
 
@@ -1011,7 +1082,7 @@ class UpdatesModule(Module):
             if update.available is not None:
                 text = f"Version {update.available} available"
         else:
-            text = _install_text(install)
+            text = _install_text(install, known=self._known())
         return f"Update required. {text}" if self.required else text
 
 
@@ -1024,12 +1095,14 @@ def _highest(*versions: str | None) -> str | None:
     return best
 
 
-def _install_text(install: Install) -> str:
+def _install_text(install: Install, *, known: bool) -> str:
     version = install.version
     progress = "" if install.progress is None else f": {install.progress}%"
     match install.state:
         case InstallState.WAITING:
-            when = "now" if install.waiting_for is None else WAITS[install.waiting_for]
+            when = "now" if known else UNKNOWN
+            if install.waiting_for is not None:
+                when = WAITS[install.waiting_for]
             return f"Version {version} will install {when}"
         case InstallState.DOWNLOADING:
             return f"Downloading version {version}{progress}"

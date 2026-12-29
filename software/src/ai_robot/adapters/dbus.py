@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """D-Bus through dbus-fast: what the adapters of system services share (``bluez/``,
-``networkmanager/``, ``timedated/``)."""
+``networkmanager/``, ``rauc/``, ``systemd/``, ``timedated/``)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
-from dbus_fast import BusType, Message, MessageType
+from dbus_fast import AuthError, BusType, Message, MessageType
 from dbus_fast.aio import MessageBus
 
 BUS_NAME = "org.freedesktop.DBus"  # the bus itself (the D-Bus specification)
@@ -28,6 +28,16 @@ async def connect(address: str, *, unix_fds: bool = False) -> MessageBus:
     if address == "system":
         return await MessageBus(bus_type=BusType.SYSTEM, negotiate_unix_fd=unix_fds).connect()
     return await MessageBus(bus_address=address, negotiate_unix_fd=unix_fds).connect()
+
+
+async def reach(address: str, *, unix_fds: bool = False) -> MessageBus:
+    """``connect``, with a bus that cannot be reached a ``ConnectionError``, as a call
+    that fails is: dbus-fast raises the socket's ``OSError``, or ``AuthError``
+    (``MessageBus.connect``, dbus-fast 5.2.0)."""
+    try:
+        return await connect(address, unix_fds=unix_fds)
+    except (OSError, AuthError) as error:
+        raise ConnectionError(f"cannot reach the D-Bus: {type(error).__name__}") from error
 
 
 class CallError(ConnectionError):
@@ -55,7 +65,14 @@ async def call(
     body: Sequence[Any] = (),
 ) -> list[Any]:
     """Call ``interface.member`` on ``path`` of ``destination``; its reply's values.
-    ``CallError``, a ``ConnectionError``, for an error, or no reply."""
+    ``CallError``, a ``ConnectionError``, for an error, or no reply.
+
+    ``ConnectionError`` at once on a connection that was lost. dbus-fast 5.2.0 would have
+    the event loop forget the closed descriptor by its number, which another connection may
+    have by then: that one would hear nothing more, and the call would wait without end
+    (``_MessageWriter.schedule_write`` and ``MessageBus._finalize``)."""
+    if not bus.connected:
+        raise ConnectionError("lost the D-Bus")
     reply = await bus.call(
         Message(
             destination=destination,

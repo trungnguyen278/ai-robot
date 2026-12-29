@@ -437,7 +437,8 @@ redirects = 20  # redirects that a read follows at most, as a browser does (the 
 
 # The robot's updater: it downloads a release's bundle whole, then writes it
 # (docs/decisions/0014-updates.md; docs/decisions/0029-download-then-install.md). "sim"
-# installs nothing, and restarts nothing.
+# installs nothing, and restarts nothing; "rauc" has RAUC install it, on a robot that runs
+# from its image, and restarts the robot through logind.
 [ports.updater]
 adapter = "sim"
 
@@ -448,6 +449,26 @@ steps = 10  # how many times each says how far it is, after 0: from 1 to 100
 # An install's error that it fails with, if any: download_failed (before the download
 # gets anything), invalid_update (once it is whole) or install_failed (as the write ends).
 fails = ""
+
+[ports.updater.rauc]
+# Where it downloads a bundle, one at a time, on the robot's data partition, which a factory
+# reset erases. RAUC, which runs as root, reads it there.
+folder = "~/.local/state/ai-robot/update"
+# Bytes that a bundle may have, for which the data partition keeps the room: GitHub's limit
+# for a release's file (ADR-0029, decision 1).
+room = 2147483648
+# An attempt ends once no byte came for so many seconds: Android's update_engine ends one
+# below 1 byte a second for 30 s (kDownloadLowSpeedTimeSeconds; LineageOS's copy of it,
+# lineage-23.0, common/constants.h, read 2026-12-26).
+stall = 30.0
+# Attempts in a row that take the download no further, and the seconds between two, after
+# which it fails, until the next check: update_engine's (kDownloadMaxRetryCount, and
+# retry_seconds_ in libcurl_http_fetcher.h). Without a network they last 6 min 20 s.
+attempts = 20
+retry_delay = 20.0
+redirects = 20  # redirects that an attempt follows at most, as a browser does (Fetch)
+bus = "system"  # the D-Bus that RAUC and logind are on; tests give another bus's address
+timeout = 25.0  # seconds each may take to answer: sd-bus's BUS_DEFAULT_TIMEOUT, as below
 
 # Where the robot keeps its owner's choices, an install that waits and its last failed
 # install across its restarts (platform/protocols/cloud/README.md, Update requests).

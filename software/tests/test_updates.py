@@ -41,6 +41,8 @@ from ai_robot.messages import (
     CloudStatus,
     InteractionChanged,
     InteractionState,
+    ResetStage,
+    Resetting,
     SettingOffered,
     UpdateNoticed,
     UpdateRequested,
@@ -62,7 +64,13 @@ from ai_robot.ports import (
     UpdateState,
     WaitingFor,
 )
-from ai_robot.ports.updates import CHOICES, MAX_CHANNELS, MAX_VERSION, InstallFailed
+from ai_robot.ports.updates import (
+    CHOICES,
+    MAX_CHANNELS,
+    MAX_VERSION,
+    InstallFailed,
+    WrongBundle,
+)
 
 TIMEOUT = 5.0
 NEWER = "99.0.0"  # newer than the robot's software
@@ -255,6 +263,14 @@ def test_the_robot_reads_the_examples_files_as_their_notes_say(name: str) -> Non
             reader = Reader("", file.channel, "robot", "concept-v0", software)
             release = choose(file, reader, phased=False)
             assert (None if release is None else release.version) == offered, software
+
+
+@pytest.mark.parametrize("size", ["1000", "1000.0", "1e3"])
+def test_a_size_is_a_whole_number_however_json_writes_it(size: str) -> None:
+    text = json.dumps({"channel": "stable", "releases": [release(NEWER, size=0)]})
+    data = read_json(text.replace('"size": 0', f'"size": {size}').encode())
+    (listed,) = checked(data, "stable").releases
+    assert (listed.size, type(listed.size)) == (1000, int)
 
 
 # ---- the simulated channels and updater ----
@@ -1768,6 +1784,285 @@ def test_an_install_whose_write_failed_writes_again_the_download_it_holds() -> N
             await until(module, in_state(RESTARTING))
         assert [r.version for r in sim.downloads] == [NEWER]
         assert [r.version for r in sim.writes] == [NEWER, NEWER]
+
+    asyncio.run(main())
+
+
+OLD, NEW = "0" * 64, "1" * 64  # the SHA-256s of a version's bundle, signed twice
+
+
+class Resigned(SimUpdater):
+    """One whose address holds the bundle of SHA-256 ``holds``, and gives it to whoever
+    asks for another; ``found`` runs as it finds so."""
+
+    def __init__(self, holds: str = NEW, found: Callable[[], None] = lambda: None) -> None:
+        super().__init__(download_seconds=0, write_seconds=0, steps=1, fails="")
+        self.holds = holds
+        self.found = found
+
+    async def download(self, release: Release, progress: Callable[[int], None]) -> None:
+        if release.sha256 == self.holds:
+            await super().download(release, progress)
+            return
+        self.downloads.append(release)
+        progress(0)
+        self.held_download = None
+        self.found()
+        raise WrongBundle
+
+    @property
+    def asked(self) -> list[str]:
+        return [release.sha256 for release in self.downloads]
+
+
+@pytest.mark.parametrize("origin", [Origin.OWN, Origin.OWNER, Origin.REQUIRED])
+def test_a_release_signed_again_since_the_file_was_read_is_installed(origin: Origin) -> None:
+    """ADR-0029, decision 2."""
+
+    async def main() -> None:
+        bus, files = Bus(QUEUE), channels(release(NEWER, sha256=OLD))
+        files.stale_in = 0.05
+        sim = Resigned(found=lambda: files.publish("stable", [release(NEWER, sha256=NEW)]))
+        answers, updates = bus.subscribe(UpdatesChanged), bus.subscribe(UpdatesChanged)
+        async with running(bus, files, sim, automatic=origin is Origin.OWN) as module:
+            await read(module)
+            if origin is Origin.OWNER:
+                await ask(module, answers, "install", version=NEWER)
+            elif origin is Origin.REQUIRED:
+                bus.publish(CloudStatus(False, update_required=True))
+                await until(module, in_state(WAITING))
+            bus.publish(CHARGING)
+            await until(module, in_state(RESTARTING))
+            assert module.kept.origin is origin
+            await asyncio.sleep(0.1)  # past the time that the copy went stale
+        assert sim.asked == [OLD, NEW] and [r.sha256 for r in sim.writes] == [NEW]
+        # As it starts, before each install, or as the cloud requires one, and once in doubt:
+        # the copy read then names the new bundle.
+        assert len(files.reads) == (3 if origin is Origin.REQUIRED else 4)
+        installs = told(await drained(updates))
+        states = [state for state, _ in itertools.groupby(i.state for i in installs)]
+        assert states == [WAITING, DOWNLOADING, WAITING, DOWNLOADING, INSTALLING, RESTARTING]
+
+    virtual_time.run(main())
+
+
+def test_an_install_waits_while_the_file_of_a_bundle_in_doubt_is_read() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        old = release(NEWER, sha256=OLD)
+        files = Gated(channels=CHANNELS, releases={"stable": (old,), "beta": ()})
+        sim = Resigned(found=files.gate.clear)
+        async with running(bus, files, sim) as module:
+            bus.publish(CHARGING)
+            await waiting.until(lambda: sim.asked, TIMEOUT)
+            await until(module, in_state(WAITING))
+            waits = Install(NEWER, WAITING)
+            assert module.record.kept == heard(install=waits, origin=Origin.OWN)
+            await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)
+            assert module.update.install == waits
+            sim.holds = OLD
+            files.gate.set()
+            await until(module, in_state(RESTARTING))
+
+    asyncio.run(main())
+
+
+def test_a_cached_file_that_names_the_bundle_in_doubt_is_read_again_once_stale() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        old = release(NEWER, sha256=OLD)
+        files = Cached(channels=CHANNELS, releases={"stable": (old,), "beta": ()})
+        files.stale_in = 0.3
+
+        def signed_again() -> None:
+            files.held["stable"] = files.files["stable"]  # the cache's copy, from before
+            files.publish("stable", [release(NEWER, sha256=NEW)])
+
+        sim = Resigned(found=signed_again)
+        lines = bus.subscribe(SettingOffered)
+        async with running(bus, files, sim) as module:
+            bus.publish(CHARGING)
+            await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)
+            await busy(bus, module)
+            bus.publish(IDLE)  # back in a safe state, which starts what waits
+            await settled(module, lambda: module.idle)
+            await asyncio.sleep(0.1)
+            assert module.update.install == Install(NEWER, WAITING)
+            assert sim.asked == [OLD]
+            waits = f"Version {NEWER} will install once the robot checks for updates again"
+            assert (await texts(lines))[-1] == waits
+            await until(module, in_state(RESTARTING))
+        assert sim.asked == [OLD, NEW]
+        # As it starts, before each install, and twice in doubt.
+        assert files.reads == ["stable"] * 5
+
+    virtual_time.run(main())
+
+
+@pytest.mark.parametrize("stale_in", [None, 0.0, 3600.0])
+def test_a_file_that_still_names_the_bundle_in_doubt_is_tried_again(
+    stale_in: float | None,
+) -> None:
+    """By the next check at the latest: the host may have given another bundle once."""
+
+    async def main() -> None:
+        bus, files = Bus(QUEUE), channels(release(NEWER, sha256=OLD))
+        files.stale_in = stale_in
+        sim = Resigned()
+
+        def once() -> None:
+            sim.holds = OLD
+
+        sim.found = once
+        period = 3600.0 if stale_in != 3600.0 else 0.3
+        async with running(bus, files, sim, check_period=period) as module:
+            bus.publish(CHARGING)
+            await until(module, in_state(RESTARTING))
+        assert sim.asked == [OLD, OLD]
+        if stale_in is None:  # it reads the file as it starts, before each install, in doubt
+            assert files.reads == ["stable"] * 4
+
+    virtual_time.run(main())
+
+
+@pytest.mark.parametrize("read", ["first", "once stale"])
+@pytest.mark.parametrize("how", ["unreadable", "refused"])
+def test_a_bundle_in_doubt_whose_file_cannot_be_read_fails_until_the_next_check(
+    read: str, how: str
+) -> None:
+    async def main() -> None:
+        bus, files = Bus(QUEUE), channels(release(NEWER, sha256=OLD))
+        files.stale_in = 0.05
+        sim = Resigned()
+
+        def lost() -> None:
+            getattr(files, how).add("stable")
+
+        if read == "first":
+            sim.found = lost
+        async with running(bus, files, sim) as module:
+            bus.publish(CHARGING)
+            if read == "once stale":
+                await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)
+                lost()
+            await until(module, in_state(FAILED))
+            assert module.update.install.error is InstallError.DOWNLOAD_FAILED
+            assert module.record.kept == heard(install=module.update.install)
+            getattr(files, how).clear()
+            files.publish("stable", [release(NEWER, sha256=NEW)])
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            reads = len(files.reads)
+            await waiting.until(lambda: len(files.reads) == reads + 1, TIMEOUT)
+            await asyncio.sleep(0.05)  # the time an install would take to start
+            assert sim.asked == [OLD]
+            module._checks += 1  # as the next check has it
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await until(module, in_state(RESTARTING))
+
+    virtual_time.run(main())
+
+
+def test_a_bundle_in_doubt_that_the_channel_no_longer_offers_is_not_installed() -> None:
+    async def main() -> None:
+        bus, files = Bus(QUEUE), channels(release(NEWER, sha256=OLD))
+        sim = Resigned(found=lambda: files.publish("stable", []))
+        async with running(bus, files, sim) as module:
+            bus.publish(CHARGING)
+            await until(module, lambda u: u.available is None and u.install is None)
+            assert module.record.kept == heard()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("meanwhile", ["install", "cancel"])
+def test_a_doubt_leaves_what_its_owner_chose_since(meanwhile: str) -> None:
+    """The file cannot be read again, but its owner replaced the install, or cancelled it."""
+
+    class Lost(SimUpdateChannels):
+        """A host that takes its time to fail the read of a file in doubt."""
+
+        gate = asyncio.Event()
+
+        async def read(self, channel: str) -> ChannelFile | None:
+            file = await super().read(channel)
+            if len(self.reads) == 3:  # after the start's, and the install's
+                await self.gate.wait()
+                raise FileUnread("the network is down")
+            return file
+
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        answers = bus.subscribe(UpdatesChanged)
+        old, newest = release(NEWER, sha256=OLD), release(NEWEST, sha256=NEW)
+        files = Lost(channels=CHANNELS, releases={"stable": (old,), "beta": ()})
+        async with running(bus, files, Resigned(), automatic=False) as module:
+            await read(module)
+            await ask(module, answers, "install", version=NEWER)
+            await waiting.until(lambda: len(files.reads) == 3, TIMEOUT)
+            if meanwhile == "install":
+                files.publish("stable", [old, newest])
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+                await until(module, lambda u: u.available == NEWEST)
+                assert (await ask(module, answers, "install", version=NEWEST)).refused is None
+                expected = (await until(module, in_state(RESTARTING))).install
+            else:
+                expected = (await ask(module, answers, "cancel", version=NEWER)).update.install
+                assert expected is None
+            files.gate.set()
+            await waiting.until(lambda: not module._doubted, TIMEOUT)
+            await asyncio.sleep(0.05)
+            assert module.update.install == expected
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("error", [InstallFailed(InstallError.INSTALL_FAILED), OSError("no bus")])
+@pytest.mark.parametrize("before", [True, False])
+def test_a_restart_that_the_system_refuses_fails_the_install(
+    error: Exception, before: bool
+) -> None:
+    """Left restarting, the next start would take it for a version that did not start."""
+
+    class Stays(SimUpdater):
+        async def written(self, version: str, progress: Callable[[int], None]) -> bool:
+            return True
+
+        async def restart(self) -> None:
+            await super().restart()
+            raise error
+
+    async def main() -> None:
+        bus, record = Bus(QUEUE), heard_record()
+        sim = Stays(download_seconds=0, write_seconds=0, steps=10, fails="")
+        if before:  # its write ended while the robot was off
+            record.kept = heard(install=Install(NEWER, INSTALLING), origin=Origin.OWN)
+        async with running(bus, channels(release(NEWER)), sim, record) as module:
+            bus.publish(CHARGING)
+            failed = Install(NEWER, FAILED, error=InstallError.INSTALL_FAILED)
+            await until(module, lambda u: u.install == failed)
+            assert record.kept == heard(install=failed)
+        assert sim.restarts == 1
+
+    asyncio.run(main())
+
+
+def test_a_factory_reset_pauses_the_download_and_starts_nothing() -> None:
+    async def main() -> None:
+        bus, sim = Bus(QUEUE), updater(steps=100)
+        sim.stop_at = 40
+        async with running(bus, channels(release(NEWER)), sim) as module:
+            bus.publish(CHARGING)
+            await until(module, in_state(DOWNLOADING, 40))
+            bus.publish(Resetting(ResetStage.LEAVING))
+            update = await until(module, in_state(WAITING))
+            assert update.install == Install(NEWER, WAITING, waiting_for=WaitingFor.IDLE)
+            sim.stop_at = None
+            for state in (BUSY, IDLE, UNPLUGGED, CHARGING):
+                bus.publish(state)
+            await settled(module, lambda: module.idle and module.charging)
+            await asyncio.sleep(0.05)  # the time an install would take to start
+            assert module.update == update
+        assert len(sim.downloads) == 1
 
     asyncio.run(main())
 

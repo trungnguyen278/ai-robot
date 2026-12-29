@@ -12,10 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from local_dbus import private_bus
+from local_dbus import lose, private_bus
+from waiting import until, within
 
 from ai_robot.adapters.sim.clock import SimClock
 from ai_robot.adapters.sim.time_zone import SimTimeZone
+
+TIMEOUT = 10.0  # seconds that a test waits for what it needs, far above what that takes
 
 
 def test_the_simulated_time_zone_takes_the_zones_python_knows() -> None:
@@ -87,6 +90,17 @@ def test_a_robot_polkit_does_not_allow_cannot_set_it(bus: str) -> None:
             with pytest.raises(OSError, match=r"refused the time zone: .*AccessDenied"):
                 await zone.set("Europe/Paris")
             assert service.zone == "UTC"
+
+    asyncio.run(main())
+
+
+def test_the_time_zone_cannot_be_set_once_the_bus_is_lost(bus: str) -> None:
+    async def main() -> None:
+        async with started(bus) as (_, zone):
+            await lose(bus)
+            await until(lambda: not zone._bus.connected, TIMEOUT)
+            with pytest.raises(OSError, match="cannot reach systemd-timedated"):
+                await within(zone.set("Europe/Paris"), TIMEOUT)
 
     asyncio.run(main())
 

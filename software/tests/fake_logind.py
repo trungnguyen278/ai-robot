@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""logind's manager, as the tests of the power button and the shutdown need it
-(org.freedesktop.login1(5), read 2026-12-24), on a private D-Bus: ``Inhibit`` answers
+"""logind's manager, as the tests of the power button, the shutdown and the updater need
+it (org.freedesktop.login1(5), read 2026-12-24), on a private D-Bus: ``Inhibit`` answers
 the write end of a pipe whose read end it keeps, as logind does with a FIFO, so that the
-lock lasts until every copy of that end is closed; ``CanPowerOff``, ``PowerOff`` and
-``ListInhibitors``."""
+lock lasts until every copy of that end is closed; ``CanPowerOff``, ``PowerOff``,
+``CanReboot``, ``Reboot`` and ``ListInhibitors``."""
 
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ class FakeLogind:
     def __init__(self, address: str) -> None:
         self.address = address
         self.can_power_off = "yes"
+        self.can_reboot = "yes"
         self.refuse: set[str] = set()
         self.refusal = DENIED
         self.inhibitors: list[tuple[str, str, str, str, int, int]] = []
@@ -83,7 +84,9 @@ class FakeLogind:
             self._inhibit(message)
         elif message.member == "CanPowerOff":
             self._send(Message.new_method_return(message, "s", [self.can_power_off]))
-        elif message.member == "PowerOff":
+        elif message.member == "CanReboot":
+            self._send(Message.new_method_return(message, "s", [self.can_reboot]))
+        elif message.member in ("PowerOff", "Reboot"):
             self._send(Message.new_method_return(message))
         elif message.member == "ListInhibitors":
             listed = [list(inhibitor) for inhibitor in self.inhibitors]

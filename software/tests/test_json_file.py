@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The robot's JSON files: written whole, and on the disk once written, with the folders
-made for them (fsync(2)); and nothing else in the robot writes a file
-(docs/decisions/0025-power-loss.md, decision 9)."""
+made for them (fsync(2)); and nothing else in the robot writes a file, but its download of
+an update (docs/decisions/0025-power-loss.md, decision 9; docs/decisions/
+0029-download-then-install.md, decision 1)."""
 
 from __future__ import annotations
 
@@ -151,9 +152,13 @@ def test_files_and_the_folders_made_for_them_are_open_to_their_owner_only(
     }
 
 
-# Writes that are not to the robot's files: the module, the function, and why.
+# Writes that go through no writer of whole files: the module, the function, and why.
+DOWNLOAD = "a download, used only once its size and SHA-256 are right (ADR-0029)"
 NOT_FILES = {
     ("adapters/wake/helper.py", "Keyboard.__init__"): "the uinput device",
+    ("adapters/rauc/bundle.py", "BundleFile.begin"): DOWNLOAD,
+    ("adapters/rauc/bundle.py", "BundleFile.resume"): DOWNLOAD,
+    ("adapters/rauc/bundle.py", "BundleFile.append"): DOWNLOAD,
 }
 # The flags with which os.open never changes a file (open(2), Linux man-pages 6.19; the
 # os module's flags, Python 3.13; read 2026-12-20). An os.open whose flags are anything
@@ -349,8 +354,8 @@ def _read_flags(flags: ast.expr | None) -> bool:
 
 def test_only_the_writer_writes_files() -> None:
     """A write to a file outside ``json_file`` may be cut half done: every write of the
-    robot's goes through it, as the review checklist asks. What ``writes`` does not see is
-    in that checklist too."""
+    robot's state goes through it, as the review checklist asks. What ``writes`` does not
+    see is in that checklist too."""
     package = Path(ai_robot.__file__).parent
     found: dict[tuple[str, str], int] = {}
     for module in sorted(package.rglob("*.py")):
