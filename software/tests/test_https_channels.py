@@ -391,6 +391,31 @@ def test_a_file_that_it_refuses_leaves_the_copy_it_holds(
     assert refusal.startswith("refused the stable channel's file: ") and said in refusal
 
 
+def test_a_file_cut_short_is_unread_and_leaves_the_copy_it_holds(authority: Authority) -> None:
+    """The host closes the connection before all that its answer said it would send."""
+
+    async def cut(request: web.Request) -> web.StreamResponse:
+        sent = body("0.9.0")
+        response = web.StreamResponse(headers={"ETag": '"2"'})
+        response.content_length = len(sent)
+        response.force_close()
+        await response.prepare(request)
+        await response.write(sent[: len(sent) // 2])
+        await response.write_eof()
+        return response
+
+    async def main() -> None:
+        async with published(authority, says(body("0.8.0"), ETag='"1"')) as (host, files):
+            assert versions(await files.read("stable")) == ["0.8.0"]
+            host.answers[PATH] = cut
+            assert await unread(files) == "ClientPayloadError"
+            host.answers[PATH] = says(status=304)
+            assert versions(await files.read("stable")) == ["0.8.0"]
+        assert named(host) == [None, '"1"', '"1"']
+
+    asyncio.run(main())
+
+
 @pytest.mark.parametrize(
     ("tag", "sent"),
     [

@@ -5,6 +5,7 @@ allows, and tells the cloud and its owner how its updates go."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
 from collections.abc import Awaitable, Callable
@@ -105,7 +106,8 @@ class UpdatesModule(Module):
       moves it to another channel, when the cloud requires an update, and before an
       install starts, but one that the cloud requires. One that it could not read, as at
       its start before its network is up, it reads again soon: ``reread_first`` later,
-      then twice as long after each, up to ``reread_max``. What the file offers, whatever
+      then twice as long after each, up to ``reread_max``, and from ``reread_first``
+      again once a read failed after one that did not. What the file offers, whatever
       its phase, it reports as ``available``.
     - **It installs by itself,** if its owner allows it (``automatic``), the highest
       release that passes and whose phase takes it in, above a version whose install
@@ -197,6 +199,8 @@ class UpdatesModule(Module):
         self._begun = 0  # the last read that began
         self._taken = 0  # the read whose file the robot took last
         self._unread = asyncio.Event()  # while its channel's file could not be read last
+        # Set as a read fails after one that did not: its rereads start again from the first.
+        self._unread_again = asyncio.Event()
         self._subscriptions: list[Subscription[Any]] = []
         self._requests = self._subscribe(UpdateRequested)
         self._notices = self._subscribe(UpdateNoticed)
@@ -321,12 +325,20 @@ class UpdatesModule(Module):
     async def _reread(self) -> None:
         """Read the channel's file again while the last read of it could not be done. It
         is no check: a failed install waits for the next one (``_failed``), and so does a
-        file that the robot refused (Reading the file)."""
+        file that the robot refused (Reading the file). Its waits are counted from the
+        first read of a run that failed, whichever did it: one that fails after one that
+        did not, even within a wait, starts them again."""
         while True:
             await self._unread.wait()
             wait = self.reread_first
             while self._unread.is_set():
-                await asyncio.sleep(wait)
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(wait):
+                        await self._unread_again.wait()
+                if self._unread_again.is_set():
+                    self._unread_again.clear()
+                    wait = self.reread_first
+                    continue
                 wait = min(2 * wait, self.reread_max)
                 if self._unread.is_set():  # no other read was done meanwhile
                     await self._read()
@@ -391,6 +403,8 @@ class UpdatesModule(Module):
             self.log.exception("cannot read the %s channel's file", channel)
         if number == self._begun:  # the one that says whether to read again
             if unread:
+                if not self._unread.is_set():
+                    self._unread_again.set()
                 self._unread.set()
             else:
                 self._unread.clear()
