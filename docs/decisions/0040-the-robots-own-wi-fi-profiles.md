@@ -40,8 +40,9 @@ Prior art: cloud-init gives its NetworkManager profiles UUIDv5 in a fixed namesp
   - A password that does not work is never on the disk.
 - Negative / accepted trade-offs:
   - Every robot has the same UUIDs. What NetworkManager derives from a profile's UUID, a MAC address, a DHCP identifier or an IPv6 address, also takes the host's own key (`nm_utils_host_id_get`, `nm-core-utils.c` and `nm-device.c`), so two robots on one network still differ.
+  - What NetworkManager keeps under a profile's UUID outlives its profile. Its DHCP client saves the address that it was given in `/var/lib/NetworkManager/internal-<uuid>-<iface>.lease` (`nm_dhcp_utils_get_leasefile_path` and `lease_save`, `nm-dhcp-nettools.c`), which `Delete` leaves, and asks for that address again when its profile next joins, in INIT-REBOOT. The next owner's first network thus asks for the last owner's address: one private address of the last owner's network is sent on the new one, and n-dhcp4 waits up to 2 s for an answer (`ns_reinit`, `n-dhcp4-c-probe.c`) before it starts over with a DISCOVER, which still names that address: well within a join's time.
   - A reset asks 256 questions: 60 ms on a computer with 4 cores, not measured on the Pi.
-- Follow-up, for the image ([ADR-0014](0014-updates.md), [ADR-0025](0025-power-loss.md), decision 5): NetworkManager's connections, which the data partition holds, are on Ubuntu netplan's files, `/etc/netplan/90-NM-<uuid>.yaml`, root's and mode 0600, with their passwords. That folder is thus among those of `/etc` that persist, and the image's reset wipes it with the partition. The profiles are the system's: NetworkManager keeps no record of who made one.
+- Follow-up, for the image ([ADR-0014](0014-updates.md), [ADR-0025](0025-power-loss.md), decision 5): NetworkManager's connections, which the data partition holds, are on Ubuntu netplan's files, `/etc/netplan/90-NM-<uuid>.yaml`, root's and mode 0600, with their passwords. That folder is thus among those of `/etc` that persist, and the image's reset wipes it with the partition. The profiles are the system's: NetworkManager keeps no record of who made one. The image decides too whether its reset wipes `/var/lib/NetworkManager`, with the DHCP leases kept under the robot's UUIDs.
 
 ## References
 
@@ -49,4 +50,5 @@ Prior art: cloud-init gives its NetworkManager profiles UUIDv5 in a fixed namesp
 - Ubuntu 26.04's source packages, with their patches: [network-manager 1.54.3-2ubuntu3.2](http://archive.ubuntu.com/ubuntu/pool/main/n/network-manager/), [netplan.io 1.2-1ubuntu5.1](http://archive.ubuntu.com/ubuntu/pool/main/n/netplan.io/) and [iwd 3.10](http://archive.ubuntu.com/ubuntu/pool/universe/i/iwd/).
 - [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), 5.5, UUID version 5.
 - [cloud-init 25.3](https://github.com/canonical/cloud-init/blob/25.3/cloudinit/net/network_manager.py) and [nmstate 2.2.52](https://github.com/nmstate/nmstate/blob/v2.2.52/rust/src/lib/nm/settings/connection.rs).
-- All read 2026-12-26.
+- NetworkManager 1.54.0: [`nm-dhcp-utils.c`](https://github.com/NetworkManager/NetworkManager/blob/1.54.0/src/core/dhcp/nm-dhcp-utils.c), [`nm-dhcp-nettools.c`](https://github.com/NetworkManager/NetworkManager/blob/1.54.0/src/core/dhcp/nm-dhcp-nettools.c) and [`n-dhcp4-c-probe.c`](https://github.com/NetworkManager/NetworkManager/blob/1.54.0/src/n-dhcp4/src/n-dhcp4-c-probe.c), read 2026-12-29 (the review of #114, finding 2).
+- All others read 2026-12-26.

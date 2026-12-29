@@ -10,7 +10,7 @@
   - [ADR-0026](0026-a-reset-clears-the-tpm.md): a reset begins with an index in the TPM, before its record (decision 4, step 1); early boot wipes the data partition, then clears the TPM with platform authorization (decision 6 and the follow-up); a clear that keeps failing no longer holds back the wipe: the robot is erased, and stays out of service until the clear succeeds (the consequences);
   - [ADR-0028](0028-a-second-reset-goes-on.md): the `systemd` adapter goes on in the mode `complete`, as systemd's own request does, and the robot asks the mode before the reset begins, so that a refusal changes nothing and its screen says so, instead of the robot stopping with an error (decision 6);
   - [ADR-0039](0039-the-erase-waits-for-the-saves.md), Proposed: once a reset began, no module begins a save of what it erases (decision 4, step 2), and the robot erases itself only once the last save of each has landed or failed; past `saves_timeout` it erases nothing, and stops with an error (decision 4, step 5);
-  - [ADR-0040](0040-the-robots-own-wi-fi-profiles.md): the `files` adapter finds the Wi-Fi profiles that set-up made by UUIDs of the robot's own, not by a mark (decision 6)
+  - [ADR-0040](0040-the-robots-own-wi-fi-profiles.md), Proposed: the `files` adapter finds the Wi-Fi profiles that set-up made by UUIDs of the robot's own, not by a mark (decision 6)
 
 ## Context
 

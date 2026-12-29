@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
+import virtual_time
 import waiting
 from buses import QUEUE
 from examples import filled, unaccounted, update_state
@@ -1100,7 +1101,7 @@ def test_an_older_answer_that_comes_last_is_not_taken(reading: str) -> None:
                 await waiting.until(lambda: sim.downloads, TIMEOUT)
                 assert [r.version for r in sim.downloads] == [NEWEST]
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_a_file_whose_last_read_failed_is_read_again_though_an_older_answer_comes() -> None:
@@ -1120,7 +1121,7 @@ def test_a_file_whose_last_read_failed_is_read_again_though_an_older_answer_come
             files.publish("stable", [release(NEWER), release(NEWEST)])
             await until(module, lambda u: u.available == NEWEST)
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_an_unknown_channel_changes_nothing() -> None:
@@ -2097,14 +2098,15 @@ def test_a_file_that_cannot_be_read_changes_nothing(
 
 
 class Timed(SimUpdateChannels):
-    """Channels that keep when each read came."""
+    """Channels that keep when each read came, by the event loop's clock: run on virtual
+    time (virtual_time.py), the waits between them are exact."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.times: list[float] = []
 
     async def read(self, channel: str) -> ChannelFile | None:
-        self.times.append(time.monotonic())
+        self.times.append(asyncio.get_running_loop().time())
         return await super().read(channel)
 
     def waits(self) -> list[float]:
@@ -2122,15 +2124,47 @@ def test_a_file_that_could_not_be_read_is_read_again_soon_then_ever_less_often()
             await waiting.until(lambda: len(files.times) >= 9, TIMEOUT)
             files.unreadable.clear()
             assert (await read(module)).available == NEWER
-            longest = files.waits()[-1]
-            assert len(files.times) == 10 and longest >= 0.512 / 2
+            assert files.waits() == pytest.approx([0.002 * 2**n for n in range(9)])
             # The next time that it cannot read it, it starts again from the first wait.
             files.unreadable.add("stable")
             bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
-            await waiting.until(lambda: len(files.times) >= 12, TIMEOUT)
-            assert files.waits()[10] < longest
+            await waiting.until(lambda: len(files.times) >= 13, TIMEOUT)
+            assert files.waits()[10:12] == pytest.approx([0.002, 0.004])
 
-    asyncio.run(main())
+    virtual_time.run(main())
+
+
+@pytest.mark.parametrize("during", ["wait", "read"])
+def test_a_read_that_fails_after_one_that_did_not_starts_the_waits_again(during: str) -> None:
+    """Though both came within one of its waits, or one of its reads again: the next read
+    comes ``reread_first`` later, not once the longer wait has ended."""
+
+    async def main() -> None:
+        bus, loop = Bus(QUEUE), asyncio.get_running_loop()
+        files = Timed(channels=CHANNELS, releases={"stable": (release(NEWER),)})
+        files.unreadable.add("stable")
+        async with running(bus, files, reread_first=0.01, reread_max=1.0) as module:
+            await waiting.until(lambda: len(files.times) >= 5, TIMEOUT)  # then 0.16 s
+            if during == "wait":
+                files.unreadable.clear()
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWER)))
+                await read(module)
+                files.unreadable.add("stable")
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+                await waiting.until(lambda: len(files.times) >= 7, TIMEOUT)
+                since = files.times[6]
+            else:
+                async with module._lock:  # the read again that works ends once let go
+                    files.unreadable.clear()
+                    await waiting.until(lambda: len(files.times) >= 6, TIMEOUT)
+                    files.unreadable.add("stable")
+                    bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+                    await waiting.until(lambda: len(files.times) >= 7, TIMEOUT)
+                since = loop.time()
+            await waiting.until(lambda: len(files.times) >= 8, TIMEOUT)
+            assert files.times[7] - since == pytest.approx(0.01)
+
+    virtual_time.run(main())
 
 
 def test_a_file_that_cannot_be_read_is_read_again_as_often_as_its_longest_wait() -> None:
@@ -2138,10 +2172,10 @@ def test_a_file_that_cannot_be_read_is_read_again_as_often_as_its_longest_wait()
         files = Timed(channels=CHANNELS, releases={"stable": ()})
         files.unreadable.add("stable")
         async with running(Bus(QUEUE), files, reread_first=0.01, reread_max=0.02):
-            # Without the longest wait, the twelfth read would come after 20 s.
             await waiting.until(lambda: len(files.times) >= 12, TIMEOUT)
+            assert files.waits()[:11] == pytest.approx([0.01] + [0.02] * 10)
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_a_file_read_since_it_could_not_be_is_not_read_again() -> None:
@@ -2157,7 +2191,7 @@ def test_a_file_read_since_it_could_not_be_is_not_read_again() -> None:
             await asyncio.sleep(0.45)  # past the time that it would read it again
             assert files.reads == ["stable", "stable"]
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 @pytest.mark.parametrize("files", [BrokenChannels, SimUpdateChannels])
@@ -2174,7 +2208,7 @@ def test_a_file_that_the_robot_refuses_waits_for_the_next_check(
         async with running(Bus(QUEUE), channels, check_period=0.01):
             await waiting.until(lambda: len(channels.reads) >= 3, TIMEOUT)
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 class SlowStable(SimUpdateChannels):
@@ -2211,7 +2245,7 @@ def test_only_the_file_of_the_channel_that_it_follows_is_read_again(unreadable: 
                 await asyncio.sleep(0.25)
                 assert files.asked == ["stable", "beta"]
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_reading_a_file_again_is_no_check() -> None:
@@ -2234,7 +2268,7 @@ def test_reading_a_file_again_is_no_check() -> None:
             )
         assert len(sim.downloads) == 1
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 # ---- a robot that lost its data (A device that lost its data, since 3.12) ----

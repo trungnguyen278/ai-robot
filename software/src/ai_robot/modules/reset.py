@@ -161,8 +161,9 @@ class ResetModule(Module):
     async def _wait_for_saves(self) -> None:
         """Wait until every module that saves what the reset erases has ended its saves,
         as each does once a reset began. Past ``saves_timeout``, the robot stops with an
-        error: its process ends only once the save has, and its next start erases before
-        anything saves."""
+        error: its process ends only once the save has. Its next start goes on with the reset
+        before any module runs (ADR-0023, decision 5): a save made as a module starts, as
+        ``updates`` makes, is waited for and erased."""
         saving: set[str] = set()  # the modules that may still save: each said so as it started
         while self._saves_began.pending:
             saving.add((await self._saves_began.get()).owner)

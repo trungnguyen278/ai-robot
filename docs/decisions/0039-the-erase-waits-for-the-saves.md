@@ -21,7 +21,7 @@
 1. **The modules that save say so, and say when they have ended,** on the bus. Each says as it starts that it saves what a reset erases (`SavesBegan`). Once a reset began, it begins no other save, and once its last has landed, or failed, it says so (`SavesEnded`). One class does this for all four, `Saves` (`core/saves.py`), which already saved in the order asked and held a stop until the last had landed.
 2. **The reset erases only once each of them has ended.** It waits for the modules that run, and for no other: a profile may disable one.
 3. **The wait is bounded** by `[modules.reset] saves_timeout`: 5 s, as long as a stop gives the same saves (`[app] shutdown_step_timeout`).
-4. **Past it, the robot erases nothing.** It stops with an error that names the modules, and its record says that the reset goes on. Its process ends once the write has. The next start goes on with the reset before anything is saved (ADR-0023, decision 5), and erases what that write left. On the Pi, systemd starts the robot again (`tools/pi/kiosk/ai-robot.service`, `Restart=on-failure`).
+4. **Past it, the robot erases nothing.** It stops with an error that names the modules, and its record says that the reset goes on. Its process ends once the write has. The next start goes on with the reset before any module runs (ADR-0023, decision 5), and erases what that write left: a save made as a module starts, as `updates` makes, is waited for and erased. On the Pi, systemd starts the robot again (`tools/pi/kiosk/ai-robot.service`, `Restart=on-failure`).
 
 ## Alternatives considered
 
@@ -30,7 +30,7 @@
 | Past the bound, erase anyway | The save could still land after the erase: the fault that this decision ends. |
 | Wait without a bound | A robot whose disk does not answer would say that it erases itself, for ever, with nothing in its log to say why. |
 | The reset lists the modules that it waits for | It would wait in vain for one that a profile disables, and forget the next module that comes to save. |
-| A gate in memory, which each store passes and the erase closes | The modules will share no memory (ADR-0017). Messages become topics as they are. |
+| A gate in memory, which each store passes and the erase closes | The modules will share no memory (ADR-0017). Messages become topics as they are, though under ROS 2 `SavesBegan` needs "transient local" durability: each module says it as it starts, maybe before the reset listens. Without it, the reset asks each module. |
 | The app erases, once it has stopped every module | A stop is bounded too, and goes on past its bound with the save still under way. The screen is a module: it could no longer say that the robot erases itself. |
 | Past the bound, start again in the same process | The write would outlive the start, and land in the new robot's state. |
 | No wait with the `systemd` adapter, which erases with nothing running | The reset would go differently on the robot and in its tests. The wait takes no time unless a write is stuck, and the reset then goes on at the next start. |
@@ -52,4 +52,5 @@
 - Linux 6.18: [`freeze_super`](https://github.com/torvalds/linux/blob/v6.18/fs/super.c) (read 2026-12-26).
 - systemd v259: [Factory Reset](https://github.com/systemd/systemd/blob/v259/docs/FACTORY_RESET.md) (read 2026-12-26).
 - Android 16: [`RecoverySystem.rebootWipeUserData`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/core/java/android/os/RecoverySystem.java), which "Reboots the device and wipes the user data and cache partitions" (read 2026-12-26).
+- ROS 2: [About Quality of Service settings](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/topics/About-Quality-of-Service-Settings.rst): with "transient local" durability "the publisher becomes responsible for persisting samples for 'late-joining' subscriptions"; topics are "volatile" by default, and both sides must agree on "transient local" (read 2026-12-29).
 - CPython: [`concurrent/futures/thread.py`](https://github.com/python/cpython/blob/v3.13.18/Lib/concurrent/futures/thread.py), `_python_exit`.
