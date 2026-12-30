@@ -27,7 +27,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          set -x
+          set -x +e
           sudo mkdir -p ../out/run/netplan && sudo cp ../tools/pi/setup/01-network-manager-all.yaml ../out/run/netplan/
           sudo chown -R root:root ../out; sudo chmod -R go-rwx ../out/etc/netplan ../out/run/netplan
           netplan --version || dpkg -l netplan.io | tail -1
@@ -50,4 +50,5 @@ jobs:
           sudo systemctl stop undo-b.timer
           sleep 80; ls /tmp/a /tmp/b /tmp/undone-* || true
       - name: Mutants
+        if: always()
         run: python ../.github/pi-card-mutants/mutants.py
