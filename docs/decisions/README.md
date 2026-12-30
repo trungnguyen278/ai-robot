@@ -25,7 +25,7 @@ Each significant decision is a short file: context, decision, alternatives consi
 | [0015](0015-set-up.md) | Set-up: the app over Bluetooth LE, secured by a code on the robot's screen | Accepted; amended by ai-platform [ADR-0001](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0001-repositories.md) and [ADR-0005](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0005-homes.md), and by [0019](0019-setup-button.md), [0033](0033-set-up-from-the-power-button.md), [0037](0037-held-for-its-home.md) and [0038](0038-a-held-robot-keeps-its-hold.md) | 2026-10-24 |
 | [0016](0016-settings.md) | Settings: declared by the modules, shown as a panel on the touch screen | Accepted; amended by [0023](0023-factory-reset.md); revised 2026-11-19 | 2026-10-25 |
 | [0017](0017-ros-2.md) | ROS 2 on the robot: every module a node, the body through ros2_control, on Ubuntu | Accepted | 2026-10-27 |
-| [0018](0018-conversations.md) | Conversations on the robot: one wake word, many turns | Accepted; amended by [0032](0032-echo.md) | 2026-10-28 |
+| [0018](0018-conversations.md) | Conversations on the robot: one wake word, many turns | Accepted; amended by [0032](0032-echo.md); revised 2026-12-30 | 2026-10-28 |
 | [0019](0019-setup-button.md) | Set-up without the touch screen: hold the microphones' mute button | Superseded by [0033](0033-set-up-from-the-power-button.md) | 2026-10-29 |
 | [0020](0020-patched-bluez.md) | BlueZ: Ubuntu's package with upstream's fix, until Ubuntu ships it | Accepted | 2026-11-13 |
 | [0021](0021-sleep-and-wake.md) | Sleep and wake: the robot decides, the kiosk turns the screen off and on | Accepted; revised 2026-11-16, 2026-11-21 and 2026-12-25 | 2026-11-14 |
