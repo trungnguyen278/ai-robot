@@ -94,3 +94,15 @@ python3 ui/tests/result.py result.html
 ```
 
 The tests check the expressions and scenes against the protocol's vocabulary, draw every expression and every scene (with good, missing and malformed data) on every screen profile, and check the animator: the same calls give the same frames, transitions never jump, scenes move the face smoothly, protocol messages land where they should. They work a panel as an owner would (every kind of item, questions, updates in place, a refused value going back, closing when left untouched), draw each notice with good, missing and malformed data, in each language, over a panel and never while the robot sleeps or the link is down, and check holds and the status row. They check the catalogs as [ai-platform's catalogs](https://github.com/trungnguyen278/ai-platform/blob/main/catalogs/README.md#checks-in-each-components-ci) asks (the schema, messages that parse, variables, no `timeZone`, the working group's tests, the examples' strings and `vectors/showing.json`), and what the clock and the status row write in a given language and zone (`tests/catalogs.js`). `data-status="pass"` means every check passed; otherwise the page lists each failure. The single-file tool has checks of its own: `python3 -m unittest discover -s ui/tools`. CI runs them all, with the previous library's smoke test, on every change under `ui/` or `protocol/screen/`, and to the pin of ai-platform ([workflow](../.github/workflows/ui.yml)).
+
+CI runs them in one version of Chrome, so that a new Chrome never changes a result by itself:
+
+- **The pin:** [`tests/package-lock.json`](tests/package-lock.json) pins [Puppeteer](https://pptr.dev/), and each of its releases names the [Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing) that it goes with. On 2026-12-27: Puppeteer 26.3.0, so Chrome 160.0.8195.19.
+- **Moving it:** [Dependabot](../.github/dependabot.yml) opens a pull request when Puppeteer has a new release, once a week at most, and CI runs the tests in that release's Chrome: a failure there comes with the new Chrome.
+- **That Chrome on your machine,** with the Node.js that Puppeteer asks for (22.12 or later), to use in place of `google-chrome` above, with `--disable-field-trial-config --disable-component-update`: it then runs as a release of Chrome does, without the features that Chromium only tries out, and fetches no newer parts of itself. The last command prints where it is:
+
+  ```sh
+  cd ui/tests
+  npm ci --ignore-scripts
+  npx puppeteer browsers install chrome
+  ```

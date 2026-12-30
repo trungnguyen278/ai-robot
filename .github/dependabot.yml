@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Dependabot's pull requests, which move the Chrome that CI runs the renderer's tests in
+# (ui/README.md, Test): a release of Puppeteer names one. As GitHub documents each key
+# ("Dependabot options reference", docs.github.com, read 2026-12-27).
+#
+# One a week at most, which CI checks as any other; a release only once it is a week old, so
+# that one that is withdrawn, or found bad, never comes (cooldown).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /ui/tests
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(ui)
