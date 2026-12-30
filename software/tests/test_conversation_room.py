@@ -39,6 +39,7 @@ from ai_robot.ports import (
     ConversationEnd,
     ConversationRequest,
     ConversationStart,
+    MediaClosed,
     ResponseStart,
     Speech,
     Trigger,
@@ -535,5 +536,89 @@ def test_a_drop_in_that_ends_before_its_chime_publishes_nothing(server: str) -> 
             await room.leave()
             await within(holding, TIMEOUT)
             assert not room.room.local_participant.track_publications
+
+    asyncio.run(main())
+
+
+# ---- a room that goes away (The room, A room that the cloud closed) ----
+
+
+@pytest.mark.parametrize("person", [None, PERSON])
+def test_a_room_that_the_cloud_closes_is_not_lost(server: str, person: str | None) -> None:
+    async def main() -> None:
+        async with (
+            robot_room(server, person=person) as (_, parts, name, holding),
+            api.LiveKitAPI(server, KEY, SECRET) as cloud,
+        ):
+            await cloud.room.delete_room(api.DeleteRoomRequest(room=name))
+            assert await within(holding, TIMEOUT) is None
+            assert parts.get_nowait() == MediaClosed(CONVERSATION)
+            assert parts.empty()
+
+    asyncio.run(main())
+
+
+def test_a_room_that_puts_the_robot_out_is_lost(server: str) -> None:
+    async def main() -> None:
+        async with (
+            robot_room(server) as (_, parts, name, holding),
+            api.LiveKitAPI(server, KEY, SECRET) as cloud,
+        ):
+            robot = api.RoomParticipantIdentity(room=name, identity="robot")
+            await cloud.room.remove_participant(robot)
+            assert await within(holding, TIMEOUT) == "media_lost"
+            assert parts.empty()
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("why", "reason", "heard"),
+    [
+        (rtc.DisconnectReason.ROOM_DELETED, None, [MediaClosed(CONVERSATION)]),
+        (rtc.DisconnectReason.SERVER_SHUTDOWN, "media_lost", []),
+    ],
+)
+def test_a_room_that_goes_while_the_robot_publishes_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+    why: rtc.DisconnectReason.ValueType,
+    reason: str | None,
+    heard: list[CloudPart],
+) -> None:
+    """The robot has joined, and publishing its microphone fails, since the room went."""
+
+    async def main() -> None:
+        parts: list[CloudPart] = []
+        room = ConversationRoom(
+            conversation=CONVERSATION,
+            url="ws://127.0.0.1:9",  # never joined
+            token="not a token",
+            listen=True,
+            audio=AUDIO,
+            kept=b"",
+            most_kept=10**7,
+            schema=schema("from_agent"),
+            heard=parts.append,
+            agent_timeout=TIMEOUT,
+            connect_timeout=TIMEOUT,
+            rate=1000.0,
+            burst=1000,
+            backlog=500,
+            most_warned=MOST_WARNED,
+            permissions_again=0.5,
+            voice_frame_ms=20,
+        )
+
+        async def joined(*_: object) -> None:
+            pass
+
+        async def gone() -> None:
+            room.room.emit("disconnected", why)
+            raise rtc.PublishTrackError("the room is gone")
+
+        monkeypatch.setattr(room.room, "connect", joined)
+        monkeypatch.setattr(room, "_publish", gone)
+        assert await within(room.run(), TIMEOUT) == reason
+        assert parts == heard
 
     asyncio.run(main())

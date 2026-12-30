@@ -361,6 +361,7 @@ backlog = 500  # ...while up to this many more wait their turn; it drops the res
 catalogue_ttl = 60.0  # seconds the cloud may cache the robot's catalogue
 waiting_events = 100  # events kept while the robot is offline; the oldest go first
 start_timeout = 5.0  # seconds the cloud has to start a conversation the robot asks for
+end_timeout = 5.0  # seconds the cloud has to say why a conversation ended, once it closed its room
 agent_timeout = 10.0  # seconds an agent has to listen, once the robot is in the room
 leave_timeout = 15.0  # seconds the robot waits for the outcome of its leave, before a factory reset
 # Whole seconds an assertion proves the robot to the token endpoint: longer survives a clock

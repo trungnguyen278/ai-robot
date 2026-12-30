@@ -27,6 +27,7 @@ from ai_robot.core.tasks import start_task
 from ai_robot.ports.cloud import (
     CloudPart,
     ConversationAudio,
+    MediaClosed,
     ResponseEnd,
     ResponseStart,
     ResponseStop,
@@ -55,7 +56,9 @@ class ConversationRoom:
     first. ``heard`` hands the robot each part of the conversation that agents say.
     ``run`` holds the room until the robot leaves it (``leave``), or returns why it was
     lost: ``no_agent`` when no agent came within ``agent_timeout`` seconds, or left and
-    none came back; ``media_lost`` when the room could not be joined or kept.
+    none came back; ``media_lost`` when the room could not be joined or kept. A room that
+    the cloud closed is not lost: ``heard`` hands the robot a ``MediaClosed`` at once, and
+    ``run`` returns as for one that it left.
 
     In a Drop In, ``person`` is the identity of the one participant who hears the robot
     and whom it plays. It publishes its microphone once ``announced``, drops what it
@@ -131,8 +134,8 @@ class ConversationRoom:
     # ---- its life ----
 
     async def run(self) -> str | None:
-        """Join, then hold the room. Returns ``None`` once the robot leaves it, or why
-        the room was lost."""
+        """Join, then hold the room. Returns ``None`` once the robot leaves it or the
+        cloud closes it, or why the room was lost."""
         if self._left:
             return None  # the conversation ended before its room was joined
         options = rtc.RoomOptions(auto_subscribe=False, connect_timeout=self.connect_timeout)
@@ -149,8 +152,8 @@ class ConversationRoom:
             if self.listen:
                 await self._publish()
         except Exception as error:  # the room is out of reach, or refuses the token
-            if self._left:
-                return None
+            if self._ended.done():  # the robot left it, or it went, while the robot joined
+                return self._ended.result()
             log.warning("cannot join the conversation's room: %s", error or type(error).__name__)
             return "media_lost"
         for participant in list(self.room.remote_participants.values()):
@@ -334,10 +337,18 @@ class ConversationRoom:
         log.warning("no agent in the conversation's room within %g s", self.agent_timeout)
         self._end("no_agent")
 
-    def _on_disconnected(self, reason: Any) -> None:
-        if not self._left:
-            log.warning("lost the conversation's room: %s", reason)
-            self._end("media_lost")
+    def _on_disconnected(self, reason: rtc.DisconnectReason.ValueType) -> None:
+        if self._left:
+            return
+        # Only the cloud can delete the room, once the conversation is over: its end, with
+        # the reason, is on its way (The room, A room that the cloud closed).
+        if reason == rtc.DisconnectReason.ROOM_DELETED:
+            log.info("the cloud closed the room of conversation %s", self.conversation)
+            self.heard(MediaClosed(self.conversation))
+            self._end(None)
+            return
+        log.warning("lost the conversation's room: %s", reason)
+        self._end("media_lost")
 
     # ---- what agents say ----
 

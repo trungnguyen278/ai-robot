@@ -62,6 +62,7 @@ from ai_robot.ports import (
     ConversationStart,
     DropInAnnounced,
     Interrupted,
+    MediaClosed,
     ResponseEnd,
     ResponseStart,
     ResponseStop,
@@ -582,12 +583,16 @@ def test_parts_of_another_conversation_are_ignored() -> None:
 def test_nothing_heard_after_the_wake_word_ends_the_conversation() -> None:
     async def main() -> None:
         async with running(Robot()) as robot:
-            conversation = await in_a_conversation(robot)
-            await robot.microphones.heard(*chunks(1.0, SILENCE))  # 1.0 s heard with the voice
+            await robot.online()
+            await robot.microphones.heard(WAKE)
+            [request] = await robot.sent()
+            assert isinstance(request, ConversationRequest)
+            await robot.cloud_says(ConversationStart(request.conversation, listen=True))
+            await robot.microphones.heard(*chunks(1.98, SILENCE))
             assert await robot.spoken() == []
-            robot.module._voiced = False  # as if the voice had been nothing
-            await robot.microphones.heard(*chunks(1.0, SILENCE))
-            assert await robot.spoken() == [ConversationEnd(conversation, "idle")]
+            await robot.state_changes()
+            await robot.microphones.heard(SILENCE)
+            assert await robot.spoken() == [ConversationEnd(request.conversation, "idle")]
             assert await robot.state_changes() == [InteractionState.IDLE]
 
     asyncio.run(main())
@@ -656,15 +661,224 @@ def test_thinking_and_speaking_hold_the_conversation_open() -> None:
     asyncio.run(main())
 
 
-def test_the_longest_conversation_ends() -> None:
+@pytest.mark.parametrize(
+    ("part", "heard"),
+    [
+        (TurnStart(REMINDER, "t1"), VOICE),
+        (ResponseStart(REMINDER, "a1", None, "vi"), SILENCE),
+    ],
+    ids=["a turn open", "an answer playing"],
+)
+def test_the_longest_conversation_ends(part: CloudPart, heard: bytes) -> None:
     async def main() -> None:
         async with running(Robot(longest=3.0)) as robot:
-            conversation = await in_a_conversation(robot)  # 0.02 s heard
-            await robot.cloud_says(TurnStart(conversation, "t1"))
-            await robot.microphones.heard(*chunks(2.96, VOICE))
+            await robot.online()
+            await robot.cloud_says(ConversationStart(REMINDER, listen=True), part)
+            await robot.microphones.heard(*chunks(2.98, heard))
             assert await robot.spoken() == []
-            await robot.microphones.heard(VOICE)
-            assert await robot.spoken() == [ConversationEnd(conversation, "longest")]
+            await robot.microphones.heard(heard)
+            assert await robot.spoken() == [ConversationEnd(REMINDER, "longest")]
+
+    asyncio.run(main())
+
+
+REAL_LIMITS = {"idle": 10, "nothing_heard": 6.0, "longest": 60.0}  # as config/base.toml has them
+
+
+async def ended_at(robot: Robot, until: float, *steps: tuple[float, CloudPart]) -> float | None:
+    """Hear ``until`` seconds in which the robot's own detector finds no voice, and in which
+    the cloud says each of ``steps`` at its second. Returns the second at which the robot
+    ended the conversation for the silence, or ``None``."""
+    ahead = sorted(steps, key=lambda step: step[0])
+    for number in range(round(until / 0.02)):
+        while ahead and ahead[0][0] <= number * 0.02 + 0.001:
+            await robot.cloud_says(ahead.pop(0)[1])
+        await robot.microphones.heard(SILENCE)
+        ended = await robot.spoken()
+        if ended:
+            assert ended == [ConversationEnd(REMINDER, "idle")]
+            return round((number + 1) * 0.02, 2)
+    assert ahead == []
+    return None
+
+
+def turn(at: float, name: str) -> tuple[float, CloudPart]:
+    return at, TurnStart(REMINDER, name)
+
+
+def taken(at: float, name: str) -> tuple[float, CloudPart]:
+    return at, SpeechEnd(REMINDER, name)
+
+
+def dropped(at: float, name: str) -> tuple[float, CloudPart]:
+    return at, TurnCancel(REMINDER, name, "not_for_device")
+
+
+def answer(at: float, until: float, name: str | None) -> list[tuple[float, CloudPart]]:
+    """An answer to the turn ``name``, if to any, which plays from ``at`` to ``until``."""
+    response = f"to {name} at {at}"
+    return [
+        (at, ResponseStart(REMINDER, response, name, "vi")),
+        (until, ResponseEnd(REMINDER, response)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("until", "steps", "end"),
+    [
+        pytest.param(6.5, [], 6.0, id="nobody spoke"),
+        pytest.param(
+            6.5, [(1.0, MediaClosed(REMINDER))], 6.0, id="nobody spoke, and the room closed"
+        ),
+        # Someone speaks for 14 s with two pauses, each of which opens a new turn.
+        pytest.param(
+            30.0,
+            [
+                *[turn(1.0, "t1"), turn(6.0, "t2"), turn(11.0, "t3"), taken(15.5, "t3")],
+                *answer(16.0, 18.0, "t3"),
+            ],
+            28.0,
+            id="a long sentence with pauses",
+        ),
+        pytest.param(
+            20.0,
+            [turn(1.0, "t1"), turn(6.0, "t2"), dropped(8.0, "t2")],
+            10.0,
+            id="a pause, then dropped",
+        ),
+        pytest.param(
+            20.0,
+            [turn(1.0, "t1"), turn(6.0, "t2"), turn(11.0, "t3"), dropped(14.0, "t3")],
+            14.02,
+            id="dropped after more than idle",
+        ),
+        pytest.param(
+            12.0,
+            [turn(1.0, "t1"), dropped(3.0, "t1"), turn(4.0, "t2"), dropped(5.0, "t2")],
+            10.0,
+            id="two dropped",
+        ),
+        # The cloud is slow to answer, and the user adds something meanwhile.
+        pytest.param(
+            30.0,
+            [
+                *[turn(0.5, "t1"), taken(3.0, "t1"), turn(11.0, "t2"), taken(13.5, "t2")],
+                *answer(15.0, 16.0, "t2"),
+            ],
+            26.0,
+            id="added to a slow answer",
+        ),
+        pytest.param(
+            30.0,
+            [turn(0.5, "t1"), taken(3.0, "t1"), turn(11.0, "t2"), dropped(13.5, "t2")],
+            20.5,
+            id="added to a slow answer, then dropped",
+        ),
+        # A television, over an answer and on after it.
+        pytest.param(
+            40.0,
+            [
+                *[turn(1.0, "t1"), taken(2.0, "t1"), *answer(3.0, 20.0, "t1")],
+                *[turn(12.0, "t2"), dropped(21.0, "t2")],
+            ],
+            30.0,
+            id="a turn from before the answer's end",
+        ),
+        # A quiet voice, which the cloud's detector hears and the robot's does not.
+        pytest.param(
+            12.0,
+            [turn(1.0, "t1"), dropped(8.0, "t1")],
+            10.0,
+            id="a quiet voice, dropped",
+        ),
+        pytest.param(
+            30.0,
+            [turn(1.0, "t1"), taken(5.0, "t1"), *answer(9.0, 9.5, "t1")],
+            19.5,
+            id="a quiet voice, answered",
+        ),
+        pytest.param(12.0, [turn(5.0, "t1")], None, id="a turn still open"),
+        # In a conversation that the cloud opened, to say something of its own.
+        pytest.param(20.0, answer(0.5, 8.0, None), 18.0, id="an answer that no turn asked for"),
+        pytest.param(
+            16.0,
+            [turn(1.0, "t1"), *answer(2.0, 3.0, None)],
+            None,
+            id="an answer that no turn asked for, over an open turn",
+        ),
+        pytest.param(
+            20.0,
+            [turn(1.0, "t1"), *answer(4.0, 5.0, None), dropped(13.0, "t1")],
+            15.0,
+            id="an answer that no turn asked for, over a turn then dropped",
+        ),
+        pytest.param(
+            40.0,
+            [
+                *[turn(1.0, "t1"), taken(2.0, "t1"), *answer(3.0, 5.0, None)],
+                *answer(25.0, 26.0, "t1"),
+            ],
+            36.0,
+            id="an answer that no turn asked for, before a slow one",
+        ),
+    ],
+)
+def test_what_counts_as_silence(
+    until: float, steps: list[tuple[float, CloudPart]], end: float | None
+) -> None:
+    """By the cloud link's words (What counts as silence): the silence since the last
+    answer's end, or the opening, which ends no conversation while a turn is open, while
+    one that the cloud took waits for its answer, or while an answer plays."""
+
+    async def main() -> None:
+        async with running(Robot(**REAL_LIMITS)) as robot:
+            await robot.online()
+            await robot.cloud_says(ConversationStart(REMINDER, listen=True))
+            assert await ended_at(robot, until, *steps) == end
+
+    asyncio.run(main())
+
+
+def test_a_long_answer_ends_no_conversation_that_only_talks() -> None:
+    """Its silence counts from the answer's end, as in one that listens."""
+
+    async def main() -> None:
+        async with running(Robot(**REAL_LIMITS)) as robot:
+            await robot.online()
+            await robot.cloud_says(ConversationStart(REMINDER, listen=False))
+            assert await ended_at(robot, 30.0, *answer(1.0, 15.0, None)) == 25.0
+
+    asyncio.run(main())
+
+
+def test_an_answer_that_no_turn_asked_for_ends_neither_a_turn_nor_the_thinking() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            await robot.cloud_says(
+                TurnStart(conversation, "t1"),
+                ResponseStart(conversation, "a1", None, "vi"),
+                ResponseEnd(conversation, "a1"),
+            )
+            assert await robot.state_changes() == [
+                InteractionState.LISTENING,
+                InteractionState.SPEAKING,
+                InteractionState.LISTENING,  # the turn is still open
+            ]
+            await robot.cloud_says(
+                ResponseStart(conversation, "a2", None, "vi"),
+                SpeechEnd(conversation, "t1"),  # the cloud takes the turn as the robot speaks
+            )
+            assert await robot.state_changes() == [InteractionState.SPEAKING]
+            await robot.cloud_says(ResponseEnd(conversation, "a2"))
+            assert await robot.state_changes() == [InteractionState.PROCESSING]
+            await robot.cloud_says(
+                ResponseStart(conversation, "a3", "t1", "vi"), ResponseEnd(conversation, "a3")
+            )
+            assert await robot.state_changes() == [
+                InteractionState.SPEAKING,
+                InteractionState.ATTENTIVE,  # its own answer closed it
+            ]
 
     asyncio.run(main())
 
@@ -699,6 +913,143 @@ def test_a_conversation_lost_on_its_way_gets_the_robots_cue() -> None:
             await robot.cloud_says(ConversationEnd(conversation, "media_lost"))
             assert await robot.state_changes() == [InteractionState.IDLE]
             assert (await within(robot.expressions.get(), TIMEOUT)).expression == ("confused")
+
+    asyncio.run(main())
+
+
+# ---- a room that the cloud closed ----
+
+
+@pytest.mark.parametrize(
+    ("reason", "cue"), [("done", False), ("limit_reached", True), ("media_lost", True)]
+)
+def test_a_room_that_the_cloud_closed_shows_no_listening_and_no_loss(
+    reason: str, cue: bool
+) -> None:
+    """The robot learns from the conversation's end, which comes after, whether to tell the
+    person of anything."""
+
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            await robot.cloud_says(TurnStart(conversation, "t1"))
+            await robot.state_changes()
+            await robot.cloud_says(MediaClosed(conversation))
+            assert await robot.state_changes() == [InteractionState.IDLE]
+            await robot.microphones.heard(*chunks(1.0, VOICE))
+            assert await robot.sent() == []  # it streams nothing more (PRIV-1)
+            assert robot.expressions.pending == 0
+            await robot.cloud_says(ConversationEnd(conversation, reason))
+            assert (robot.expressions.pending > 0) is cue
+            assert await robot.state_changes() == []
+            await robot.microphones.heard(VOICE)
+            assert await robot.sent() == []
+
+    asyncio.run(main())
+
+
+def test_an_answer_plays_out_once_the_cloud_closed_the_room() -> None:
+    """Its end will not come, and no voice over it interrupts it, since the robot no longer
+    listens. The turn that waits for its own answer will get none."""
+
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            robot.speaker.playing.clear()
+            await robot.cloud_says(
+                TurnStart(conversation, "t1"),
+                SpeechEnd(conversation, "t1"),
+                ResponseStart(conversation, "a1", None, "vi"),
+                Voice(conversation, b"\x07\x00"),
+            )
+            await robot.state_changes()
+            await robot.cloud_says(MediaClosed(conversation))
+            await robot.microphones.heard(*chunks(0.5, VOICE))
+            assert await robot.sent() == []
+            assert (await robot.state_changes(), robot.speaker.drops) == ([], 0)
+            robot.speaker.playing.set()
+            await settle()
+            assert await robot.state_changes() == [InteractionState.IDLE]
+            assert bytes(robot.speaker.played) == b"\x07\x00"
+
+    asyncio.run(main())
+
+
+def test_a_wake_word_ends_a_conversation_whose_room_closed_and_opens_one() -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            conversation = await in_a_conversation(robot)
+            await robot.cloud_says(MediaClosed(conversation))
+            await robot.microphones.heard(WAKE, VOICE)
+            end, request, speech = await robot.sent()
+            assert end == ConversationEnd(conversation, "media_lost")
+            assert isinstance(request, ConversationRequest)
+            assert speech == Speech(request.conversation, VOICE)  # it listens again
+            assert await robot.state_changes() == [
+                InteractionState.IDLE,
+                InteractionState.TRIGGERED,
+            ]
+            assert robot.expressions.pending == 0  # the person hears of no loss
+            await robot.cloud_says(ConversationEnd(conversation, "done"))  # it crossed
+            await robot.cloud_says(ConversationStart(request.conversation, listen=True))
+            assert await robot.state_changes() == [InteractionState.ATTENTIVE]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("reason", ["muted", "idle", "longest"])
+def test_what_ends_a_conversation_ends_one_whose_room_closed(reason: str) -> None:
+    async def main() -> None:
+        async with running(settings_robot(longest=3.0 if reason == "longest" else 30.0)) as robot:
+            conversation = await in_a_conversation(robot)
+            await robot.cloud_says(MediaClosed(conversation))
+            await robot.state_changes()
+            if reason == "muted":
+                robot.bus.publish(SettingChanged("voice.microphones", False))
+                await settle()
+            else:
+                await robot.microphones.heard(*chunks(6.0, VOICE))  # not for the robot
+            assert await robot.sent() == [ConversationEnd(conversation, reason)]
+            assert await robot.state_changes() == []  # nothing more to see
+            assert robot.expressions.pending == 0
+
+    asyncio.run(main())
+
+
+class SlowToDrop(Speaker):
+    """A speaker that takes until the test lets it to drop what it holds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dropping = asyncio.Event()
+
+    async def drop(self) -> None:
+        await self.dropping.wait()
+        await super().drop()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_conversation_over_while_a_barge_in_stops_the_answer_shows_no_listening(
+    closed: bool,
+) -> None:
+    async def main() -> None:
+        speaker = SlowToDrop()
+        async with running(Robot(speaker=speaker)) as robot:
+            conversation = await in_a_conversation(robot)
+            await answering(robot, conversation)
+            for chunk in chunks(0.2, VOICE):
+                robot.microphones.chunks.put_nowait(chunk)
+            await settle()
+            await robot.cloud_says(
+                MediaClosed(conversation) if closed else ConversationEnd(conversation, "done")
+            )
+            speaker.dropping.set()
+            await robot.microphones.heard(SILENCE)
+            assert await robot.spoken() == [Interrupted(conversation, "a1")]
+            assert await robot.state_changes() == [
+                InteractionState.LISTENING,
+                InteractionState.IDLE,
+            ]
 
     asyncio.run(main())
 
@@ -1147,6 +1498,96 @@ def test_a_drop_in_that_ends_while_it_chimes_announces_nothing() -> None:
             robot.speaker.playing.set()
             await settle()
             assert await robot.sent() == []
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("announced", [True, False])
+@pytest.mark.parametrize(("reason", "cue"), [("no_person", False), ("media_lost", True)])
+def test_the_sign_goes_as_the_cloud_closes_the_room_of_a_drop_in(
+    announced: bool, reason: str, cue: bool
+) -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot, announced=announced)
+            await robot.sent()
+            await robot.cloud_says(MediaClosed(DROP_IN))
+            assert [s.scene for s in await scenes(robot)] == ["drop_in", None]
+            assert await drop_ins(robot) == [True, False]
+            assert robot.speaker.drops == 1  # nothing of the person, nor of the chime
+            assert await robot.state_changes() == [
+                InteractionState.ATTENTIVE,
+                InteractionState.IDLE,
+            ]
+            robot.speaker.playing.set()
+            await robot.microphones.heard(*chunks(6.0, VOICE))
+            assert await robot.sent() == []  # it neither announces nor streams
+            assert robot.expressions.pending == 0
+            await robot.cloud_says(ConversationEnd(DROP_IN, reason))
+            assert (robot.expressions.pending > 0) is cue
+            assert (await scenes(robot), await drop_ins(robot)) == ([], [])  # already gone
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("by", ["touch", "wake word"])
+def test_a_person_ends_a_drop_in_whose_room_closed(by: str) -> None:
+    async def main() -> None:
+        async with running(Robot()) as robot:
+            await dropped_in(robot)
+            await robot.cloud_says(MediaClosed(DROP_IN))
+            await robot.sent()
+            if by == "touch":
+                robot.bus.publish(ScreenTouched(0.5, 0.5))
+                await settle()
+                assert await robot.sent() == [ConversationEnd(DROP_IN, "user")]
+            else:
+                await robot.microphones.heard(WAKE, VOICE)
+                end, request, speech = await robot.sent()
+                assert end == ConversationEnd(DROP_IN, "media_lost")
+                assert isinstance(request, ConversationRequest)
+                assert speech == Speech(request.conversation, VOICE)
+            assert robot.expressions.pending == 0
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("by", ["the cloud", "touch"])
+def test_a_conversation_opened_as_a_drop_in_ends_shows_on_the_face(by: str) -> None:
+    """The speaker still drops what the person said when the wake word comes, and the
+    answer to it plays."""
+
+    async def main() -> None:
+        speaker = SlowToDrop()
+        async with running(Robot(speaker=speaker)) as robot:
+            await dropped_in(robot)
+            if by == "touch":
+                robot.bus.publish(ScreenTouched(0.5, 0.5))
+                await settle()
+            else:
+                await robot.cloud_says(ConversationEnd(DROP_IN, "user"))
+            await robot.state_changes()
+            await robot.microphones.heard(WAKE)
+            (*_, request) = await robot.spoken()
+            assert isinstance(request, ConversationRequest)
+            conversation = request.conversation
+            await robot.cloud_says(
+                ConversationStart(conversation, listen=True),
+                ResponseStart(conversation, "a1", None, "vi"),
+            )
+            speaker.dropping.set()
+            await settle()
+            speaker.played.clear()  # the chime
+            await robot.cloud_says(Voice(conversation, b"\x04\x00"))
+            assert bytes(speaker.played) == b"\x04\x00"
+            assert await robot.state_changes() == [
+                InteractionState.TRIGGERED,
+                InteractionState.ATTENTIVE,
+                InteractionState.SPEAKING,
+            ]
+            robot.bus.publish(ScreenTouched(0.5, 0.5))  # it hangs up a Drop In only
+            await settle()
+            assert await robot.spoken() == []
 
     asyncio.run(main())
 
