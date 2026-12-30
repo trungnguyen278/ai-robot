@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+#
+# The values of one robot and one computer, for tools/pi/card.py: copy this file to
+# card.local.toml beside it, which git ignores, or set AI_ROBOT_CARD_<KEY> (AI_ROBOT_CARD_HOST_NAME…).
+
+host_name = "ai-robot"
+user = "pi"
+# The public key that may log in, the only way in over SSH.
+ssh_public_key = "~/.ssh/ai-robot-pi.pub"
+# The Wi-Fi's regulatory domain, ISO 3166-1 alpha-2.
+country = "VN"
+time_zone = "Asia/Ho_Chi_Minh"
+
+# The Wi-Fi network. Without these, the network this computer is on and its saved key (Windows).
+# wifi_ssid = "…"
+# 64 hexadecimal digits, as wpa_passphrase(8) prints them: never the passphrase.
+# wifi_psk = "…"
+
+# Without these: Raspberry Pi Imager as installed, and the user's cache folder.
+# imager = "C:/Program Files/Raspberry Pi Ltd/Imager/rpi-imager.exe"
+# cache = "~/.cache/ai-robot/card"

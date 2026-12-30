@@ -96,23 +96,10 @@ On the Raspberry Pi, use `--profile pi` or set `AI_ROBOT_PROFILE=pi`. It keeps t
 - PortAudio, for the microphones and the speaker: `sudo apt install libportaudio2`;
 - PipeWire's echo canceller as PipeWire's default input and output, in front of the microphone and the speaker, so that everything the robot plays reaches it: `tools/pi/audio.sh install pi`, as the robot's user ([tools/pi](../tools/pi/README.md#pipewires-echo-canceller)). With a device that cancels its own echo, such as the XVF3800, put `echo_canceller = "device"` under `[ports.audio_in]` in `config/local.toml`, run `audio.sh` again, and make that device the default input and output instead: find its two nodes with `wpctl status`, then `wpctl set-default <id>` for each;
 - access to `/dev/tpmrm0` for the user who runs the robot, through the `tss` group: `sudo usermod -aG tss "$USER"`, then log in again;
-- for set-up, the Wi-Fi through NetworkManager, and the time zone through systemd-timedated. NetworkManager's polkit policy lets a user in a desktop session scan and join networks, and Debian's own rule lets the `netdev` and `sudo` groups save them; timedated asks an administrator before it sets the time zone (`org.freedesktop.timedate1.set-timezone`). For the power button, logind lets a process take the power key from it only from a local session (`org.freedesktop.login1.inhibit-handle-power-key`), and shut the system down when someone else is logged in (`power-off-multiple-sessions`) ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)). A robot run from SSH, or as a service, needs a rule of its own for the user who runs it, which this writes:
+- for set-up, the Wi-Fi through NetworkManager, and the time zone through systemd-timedated. NetworkManager's polkit policy lets a user in a desktop session scan and join networks, and Debian's own rule lets the `netdev` and `sudo` groups save them; timedated asks an administrator before it sets the time zone (`org.freedesktop.timedate1.set-timezone`). For the power button, logind lets a process take the power key from it only from a local session (`org.freedesktop.login1.inhibit-handle-power-key`), and shut the system down when someone else is logged in (`power-off-multiple-sessions`) ([ADR-0033](../docs/decisions/0033-set-up-from-the-power-button.md)). A robot run from SSH, or as a service, needs a rule of its own for the user who runs it: [`tools/pi/setup/50-ai-robot.rules`](../tools/pi/setup/50-ai-robot.rules), which is part of a new card's set-up ([tools/pi](../tools/pi/README.md#set-it-up)). On another machine, from the repository's root:
 
   ```sh
-  sudo tee /etc/polkit-1/rules.d/50-ai-robot.rules > /dev/null <<EOF
-  polkit.addRule(function (action, subject) {
-      if (subject.user == "$USER" && (
-              action.id == "org.freedesktop.NetworkManager.network-control" ||
-              action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
-              action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
-              action.id == "org.freedesktop.timedate1.set-timezone" ||
-              action.id == "org.freedesktop.login1.inhibit-handle-power-key" ||
-              action.id == "org.freedesktop.login1.power-off" ||
-              action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
-          return polkit.Result.YES;
-      }
-  });
-  EOF
+  sed "s/@USER@/$USER/g" tools/pi/setup/50-ai-robot.rules | sudo tee /etc/polkit-1/rules.d/50-ai-robot.rules > /dev/null
   ```
 
   BlueZ's D-Bus policy lets any user offer the set-up service. These are the policies of Debian Trixie's `network-manager` 1.52.1 and `bluez` 5.82 packages, and of Ubuntu 26.04's 1.54.3 and 5.85 (checked 2026-10-27), and systemd's own for timedated (checked 2026-10-28) and logind (v259, checked 2026-12-24); the robot's image will carry its own rule ([ADR-0014](../docs/decisions/0014-updates.md)), which also lets the robot restart into an update (`org.freedesktop.login1.reboot`, and `reboot-multiple-sessions`). RAUC's D-Bus policy lets any user call it (1.15.1, checked 2026-12-26).

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: MIT
+//
+// What the robot's user may do without an administrator, run from SSH or as a service,
+// where it has no local session (software/README.md, "Run and test"). It goes to
+// /etc/polkit-1/rules.d/50-ai-robot.rules, with the robot's user in @USER@ (setup.sh).
+polkit.addRule(function (action, subject) {
+    if (subject.user == "@USER@" && (
+            action.id == "org.freedesktop.NetworkManager.network-control" ||
+            action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+            action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+            action.id == "org.freedesktop.timedate1.set-timezone" ||
+            action.id == "org.freedesktop.login1.inhibit-handle-power-key" ||
+            action.id == "org.freedesktop.login1.power-off" ||
+            action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
+        return polkit.Result.YES;
+    }
+});

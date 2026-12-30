@@ -2,6 +2,119 @@
 
 What the robot's Pi needs beyond Ubuntu 26.04's own image ([ADR-0017](../../docs/decisions/0017-ros-2.md)). The Pi's facts are in [`hardware/components/raspberry-pi-5.md`](../../hardware/components/raspberry-pi-5.md), and the checklist for changing its set-up in [`.claude/skills/pi5-platform`](../../.claude/skills/pi5-platform/SKILL.md).
 
+## A new card
+
+The Pi boots Ubuntu Server 26.04 for Raspberry Pi from its microSD card. [`card.py`](card.py) makes that card on another computer, with a card reader, and [`setup.sh`](setup.sh) says what the card's Ubuntu still needs for the robot once the Pi has booted it. This is a developer's card: the robot's own image is [ADR-0014](../../docs/decisions/0014-updates.md)'s.
+
+**What no one has seen yet** (2026-12-30): a card made on 2026-12-25 booted on the Pi 5, but without a network until its second boot. The seed has since gained the line that should fix that, and `card.py` the checks below: no card was made with either yet. The first boot of such a card, and `setup.sh`'s root commands on a real Pi, are still to be tried too. If the Pi is not on the network a few minutes after its first boot, start it again.
+
+### Make it
+
+On Windows, with Python 3.11 or later, [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2 and Git for Windows, whose `gpg` checks the image's signature. The seed and the image can be made anywhere (`render`, `image`); listing the disks, writing and ejecting are Windows' code.
+
+1. Copy [`card.local.example.toml`](card.local.example.toml) to `card.local.toml` beside it, which git ignores, and set its values: the host name, the robot's user, the SSH public key that may log in, the Wi-Fi's country and the time zone. They can also come from `AI_ROBOT_CARD_<KEY>` variables.
+2. Put the card in the reader, unplug every other USB disk, and find it:
+   ```sh
+   python tools/pi/card.py disks
+   ```
+   It lists every disk, and says which could be the card: on a USB or SD bus, removable, 7 to 512 GB, and neither the system's disk nor the boot disk.
+3. Write it, with the disk's number:
+   ```sh
+   python tools/pi/card.py flash 1
+   ```
+   **It erases that disk.** It shows the disk's model, size, partitions and labels, and writes nothing until you type `YES`.
+
+It writes nothing either when anything about the disk is in doubt:
+- it could not be the card, as above, or it holds the tool, the image or the seed;
+- it is not, right before the write, exactly the disk you confirmed: its device path, serial number, size, partitions and labels, and the signature of its partition table, which is read from the disk itself too. Windows gives a disk's number to another when one is plugged in;
+- it holds an encrypted partition (BitLocker, LUKS), a partition that Windows does not list, or a partition table that the tool does not read (GPT, an extended partition, or none). If it is the right card, erase it first in Imager's own window: choose **Erase** as the operating system, and the card. Windows' own format does not help: it puts a file system on the whole of a card without a partition table, and leaves a GPT or an extended partition in place;
+- its labels are not those of `--expect-labels system-boot,writable`, which a card that held Ubuntu for the Pi has. Without a terminal to type `YES` on, as in a script, this option is required.
+
+What `flash` does then:
+- it asks twice for the password of the robot's user, which `sudo` asks for, or reads one line of standard input. The card gets only its SHA-512 crypt hash, made here;
+- it fetches Ubuntu's newest image of the series into a cache folder (`%LOCALAPPDATA%\ai-robot\card`, or `cache` in `card.local.toml`), which keeps the older ones until you delete them, and checks its SHA-256 against `SHA256SUMS` and `SHA256SUMS`' signature by Ubuntu's image key ([`card.toml`](card.toml));
+- it takes the Wi-Fi network this computer is on, and that network's key from the computer's saved profile, and puts on the card only the 64-digit PSK derived from it (IEEE 802.11i, PBKDF2-HMAC-SHA1). `wifi_ssid` and `wifi_psk` in `card.local.toml` choose another network. It must accept WPA2: WPA3 alone takes no PSK;
+- it starts again as an administrator, which Windows asks you to allow, checks the disk again, and has Imager's CLI write the image, verify it, and add the seed for cloud-init. On 2026-12-25 that took 9 minutes. Plug no disk in or out from the check to the end: Imager finds the disk by its number;
+- it reads the seed back from the card, compares it with what it rendered, ejects the card and deletes the rendered seed. If it cannot delete it, it says which folder to delete. The log it keeps says each step, never the hash or the key. `render` leaves its two files, which hold both, for you to delete.
+
+The card is ready only if the last line of the log says so. After anything else, make it again:
+- **if the write had begun,** erase the card first, as above: Imager takes the partition table away before it writes, and puts the new one on last;
+- **if Imager failed,** the log cannot say why, since Imager tells only its own console, which closes with it. To see the reason, a card that is locked, too small or worn out, write the same image from Imager's own window (**Use custom**, from the cache folder);
+- **if the window was closed or the computer went off,** the rendered seed is still in the temporary folder, in `%TEMP%\ai-robot-card-` and eight characters, which only you and the computer's administrators may read. It holds the password's hash and the Wi-Fi's PSK. The next run of `card.py`, whatever it is told to do, deletes such a folder once it is a day old, or delete it yourself. A closed window does not stop the administrator's part, which needs the seed until it ends: the log says when.
+
+The seed sets the host name, the time zone and the robot's user, who may log in over SSH only with the key, and `sudo` with the password. It also writes the Wi-Fi driver's options of Raspberry Pi OS ([`card/rpi-brcmfmac.conf`](card/rpi-brcmfmac.conf)), with which the Pi joins 5 GHz directly ([dev log](../../docs/devlog/2026-11.md), 2026-11-02). And it starts `systemd-networkd` at the end of the first boot: Ubuntu 26.04.1 starts it on that boot only when cloud-init waits for the network, which it does not for this seed ([dev log](../../docs/devlog/2026-12.md), 2026-12-30).
+
+### Set it up
+
+Put the card in the Pi and power it. The robot's name, `<host name>.local`, answers once avahi is installed below: until then, find the Pi's address in the router. Forget the old card's host keys, then log in, with the key whose public half `card.local.toml` names, since `ssh` tries only the usual names by itself, and fetch this repository:
+
+```sh
+ssh-keygen -R ai-robot.local
+ssh-keygen -R <address>
+ssh -i ~/.ssh/ai-robot-pi pi@<address>
+git clone --recurse-submodules https://github.com/trungnguyen278/ai-robot ~/ai-robot
+```
+
+Then, as the robot's user, into a new folder:
+
+```sh
+~/ai-robot/tools/pi/setup.sh install ~/ubuntu-setup
+```
+
+It asks for no root. It waits for cloud-init to finish the first boot, writes polkit's rule for the robot's user ([`setup/50-ai-robot.rules`](setup/50-ai-robot.rules), [`software/README.md`](../../software/README.md)) and netplan's file for NetworkManager into the folder, and prints the root commands. Run them in their order, each once the one before it has worked, in a root shell (`sudo -i`). For the user `pi`, they are these:
+
+```sh
+# as root
+touch /etc/cloud/cloud-init.disabled
+rm -f /boot/firmware/user-data /boot/firmware/network-config /boot/firmware/meta-data
+sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold update
+systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold full-upgrade
+udevadm trigger --action=move --subsystem-match=net --settle
+systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold install avahi-daemon network-manager python3-venv g++ libportaudio2 pipewire pipewire-pulse pipewire-alsa wireplumber devscripts dpkg-dev fakeroot
+systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold build-dep bluez
+sed -i -E 's/^#?publish-aaaa-on-ipv4=.*/publish-aaaa-on-ipv4=no/; s/^#?publish-a-on-ipv6=.*/publish-a-on-ipv6=no/' /etc/avahi/avahi-daemon.conf
+systemctl restart avahi-daemon.service
+install -D -m 0644 /home/pi/ubuntu-setup/etc/polkit-1/rules.d/50-ai-robot.rules /etc/polkit-1/rules.d/50-ai-robot.rules
+snap install ubuntu-frame chromium
+```
+
+They turn cloud-init off and delete its seed, which holds the password's hash and the Wi-Fi's PSK; upgrade Ubuntu; install what the robot, its kiosk and the patched BlueZ's build need; and set avahi so that it keeps the robot's name ([dev log](../../docs/devlog/2026-11.md), 2026-11-02). apt runs in a unit of its own, so that it goes on if the SSH session ends: `journalctl -u ai-robot-setup` shows what it did. It waits for the card's first `unattended-upgrades` run, but not for that run's fetch of the package lists: if `update` cannot get a lock, run it again.
+
+`udevadm` tells the system to keep NetworkManager, which starts as it is installed, off the Wi-Fi that `systemd-networkd` runs until then. If the Pi leaves the network during these commands all the same, and stays away, give apt half an hour, start the Pi again, and go on from the command that was running.
+
+Then the network goes to NetworkManager, through which set-up joins Wi-Fi networks. It is on trial first:
+
+```sh
+# as root
+install -D -m 0600 /home/pi/ubuntu-setup/etc/netplan/01-network-manager-all.yaml /run/netplan/01-network-manager-all.yaml
+systemd-run --collect --unit=ai-robot-network-undo --on-active=5min sh -c 'rm -f /run/netplan/01-network-manager-all.yaml && netplan apply'
+systemd-run --collect --unit=ai-robot-network netplan apply
+```
+
+The SSH session may end here. Log in again within five minutes, maybe at another address. If you cannot, the network comes back as it was after them, or when the Pi starts again: `/run` is emptied at each boot. If you can, keep the change, and boot the upgraded kernel:
+
+```sh
+# as root
+systemctl stop ai-robot-network-undo.timer
+install -D -m 0600 /home/pi/ubuntu-setup/etc/netplan/01-network-manager-all.yaml /etc/netplan/01-network-manager-all.yaml
+systemctl reboot
+```
+
+From here on nothing undoes the change by itself: if the Pi does not come back, connect it to the router with an Ethernet cable, which gives it an address, and log in there.
+
+Then check it, as the robot's user over SSH. It says what is missing, and exits with status 1 if anything is:
+
+```sh
+~/ai-robot/tools/pi/setup.sh check
+```
+
+Then, in this order:
+1. the robot's software, in its venv ([`software/README.md`](../../software/README.md)). Without the TPM, select the `file` identity in `software/config/local.toml`;
+2. [the patched BlueZ](#a-patched-bluez), built, installed and held;
+3. [the kiosk](#the-kiosk), which also installs and starts `ai-robot.service`;
+4. [PipeWire's echo canceller](#pipewires-echo-canceller).
+
 ## A patched BlueZ
 
 Ubuntu 26.04's `bluez` 5.85 has a bug: when an app that is not bonded disconnects, BlueZ closes the notification channel of the app that subscribed first, instead of the one leaving. A second app turned away from set-up then ended the first app's session.
