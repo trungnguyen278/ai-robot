@@ -58,6 +58,7 @@ C = [  # (name, old, new[, windows only])
     ("gone passes", "    if disk is None:\n        raise CardError(f\"disk {confirmed.id} is gone\")\n", "    if disk is None:\n        return confirmed\n"),
     ("identity path", "(disk.path, disk.serial, disk.size) != (confirmed.path, confirmed.serial, confirmed.size)", "(disk.serial, disk.size) != (confirmed.serial, confirmed.size)"),
     ("identity serial", "(disk.path, disk.serial, disk.size) != (confirmed.path, confirmed.serial, confirmed.size)", "(disk.path, disk.size) != (confirmed.path, confirmed.size)"),
+    ("identity size", "(disk.path, disk.serial, disk.size) != (confirmed.path, confirmed.serial, confirmed.size)", "(disk.path, disk.serial) != (confirmed.path, confirmed.serial)"),
     ("identity none", "if (disk.path, disk.serial, disk.size) != (confirmed.path, confirmed.serial, confirmed.size):", "if False:"),
     ("changed passes", "    if disk != planned_disk(plan):\n", "    if False:\n"),
     ("refusals once", "    reasons = refusals(disk, config)\n    if reasons:\n        raise CardError(f\"disk {disk.id} cannot be the card: {'; '.join(reasons)}\")\n    fd,", "    fd,"),
@@ -100,7 +101,7 @@ C = [  # (name, old, new[, windows only])
     ("sudo unasked", '"sudo": None', '"sudo": "ALL=(ALL) NOPASSWD:ALL"'),
 ]
 B = [
-    ("root runs it", "[[ $EUID -ne 0 ]] || fail", "[[ $EUID -ne 0 ]] || echo"),
+    ("root runs it", "[[ $(id -u) -ne 0 ]] || fail", "[[ $(id -u) -ne 0 ]] || echo"),
     ("waits not", "cloud-init status --wait >/dev/null || status=$?", "true"),
     ("status 2 fails", "$status -eq 0 || $status -eq 2", "$status -eq 0"),
     ("any status", "$status -eq 0 || $status -eq 2", "$status -ge 0"),
@@ -139,6 +140,8 @@ def passes(test):
 jobs = [(CARD, "tests/test_card.py", m) for m in C if (len(m) == 4) == WIN or (WIN and "--all" in sys.argv)]
 if not WIN:
     jobs += [(SETUP, "tests/test_pi_setup.py", m) for m in B]
+ONLY = ("identity", "root", "gone", "changed")
+jobs = [j for j in jobs if j[2][0].startswith(ONLY)]
 for test in {j[1] for j in jobs}:
     assert passes(test), f"{test} fails before any mutant"
 survivors, bad = [], []

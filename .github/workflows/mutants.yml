@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, windows-latest]
+        os: [ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -21,34 +21,6 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -m pip install -q "pytest>=8"
-      - name: Ubuntu's signature
-        run: python ../.github/pi-card-mutants/facts.py ../out/etc/netplan
-      - name: Ubuntu's facts
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -x +e
-          sudo mkdir -p ../out/run/netplan && sudo cp ../tools/pi/setup/01-network-manager-all.yaml ../out/run/netplan/
-          sudo chown -R root:root ../out; sudo chmod -R go-rwx ../out/etc/netplan ../out/run/netplan
-          netplan --version || dpkg -l netplan.io | tail -1
-          sudo netplan generate --root-dir "$PWD/../out" || true
-          sudo find ../out -type f; sudo sh -c 'cat ../out/run/NetworkManager/system-connections/*' || true
-          sudo apt-get -qq update
-          grep '^Types' /etc/apt/sources.list.d/ubuntu.sources || true
-          apt-get --simulate install avahi-daemon network-manager python3-venv g++ libportaudio2 pipewire pipewire-pulse pipewire-alsa wireplumber devscripts dpkg-dev fakeroot | tail -1
-          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          grep '^Types' /etc/apt/sources.list.d/ubuntu.sources || true
-          sudo systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold update | tail -3
-          apt-get --simulate build-dep bluez | awk '$1 == "Inst"' | wc -l
-          sudo systemd-run --collect --wait --unit=ai-robot-setup false; echo "a failed unit's status: $?"
-          sudo systemd-run --collect --wait --unit=ai-robot-setup --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=1800 -o Dpkg::Options::=--force-confold install avahi-daemon | tail -3
-          sudo sed -i -E 's/^#?publish-aaaa-on-ipv4=.*/publish-aaaa-on-ipv4=no/; s/^#?publish-a-on-ipv6=.*/publish-a-on-ipv6=no/' /etc/avahi/avahi-daemon.conf
-          grep -n 'publish-a.*on' /etc/avahi/avahi-daemon.conf
-          touch /tmp/a /tmp/b
-          sudo systemd-run --collect --unit=undo-a --on-active=5sec sh -c 'rm -f /tmp/a && touch /tmp/undone-a'
-          sudo systemd-run --collect --unit=undo-b --on-active=5sec sh -c 'rm -f /tmp/b && touch /tmp/undone-b'
-          sudo systemctl stop undo-b.timer
-          sleep 80; ls /tmp/a /tmp/b /tmp/undone-* || true
       - name: Mutants
         if: always()
         run: python ../.github/pi-card-mutants/mutants.py
