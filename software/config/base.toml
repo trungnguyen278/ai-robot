@@ -132,7 +132,7 @@ conversation_backlog = 1000
 [modules.voice]
 # Listening and talking (docs/decisions/0013 and 0018). Durations are in seconds of audio.
 voice_threshold = 0.5  # the probability of voice at or above which a window holds voice
-nothing_heard = 6.0  # without voice this long after a conversation opens, it ends
+nothing_heard = 6.0  # a conversation with no voice, turn or answer ends this long after it opens
 barge_in = 0.4  # voice over an answer this long interrupts it
 longest = 900.0  # the longest conversation, whatever the cloud does (PRIV-1)
 offline_expression = "confused"  # the face when the robot cannot talk: its cue, without words
@@ -361,6 +361,7 @@ backlog = 500  # ...while up to this many more wait their turn; it drops the res
 catalogue_ttl = 60.0  # seconds the cloud may cache the robot's catalogue
 waiting_events = 100  # events kept while the robot is offline; the oldest go first
 start_timeout = 5.0  # seconds the cloud has to start a conversation the robot asks for
+end_timeout = 5.0  # seconds the cloud has to say why a conversation ended, once it closed its room
 agent_timeout = 10.0  # seconds an agent has to listen, once the robot is in the room
 leave_timeout = 15.0  # seconds the robot waits for the outcome of its leave, before a factory reset
 # Whole seconds an assertion proves the robot to the token endpoint: longer survives a clock

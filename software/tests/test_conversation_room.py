@@ -18,8 +18,9 @@ import os
 import shutil
 import struct
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import waiting
@@ -39,6 +40,7 @@ from ai_robot.ports import (
     ConversationEnd,
     ConversationRequest,
     ConversationStart,
+    MediaClosed,
     ResponseStart,
     Speech,
     Trigger,
@@ -535,5 +537,211 @@ def test_a_drop_in_that_ends_before_its_chime_publishes_nothing(server: str) -> 
             await room.leave()
             await within(holding, TIMEOUT)
             assert not room.room.local_participant.track_publications
+
+    asyncio.run(main())
+
+
+# ---- a room that goes away (The room, A room that the cloud closed) ----
+
+
+@pytest.mark.parametrize("person", [None, PERSON])
+def test_a_room_that_the_cloud_closes_is_not_lost(server: str, person: str | None) -> None:
+    async def main() -> None:
+        async with (
+            robot_room(server, person=person) as (_, parts, name, holding),
+            api.LiveKitAPI(server, KEY, SECRET) as cloud,
+        ):
+            await cloud.room.delete_room(api.DeleteRoomRequest(room=name))
+            assert await within(holding, TIMEOUT) is None
+            assert parts.get_nowait() == MediaClosed(CONVERSATION)
+            assert parts.empty()
+
+    asyncio.run(main())
+
+
+def test_a_room_that_puts_the_robot_out_is_lost(server: str) -> None:
+    async def main() -> None:
+        async with (
+            robot_room(server) as (_, parts, name, holding),
+            api.LiveKitAPI(server, KEY, SECRET) as cloud,
+        ):
+            robot = api.RoomParticipantIdentity(room=name, identity="robot")
+            await cloud.room.remove_participant(robot)
+            assert await within(holding, TIMEOUT) == "media_lost"
+            assert parts.empty()
+
+    asyncio.run(main())
+
+
+@contextlib.asynccontextmanager
+async def signalling(server: str) -> AsyncIterator[tuple[str, asyncio.Event]]:
+    """The address of ``server`` behind a proxy of its signalling, and what makes the proxy
+    hold all that the robot says to the server from then on, which the server therefore
+    never answers. What the server says still reaches the robot."""
+    address = urlsplit(server)
+    held = asyncio.Event()
+    carrying: list[asyncio.Task[None]] = []
+
+    async def carry(
+        source: asyncio.StreamReader, to: asyncio.StreamWriter, holds: Callable[[], bool]
+    ) -> None:
+        try:
+            while data := await source.read(65536):
+                if not holds():
+                    to.write(data)
+                    await to.drain()
+        except ConnectionError:  # one side is gone: so is the other
+            pass
+        finally:
+            to.close()
+
+    async def accept(robot: asyncio.StreamReader, to_robot: asyncio.StreamWriter) -> None:
+        cloud, to_cloud = await asyncio.open_connection(address.hostname, address.port)
+        carrying.append(asyncio.create_task(carry(robot, to_cloud, held.is_set)))
+        carrying.append(asyncio.create_task(carry(cloud, to_robot, lambda: False)))
+
+    proxy = await asyncio.start_server(accept, "127.0.0.1", 0)
+    try:
+        yield f"ws://127.0.0.1:{proxy.sockets[0].getsockname()[1]}", held
+    finally:
+        proxy.close()
+        for task in carrying:
+            task.cancel()
+        await asyncio.gather(*carrying, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("deleted", "heard"),
+    [(True, [MediaClosed(CONVERSATION)]), (False, [])],
+    ids=["deleted", "left"],
+)
+def test_a_room_that_ends_before_the_server_answers_a_publication_ends_its_run(
+    server: str, deleted: bool, heard: list[CloudPart]
+) -> None:
+    """The SDK's own publication, which it never answers then. In a Drop In, which publishes
+    once announced: the robot has joined before its signalling is held."""
+
+    async def main() -> None:
+        async with (
+            signalling(server) as (url, held),
+            robot_room(url, person=PERSON) as (room, parts, name, holding),
+            api.LiveKitAPI(server, KEY, SECRET) as cloud,
+        ):
+            held.set()
+            await room.announced()
+            await waiting.until(lambda: room.source is not None, TIMEOUT)  # it publishes
+            if deleted:
+                await cloud.room.delete_room(api.DeleteRoomRequest(room=name))
+            else:
+                await within(room.leave(), TIMEOUT)
+            assert await within(holding, TIMEOUT) is None
+            assert [parts.get_nowait() for _ in range(parts.qsize())] == heard
+            assert not room.room.local_participant.track_publications
+
+    asyncio.run(main())
+
+
+def joined(monkeypatch: pytest.MonkeyPatch, heard: list[CloudPart]) -> ConversationRoom:
+    """A room that the robot joins with no server, whose parts go to ``heard``; the test
+    says how publishing the microphone goes."""
+    room = ConversationRoom(
+        conversation=CONVERSATION,
+        url="ws://127.0.0.1:9",  # never joined
+        token="not a token",
+        listen=True,
+        audio=AUDIO,
+        kept=b"",
+        most_kept=10**7,
+        schema=schema("from_agent"),
+        heard=heard.append,
+        agent_timeout=TIMEOUT,
+        connect_timeout=TIMEOUT,
+        rate=1000.0,
+        burst=1000,
+        backlog=500,
+        most_warned=MOST_WARNED,
+        permissions_again=0.5,
+        voice_frame_ms=20,
+    )
+
+    async def connect(*_: object) -> None:
+        pass
+
+    monkeypatch.setattr(room.room, "connect", connect)
+    return room
+
+
+@pytest.mark.parametrize(
+    ("why", "reason", "heard"),
+    [
+        (rtc.DisconnectReason.ROOM_DELETED, None, [MediaClosed(CONVERSATION)]),
+        (rtc.DisconnectReason.SERVER_SHUTDOWN, "media_lost", []),
+        (None, None, []),
+    ],
+    ids=["deleted", "shut down", "left"],
+)
+def test_a_room_that_ends_while_the_robot_publishes_ends_its_run(
+    monkeypatch: pytest.MonkeyPatch,
+    why: rtc.DisconnectReason.ValueType | None,
+    reason: str | None,
+    heard: list[CloudPart],
+) -> None:
+    """The publication is never answered, as in the SDK: the one task that reads the room's
+    events, and hands the answer on, stops at the room's last event (livekit 1.4.0,
+    ``Room._listen_task``)."""
+
+    async def main() -> None:
+        parts: list[CloudPart] = []
+        room = joined(monkeypatch, parts)
+        publishing = asyncio.Event()
+
+        async def unanswered() -> None:
+            publishing.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(room, "_publish", unanswered)
+        holding = asyncio.create_task(room.run())
+        await within(publishing.wait(), TIMEOUT)
+        if why is None:
+            await room.leave()
+        else:
+            room.room.emit("disconnected", why)
+        assert await within(holding, TIMEOUT) == reason
+        assert parts == heard
+        assert room._waiting is None  # nor does it wait for an agent there
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("why", "reason", "heard"),
+    [
+        (rtc.DisconnectReason.ROOM_DELETED, None, [MediaClosed(CONVERSATION)]),
+        (rtc.DisconnectReason.SERVER_SHUTDOWN, "media_lost", []),
+        (None, "media_lost", []),
+    ],
+    ids=["deleted", "shut down", "still there"],
+)
+def test_a_publication_that_fails_ends_the_room_for_the_rooms_own_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    why: rtc.DisconnectReason.ValueType | None,
+    reason: str | None,
+    heard: list[CloudPart],
+) -> None:
+    """The room's end says why, if it came with the failure; without one, the robot
+    cannot be heard, so the room is lost."""
+
+    async def main() -> None:
+        parts: list[CloudPart] = []
+        room = joined(monkeypatch, parts)
+
+        async def failing() -> None:
+            if why is not None:
+                room.room.emit("disconnected", why)
+            raise rtc.PublishTrackError("the server did not take the track")
+
+        monkeypatch.setattr(room, "_publish", failing)
+        assert await within(room.run(), TIMEOUT) == reason
+        assert parts == heard
 
     asyncio.run(main())

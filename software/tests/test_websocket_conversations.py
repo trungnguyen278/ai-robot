@@ -33,6 +33,7 @@ from ai_robot.ports import (
     ConversationStart,
     DeviceInfo,
     Interrupted,
+    MediaClosed,
     SafetyClass,
     Speech,
     Trigger,
@@ -42,6 +43,7 @@ from ai_robot.ports import (
 AUDIO = ConversationAudio(AudioFormat(16000, 1), AudioFormat(16000, 1))
 MINE = "01a18086-9160-765a-a90f-9dd0604d45f2"  # a conversation the robot asks for
 THEIRS = "01a18086-9160-765a-a90f-9dd0604d45f3"  # one the cloud opens
+ANOTHER = "01a18086-9160-765a-a90f-9dd0604d45f4"  # one the robot asks for next
 MEDIA = {"livekit": {"url": "ws://127.0.0.1:7880", "token": "room-token"}}
 LISTENING = DeviceInfo(
     "robot",
@@ -62,6 +64,7 @@ class FakeRoom:
         self.interruptions: list[str] = []
         self.left = False
         self.announcements = 0  # how many times it was told a Drop In's chime played
+        self.lingers = False  # holds on once the robot has left it, until the test ends it
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
     async def run(self) -> str | None:
@@ -78,8 +81,8 @@ class FakeRoom:
 
     async def leave(self) -> None:
         self.left = True
-        if not self._ended.done():
-            self._ended.set_result(None)
+        if not self.lingers:
+            self.end()
 
     def say(self, part: CloudPart) -> None:
         """An agent says ``part``."""
@@ -87,6 +90,15 @@ class FakeRoom:
 
     def lose(self, reason: str) -> None:
         self._ended.set_result(reason)
+
+    def close(self) -> None:
+        """The cloud closes the room (The room, A room that the cloud closed)."""
+        self.say(MediaClosed(self.settings["conversation"]))
+        self.end()
+
+    def end(self) -> None:
+        if not self._ended.done():
+            self._ended.set_result(None)
 
 
 def rooms_of(link: WebSocketCloud) -> list[FakeRoom]:
@@ -326,20 +338,17 @@ def test_the_robot_refuses_a_conversation_it_may_not_hold(
     run(main)
 
 
-def test_a_conversation_whose_room_is_lost_ends() -> None:
+@pytest.mark.parametrize("reason", ["no_agent", "media_lost"])
+def test_a_conversation_whose_room_is_lost_ends(reason: str) -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             rooms = rooms_of(link)
             side, _ = await talking(link, cloud)
-            request = await asked(link, side)
-            start = {"conversation": MINE, "listen": True, "media": MEDIA}
-            await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
-            await told(link)
-            await waiting.until(lambda: rooms, TIMEOUT)
-            rooms[0].lose("no_agent")
-            assert await told(link) == ConversationEnd(MINE, "no_agent")
+            room = await started(link, side, rooms)
+            room.lose(reason)
+            assert await told(link) == ConversationEnd(MINE, reason)
             end = await side.next("conversation.end")
-            assert end["reason"] == "no_agent"
+            assert end["reason"] == reason
 
     run(main)
 
@@ -591,5 +600,231 @@ def test_the_robot_remembers_the_last_conversations_over_only() -> None:
                     assert await told(link) == ConversationStart(conversation, listen=False)
             await side.mcp("server/discover")
             assert (await side.next())["type"] == "mcp"
+
+    run(main)
+
+
+def test_a_session_that_closes_as_the_robot_leaves_a_room_does_not_stop_the_link() -> None:
+    """Handling the cloud's end waits until the room has ended, and the session closes
+    meanwhile."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            room.lingers = True
+            await side.send({"type": "conversation.end", "conversation": MINE, "reason": "done"})
+            assert await told(link) == ConversationEnd(MINE, "done")
+            await waiting.until(lambda: room.left, TIMEOUT)
+            await side.send({"type": "bye", "reason": "error"})
+            side = await cloud.connection()
+            assert "resume" not in await side.next("hello")
+            room.end()
+
+    run(main)
+
+
+def test_a_link_that_stops_waits_until_its_room_has_ended() -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            room.lingers = True
+            stopping = asyncio.create_task(link.close())
+            await waiting.until(lambda: room.left, TIMEOUT)
+            await asyncio.wait({stopping}, timeout=0.2)
+            assert not stopping.done()
+            room.end()
+            await within(stopping, TIMEOUT)
+
+    run(main)
+
+
+# ---- a room that the cloud closed ----
+
+
+async def nothing_told(link: WebSocketCloud) -> None:
+    with pytest.raises(TimeoutError):
+        await within(link.conversation(), 0.2)
+
+
+async def closing(link: WebSocketCloud, room: FakeRoom) -> asyncio.TimerHandle:
+    """The cloud closes ``room``, and the robot learns of it; returns what ends the
+    conversation once ``end_timeout`` has passed."""
+    room.close()
+    assert await told(link) == MediaClosed(MINE)
+    conversation = link.conversations.current
+    assert conversation is not None and conversation.timer is not None
+    assert not conversation.timer.cancelled()
+    return conversation.timer
+
+
+def test_the_end_of_a_conversation_whose_room_closed_is_taken_as_any_other() -> None:
+    """The robot learns of the closing at once, and says and hears nothing more in the room;
+    the conversation's end comes after it, and ends the wait too."""
+
+    async def main() -> None:
+        async with robot_and_cloud(end_timeout=60.0) as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            timer = await closing(link, room)
+            await waiting.until(lambda: room.left, TIMEOUT)  # it holds nothing for the room
+            await link.converse(Speech(MINE, b"ab"))
+            assert bytes(room.heard) == b""
+            room.say(TurnStart(MINE, "t1"))
+            room.close()
+            await side.send({"type": "conversation.end", "conversation": MINE, "reason": "done"})
+            assert await told(link) == ConversationEnd(MINE, "done")
+            assert timer.cancelled()
+            await nothing_told(link)
+            assert side.pending() == []
+
+    run(main)
+
+
+def test_a_link_that_stops_waits_for_no_end_of_a_conversation_whose_room_closed() -> None:
+    async def main() -> None:
+        async with robot_and_cloud(end_timeout=60.0) as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            timer = await closing(link, room)
+            await within(link.close(), TIMEOUT)
+            await side.next("bye")  # and nothing before it
+            assert timer.cancelled()
+            assert link.conversations.current is None
+
+    run(main)
+
+
+def test_a_room_closed_after_the_end_says_nothing_more() -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            await side.send({"type": "conversation.end", "conversation": MINE, "reason": "done"})
+            assert await told(link) == ConversationEnd(MINE, "done")
+            room.close()
+            await nothing_told(link)
+            assert side.pending() == []
+
+    run(main)
+
+
+def test_a_closed_room_with_no_end_ends_as_a_loss_after_end_timeout() -> None:
+    async def main() -> None:
+        async with robot_and_cloud(end_timeout=0.4, start_timeout=60.0) as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            room.close()
+            assert await told(link) == MediaClosed(MINE)
+            await nothing_told(link)
+            assert side.pending() == []
+            assert await told(link) == ConversationEnd(MINE, "media_lost")
+            end = await side.next("conversation.end")
+            assert (end["conversation"], end["reason"]) == (MINE, "media_lost")
+            assert link.conversations.current is None
+
+    run(main)
+
+
+def test_a_closed_room_with_no_end_ends_as_a_loss_while_the_connection_is_down() -> None:
+    """The robot's next hello, which names no conversation, ends the cloud's (Resuming a
+    session, While the connection is down)."""
+
+    async def main() -> None:
+        async with robot_and_cloud(end_timeout=0.2) as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            await offline(cloud, side)
+            room.close()
+            assert await told(link) == MediaClosed(MINE)
+            assert await told(link) == ConversationEnd(MINE, "media_lost")
+            cloud.refuse = None
+            side = await cloud.connection()
+            hello = await side.next("hello")
+            assert hello["resume"]["session"] == SESSION and "conversation" not in hello
+            await side.hello(SESSION, resumed=True, received=1, sent=1, conversations=True)
+            await side.mcp("server/discover")
+            assert (await side.next())["type"] == "mcp"  # and nothing before it
+
+    run(main)
+
+
+@pytest.mark.parametrize(
+    ("closed", "said_first", "reason"),
+    [(True, True, "media_lost"), (True, False, "media_lost"), (False, False, "user")],
+)
+def test_a_conversation_asked_for_ends_the_one_before(
+    closed: bool, said_first: bool, reason: str
+) -> None:
+    """At once: as the loss that it then is, if the cloud closed its room. The robot, which
+    asks, needs no telling."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            if closed:
+                room.close()
+                assert await told(link) == MediaClosed(MINE)
+            if said_first:
+                await link.converse(ConversationEnd(MINE, "media_lost"))
+            await link.converse(ConversationRequest(ANOTHER, Trigger.WAKE_WORD))
+            end = await side.next("conversation.end")
+            assert (end["conversation"], end["reason"]) == (MINE, reason)
+            request = await side.next("conversation.request")
+            assert request["conversation"] == ANOTHER
+            start = {"conversation": ANOTHER, "listen": True, "media": MEDIA}
+            await side.send({"type": "conversation.start", "reply_to": request["seq"], **start})
+            assert await told(link) == ConversationStart(ANOTHER, listen=True)
+            await waiting.until(lambda: len(rooms) == 2, TIMEOUT)
+            await link.converse(Speech(ANOTHER, b"ab"))
+            assert bytes(rooms[1].heard) == b"ab"
+
+    run(main)
+
+
+def test_a_reset_ends_a_conversation_whose_room_closed() -> None:
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            room.close()
+            assert await told(link) == MediaClosed(MINE)
+            leaving = asyncio.create_task(link.leave())
+            end = await side.next()
+            assert (end["type"], end["reason"]) == ("conversation.end", "user")
+            assert await told(link) == ConversationEnd(MINE, "user")
+            await side.next("leave")
+            await side.send({"type": "bye", "reason": "left"})
+            assert await within(leaving, TIMEOUT) is True
+
+    run(main)
+
+
+def test_a_hello_names_a_conversation_whose_room_closed() -> None:
+    """The robot holds it until its end, which the cloud then answers with."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            rooms = rooms_of(link)
+            side, _ = await talking(link, cloud)
+            room = await started(link, side, rooms)
+            room.close()
+            assert await told(link) == MediaClosed(MINE)
+            side, hello = await reconnection(cloud, side)
+            assert hello["conversation"] == MINE
+            await side.hello(SESSION, resumed=True, received=1, sent=1, conversations=True)
+            await side.send({"type": "conversation.end", "conversation": MINE, "reason": "done"})
+            assert await told(link) == ConversationEnd(MINE, "done")
 
     run(main)

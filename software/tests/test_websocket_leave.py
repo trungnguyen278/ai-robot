@@ -13,13 +13,21 @@ import pytest
 import waiting
 from fake_cloud import TIMEOUT, CloudSide
 from test_websocket_cloud import DEVICE, connect, reconnection, robot_and_cloud, status_where
-from test_websocket_conversations import MEDIA, MINE, THEIRS, asked, rooms_of, talking, told
+from test_websocket_conversations import (
+    ANOTHER,
+    MEDIA,
+    MINE,
+    THEIRS,
+    asked,
+    rooms_of,
+    talking,
+    told,
+)
 from waiting import within
 
+from ai_robot.adapters.websocket import cloud as link_module
 from ai_robot.adapters.websocket.cloud import WebSocketCloud
 from ai_robot.ports import ConversationEnd, ConversationRequest, Trigger
-
-ANOTHER = "01a18086-9160-765a-a90f-9dd0604d45f4"  # a conversation asked for while leaving
 
 
 def run(main: Callable[[], Any]) -> None:
@@ -86,16 +94,30 @@ def test_a_robot_its_server_does_not_know_is_in_no_home() -> None:
     run(main)
 
 
-def test_a_cloud_that_fails_to_remove_the_robot_is_asked_again() -> None:
+def test_a_cloud_that_fails_to_remove_the_robot_is_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the waits of the backoff, the first of which is up to reconnect_first."""
+    longest: list[float] = []
+
+    def uniform(low: float, high: float) -> float:
+        if high < 1.0:  # the first ping is drawn too
+            longest.append(high)
+        return low
+
     async def main() -> None:
-        async with robot_and_cloud() as (link, cloud):
+        async with robot_and_cloud(reconnect_first=0.01, reconnect_max=0.03) as (link, cloud):
             side, _ = await connect(link, cloud)
+            monkeypatch.setattr(link_module.random, "uniform", uniform)
             task = leaving(link)
-            first = await asked_to_leave(side)
-            error = {"reply_to": first["seq"], "code": "internal", "message": "try again"}
-            await side.send({"type": "error", **error})
-            second = await asked_to_leave(side)
-            assert second["seq"] > first["seq"]
+            asked = []
+            for _ in range(3):
+                asked.append((await asked_to_leave(side))["seq"])
+                error = {"reply_to": asked[-1], "code": "internal", "message": "try again"}
+                await side.send({"type": "error", **error})
+            asked.append((await asked_to_leave(side))["seq"])
+            assert asked == sorted(set(asked))
+            assert longest == [0.01, 0.02, 0.03]
             assert not task.done()
             await side.send({"type": "bye", "reason": "left"})
             assert await outcome(task) is True

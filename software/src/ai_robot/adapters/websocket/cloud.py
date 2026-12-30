@@ -182,6 +182,7 @@ class WebSocketCloud(Cloud):
         catalogue_ttl: float,
         waiting_events: int,
         start_timeout: float,
+        end_timeout: float,
         agent_timeout: float,
         leave_timeout: float,
         assertion_lifetime: int,
@@ -209,6 +210,7 @@ class WebSocketCloud(Cloud):
         if self.catalogue_ttl < 0:
             raise ValueError(f"catalogue_ttl must not be negative, got {catalogue_ttl}")
         self.start_timeout = positive("start_timeout", start_timeout)
+        self.end_timeout = positive("end_timeout", end_timeout)
         self.agent_timeout = positive("agent_timeout", agent_timeout)
         self.leave_timeout = positive("leave_timeout", leave_timeout)
         self.assertion_lifetime = count("assertion_lifetime", assertion_lifetime)
@@ -253,7 +255,7 @@ class WebSocketCloud(Cloud):
         self._reported: LinkStatus | None = None
         self._task: asyncio.Task[None] | None = None
         self._closing = False
-        self._failures = 0  # attempts in a row that did not complete a hello exchange
+        self._waits = 0  # waits in a row, since the last completed hello exchange
         self._outage = False  # whether this outage was logged
         self._leaving: asyncio.Future[bool] | None = None  # once asked: the leave's outcome
         self._leave_refusals = 0  # leaves the cloud failed, for the backoff before the next
@@ -441,8 +443,8 @@ class WebSocketCloud(Cloud):
         """The cloud failed to remove the robot from its home: ask again after the
         backoff, on the session then carried."""
         session.leave = None
-        self._leave_refusals += 1
         delay = self._backoff(self._leave_refusals)
+        self._leave_refusals += 1
         log.warning(
             "the cloud could not remove the robot (%s): asking again in %.1f s", code, delay
         )
@@ -558,12 +560,12 @@ class WebSocketCloud(Cloud):
         if ending is not None:
             wait = max(wait, await self._after(ending))
         if ending is not None and ending.greeted:
-            self._failures, self._outage = 0, False
-        else:
-            self._failures += 1
+            self._waits, self._outage = 0, False
         # Asking sooner cannot lift an update's need or a hold: each waits in the band.
         banded = self.update_required or self.held
-        await self._pause(wait, self._long_wait() if banded else self._backoff(self._failures))
+        backoff = self._long_wait() if banded else self._backoff(self._waits)
+        self._waits += 1
+        await self._pause(wait, backoff)
 
     def _out_of_reach(self, error: BaseException) -> None:
         """Log a failure to connect, once for each outage."""
@@ -584,12 +586,14 @@ class WebSocketCloud(Cloud):
             self._hurry.clear()
             await asyncio.sleep(max(0.0, since + least - loop.time()))
 
-    def _backoff(self, failures: int, longest: float | None = None) -> float:
-        """A random wait before the next attempt: exponential backoff with full jitter,
-        or the longest one."""
+    def _backoff(self, waits: int, longest: float | None = None) -> float:
+        """A random wait before the next attempt, up to ``longest`` where it is given:
+        exponential backoff with full jitter, whose first wait is up to reconnect_first and
+        each later one up to twice as long, by the ``waits`` in a row before it (Staying
+        connected)."""
         if longest is None:
             longest = min(
-                self.reconnect_max, self.reconnect_first * 2 ** min(failures, self._doublings)
+                self.reconnect_max, self.reconnect_first * 2 ** min(waits, self._doublings)
             )
         return random.uniform(0, longest)
 
@@ -833,7 +837,7 @@ class WebSocketCloud(Cloud):
         await self._forget()
         if not ending.by_cloud:
             return 0.0
-        if ending.reason == NEWER_VERSION:  # nothing went wrong: a session of 3.18 follows
+        if ending.reason == NEWER_VERSION:  # nothing went wrong: a session of its version follows
             log.info("the cloud ended an older session: the robot opens one of %s", PROTOCOL)
             return 0.0
         log.warning("the cloud ended the session: %s", ending.reason)
