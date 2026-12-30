@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+#
+# NetworkManager runs the network, through which set-up joins Wi-Fi networks. It has the
+# name of the file that Ubuntu Desktop ships for that. setup.sh tries it in /run/netplan,
+# then keeps it in /etc/netplan (tools/pi/README.md).
+network:
+  version: 2
+  renderer: NetworkManager

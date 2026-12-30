@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+#
+# The robot's Pi's card, as tools/pi/card.py makes it (tools/pi/README.md). The values of one
+# robot and one computer go in card.local.toml beside this file: card.local.example.toml.
+
+[image]
+# Ubuntu Server for Raspberry Pi, the robot's OS (docs/decisions/0017-ros-2.md): the newest point
+# release of the series that Ubuntu's signed SHA256SUMS lists, in <releases>/<series>/release/.
+releases = "https://cdimage.ubuntu.com/ubuntu/releases/"
+series = "26.04"
+flavour = "preinstalled-server-arm64+raspi"
+# The key that signs SHA256SUMS, "Ubuntu CD Image Automatic Signing Key (2012)", whose ID
+# 0xD94AA3F0EFE21092 Ubuntu's guide gives (ubuntu.com/tutorials/how-to-verify-ubuntu, read
+# 2026-12-25), and the keyserver it is fetched from, its fingerprint appended.
+signing_key = "843938DF228D22F7B3742BC0D94AA3F0EFE21092"
+keyserver = "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x"
+
+[disk]
+# The disks that can be the card: on one of these buses (Windows' BusType), of a card's size,
+# their medium removable, and never the system's or the boot disk (card.py, refusals). A
+# reader's empty slot is a disk of size 0.
+buses = ["usb", "sd", "mmc"]
+# In 10^9 bytes, as cards are sold: a card sold as 8 GB holds a little less than 8 × 10^9.
+min_gb = 7
+max_gb = 512
+
+[password]
+# SHA-512 crypt's rounds for the robot user's password: 5000 is the scheme's default
+# (akkadia.org/drepper/SHA-crypt.txt); more makes the hash slower to guess, and sudo slower.
+rounds = 5000
+
+[flash]
+# How long, after Imager's write, the system may take to mount the card's boot partition again.
+mount_wait_s = 60
+
+# Files the first boot writes, approved by the owner on 2026-11-02 (docs/devlog/2026-11.md).
+[[files]]
+# Raspberry Pi OS's options for the Wi-Fi driver, "for stability" (RPi-Distro/firmware-nonfree
+# commit 348a96721f, 2026-07-10), which Ubuntu does not ship.
+source = "card/rpi-brcmfmac.conf"
+path = "/etc/modprobe.d/rpi-brcmfmac.conf"
+permissions = "0644"

@@ -1,0 +1,60 @@
+name: pi-tools
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/pi/**"
+      - "software/tests/test_card.py"
+      - "software/tests/test_pi_setup.py"
+      - ".github/workflows/pi-tools.yml"
+  pull_request:
+    paths:
+      - "tools/pi/**"
+      - "software/tests/test_card.py"
+      - "software/tests/test_pi_setup.py"
+      - ".github/workflows/pi-tools.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: software
+
+jobs:
+  setup:
+    name: The set-up scripts
+    # The robot's own OS (docs/decisions/0017-ros-2.md), whose shellcheck the runner has.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: python -m pip install "pytest>=8" "ruff>=0.17,<0.18"
+      - name: Lint
+        run: |
+          shellcheck ../tools/pi/*.sh
+          ruff check ../tools/pi
+          ruff format --check ../tools/pi
+      - name: Test
+        run: pytest tests/test_pi_setup.py tests/test_card.py
+  card:
+    name: The card's tool on Windows
+    # Where it writes cards. The tests touch no disk: Windows' own commands are fakes too.
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"  # the oldest it runs on
+      - run: python -m pip install "pytest>=8"
+      - name: Test
+        run: pytest tests/test_card.py
