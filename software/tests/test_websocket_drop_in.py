@@ -53,6 +53,7 @@ from ai_robot.ports import (
     DropIn,
     DropInAnnounced,
     DropInRequest,
+    MediaClosed,
     SafetyClass,
     ToolCall,
     Trigger,
@@ -356,6 +357,22 @@ def test_the_robot_opens_no_conversation_during_a_drop_in() -> None:
     run(main)
 
 
+def test_the_robot_opens_a_conversation_once_the_room_of_a_drop_in_closed() -> None:
+    """The Drop In is over but for its end: whoever speaks to the robot need not wait."""
+
+    async def main() -> None:
+        async with robot_and_cloud() as (link, cloud):
+            side, rooms = await dropping_in(link, cloud)
+            rooms[0].close()
+            assert await told(link) == MediaClosed(THEIRS)
+            await link.converse(ConversationRequest(MINE, Trigger.WAKE_WORD, {}))
+            end = await side.next("conversation.end")
+            assert (end["conversation"], end["reason"]) == (THEIRS, "media_lost")
+            assert (await side.next("conversation.request"))["conversation"] == MINE
+
+    run(main)
+
+
 @pytest.mark.parametrize(
     "device",
     [
@@ -363,10 +380,16 @@ def test_the_robot_opens_no_conversation_during_a_drop_in() -> None:
         dataclasses.replace(TAKES, allowed_classes={SafetyClass.INFORMATIONAL}, drop_in=ON),
     ],
 )
-def test_a_drop_in_ends_when_the_robot_no_longer_takes_one(device: DeviceInfo) -> None:
+@pytest.mark.parametrize("closed", [False, True])  # the cloud closed its room
+def test_a_drop_in_ends_when_the_robot_no_longer_takes_one(
+    device: DeviceInfo, closed: bool
+) -> None:
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             side, rooms = await dropping_in(link, cloud)
+            if closed:
+                rooms[0].close()
+                assert await told(link) == MediaClosed(THEIRS)
             await link.describe(device)
             assert await told(link) == ConversationEnd(THEIRS, "not_allowed")
             await side.next("device.changed")  # what changed, then the end
@@ -392,9 +415,12 @@ def test_a_drop_in_goes_on_through_other_changes() -> None:
     ("capability", "refused"),
     [(FAN, True), (CAMERA, True), (SETTINGS_OPEN, True), (LAMP, False)],
 )
+@pytest.mark.parametrize("closed", [False, True])
 def test_physical_privacy_and_covering_calls_are_refused_during_a_drop_in(
-    capability: Capability, refused: bool
+    capability: Capability, refused: bool, closed: bool
 ) -> None:
+    """And after the cloud closed its room, until its end comes: the cloud sent them before."""
+
     async def main() -> None:
         async with robot_and_cloud() as (link, cloud):
             rooms = rooms_of(link)
@@ -407,6 +433,9 @@ def test_physical_privacy_and_covering_calls_are_refused_during_a_drop_in(
             await side.send({"type": "conversation.start", **opening()})
             await told(link)
             await waiting.until(lambda: rooms, TIMEOUT)
+            if closed:
+                rooms[0].close()
+                assert await told(link) == MediaClosed(THEIRS)
             asked = await side.mcp(
                 "tools/call", {"name": capability.name, "arguments": {"on": True}}
             )

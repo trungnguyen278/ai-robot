@@ -45,6 +45,7 @@ from ai_robot.ports import (
     ConversationStart,
     DropInAnnounced,
     Interrupted,
+    MediaClosed,
     ResponseEnd,
     ResponseStart,
     ResponseStop,
@@ -94,11 +95,17 @@ class VoiceModule(Module):
     - **Answers** play as they come. With the echo cancelled, ``barge_in`` seconds of
       voice over an answer stop it at once, and the cloud hears of it; it already has
       the words.
-    - **Limits.** The robot ends a conversation after ``nothing_heard`` seconds without
-      voice from its opening, as after a false wake; after ``idle`` seconds in which
-      nobody speaks to it and it does not speak; after ``longest`` seconds; and when its
-      microphones go off. Speech the cloud drops as not meant for the robot counts as
-      silence.
+    - **Limits.** The robot ends a conversation after ``nothing_heard`` seconds from its
+      opening in which nobody spoke, neither the user, by its own ears or the cloud's, nor
+      the robot: as after a false wake. It ends one after ``idle`` seconds of silence since
+      its last answer, after ``longest`` seconds, and when its microphones go off. No
+      silence ends it while an answer plays, nor while a turn is open or waits for its
+      answer. A turn that the cloud drops counts as silence, whole, and so does an open one
+      that a new turn ends (What counts as silence).
+    - **A room that the cloud closed** (``MediaClosed``). The conversation's end is on its
+      way: until it comes, the robot streams nothing, and shows neither that it listens nor
+      a Drop In's sign. A wake word ends the conversation at once and opens another, and
+      what ends any conversation ends this one.
     - **Drop In.** The cloud may open one for a person of the home
       (platform/protocols/cloud/README.md, Drop In): the robot says that one lasts
       (``DropInChanged``), shows its sign, the screen protocol's ``drop_in`` scene, above
@@ -253,6 +260,7 @@ class VoiceModule(Module):
         self.thinking = False  # the user has finished speaking: an answer is coming
         self.response: str | None = None  # the answer playing
         self._muted = False  # drop the cloud's voice: its answer was stopped or interrupted
+        self.closing = False  # the cloud closed its room: its end is on its way
         self.dropping_in = False  # the conversation is a Drop In
         self.announced = False  # its chime played: what the robot hears may go out
         self._announcing: asyncio.Task[None] | None = None  # plays the chime
@@ -260,9 +268,9 @@ class VoiceModule(Module):
         self._ended: deque[str] = deque(maxlen=count("ended_kept", ended_kept))
         # What was heard in it, in bytes of audio.
         self._heard = 0  # since it opened
-        self._voiced = False  # whether voice was heard since
-        self._quiet = 0  # since someone last spoke to the robot, or it spoke
-        self._turn_heard = 0  # since the turn started
+        self._spoken = False  # whether anyone spoke since: the user, or the robot
+        self._quiet = 0  # the silence since the last answer (What counts as silence)
+        self._turn_heard = 0  # since the turn started, or an answer that it began over ended
         self._voice_run = 0  # voice heard over the answer, without a break
 
     # ---- lifecycle ----
@@ -308,12 +316,18 @@ class VoiceModule(Module):
             wake_word = await self.wake_word.spot(chunk)
             if wake_word is not None:
                 self.wake_word.reset()  # so that the same words are not spotted twice
-            if wake_word is not None and not (self.conversation is not None and self.listen):
+            if wake_word is not None and not self.listening:
                 self.log.info("heard %r", wake_word)
                 self.bus.publish(WakeUp(self.name, WakeReason.WAKE_WORD))
                 await self._open(Trigger.WAKE_WORD)
             elif self.conversation is not None:
                 await self._hear(chunk, voiced, echoing)
+
+    @property
+    def listening(self) -> bool:
+        """Whether the conversation streams what the robot hears: one that listens, whose
+        room the cloud has not closed."""
+        return self.listen and not self.closing
 
     async def _hear(self, chunk: bytes, voiced: bool, echoing: bool) -> None:
         """A chunk heard in the conversation, ``echoing`` what the robot played: stream
@@ -322,29 +336,27 @@ class VoiceModule(Module):
         size = len(chunk)
         self._heard += size
         speaking = self._speaking()
-        if self.listen and (self.announced or not self.dropping_in):
-            self._voiced = self._voiced or voiced
+        if self.listening and (self.announced or not self.dropping_in):
+            self._spoken = self._spoken or voiced
             if self.echo_cancelled or not (speaking or echoing):
                 self._send(Speech(self.conversation, chunk))
-        if self.turn is not None:
-            self._turn_heard += size
-        if speaking:
-            self._quiet = 0
-            if self.listen and self.echo_cancelled and self.response is not None:
-                await self._watch_for_barge_in(voiced, size)
-        elif not ((self.listen and voiced) or self.turn is not None):
-            # Nobody speaks to the robot, which does not speak. A turn holds the silence
-            # until it is answered, the robot thinking, or dropped.
-            self._quiet += size
         if self._heard >= self._longest:
             await self._end("longest")
-        elif self.dropping_in:
-            return  # a call between people has its silences (Drop In, Its end)
-        elif self.listen and not self._voiced and self._heard >= self._nothing_heard:
-            self.log.info("nothing heard in conversation %s", self.conversation)
-            await self._end("idle")
-        elif self._quiet >= self._idle:
-            await self._end("idle")
+        elif speaking:
+            if self.listening and self.echo_cancelled and self.response is not None:
+                await self._watch_for_barge_in(voiced, size)
+        elif self.turn is not None:  # open, or taken: its answer may be slow
+            self._turn_heard += size  # silence once the cloud drops the turn
+        else:
+            if not (self.listening and voiced):
+                self._quiet += size
+            if self.dropping_in:
+                return  # a call between people has its silences (Drop In, Its end)
+            if self.listen and not self._spoken and self._heard >= self._nothing_heard:
+                self.log.info("nothing heard in conversation %s", self.conversation)
+                await self._end("idle")
+            elif self._quiet >= self._idle:
+                await self._end("idle")
 
     async def _watch_for_barge_in(self, voiced: bool, size: int) -> None:
         """Voice over the answer: ``barge_in`` of it stops the answer at once (PERF-3).
@@ -354,17 +366,16 @@ class VoiceModule(Module):
             return
         assert self.conversation is not None and self.response is not None
         self.log.info("barge-in over response %s", self.response)
-        interrupted = self.response
+        self._send(Interrupted(self.conversation, self.response))
+        self._set_state(InteractionState.LISTENING)  # before the wait: an end may come in it
         await self._stop_answer()
-        self._send(Interrupted(self.conversation, interrupted))
-        self._set_state(InteractionState.LISTENING)
 
     # ---- opening and ending ----
 
     async def _open(self, trigger: Trigger) -> None:
         """Ask the cloud for a conversation, and listen from now on."""
         if self.conversation is not None:  # one that does not listen: the user ends it
-            await self._end("user")
+            await self._end("media_lost" if self.closing else "user")
         await self._stop_answer()  # what is left of one that ended
         if not self.conversations:
             self.log.info("the cloud takes no conversations now")
@@ -456,27 +467,47 @@ class VoiceModule(Module):
         self._send(ConversationEnd(self.conversation, reason))
         dropped_in = self.dropping_in
         self._forget()
+        self._set_state(InteractionState.IDLE)  # before the waits: another may open in them
+        await self._stop_answer()
         if dropped_in:  # nothing of the person, nor of the chime, plays on
             await self.speaker.drop()
-        await self._stop_answer()
-        self._set_state(InteractionState.IDLE)
 
     async def _on_end(self, part: ConversationEnd) -> None:
-        """The conversation ended, or could not start. What is left of an answer plays
-        out, but nothing of a Drop In."""
+        """The conversation ended, or could not start."""
         self.log.info("conversation %s ended: %s", part.conversation, part.reason)
         dropped_in = self.dropping_in
         well = DROP_IN_ENDED_WELL if dropped_in else ENDED_WELL
         cue = not self.started or part.reason not in well
         self._forget()
-        if dropped_in:
-            await self.speaker.drop()
-        if self.response is not None and self._finishing is None:
-            self._finish_once_played()  # its end will not come
-        if self._finishing is None:
-            self._set_state(InteractionState.IDLE)
+        await self._play_out(dropped_in)
         if cue:
             self._cue()
+
+    async def _on_closed(self) -> None:
+        """The cloud closed the conversation's room: its end is on its way, and says why. The
+        robot hears nothing more in it, and shows so at once (PRIV-1), but no loss (The room,
+        A room that the cloud closed)."""
+        self.log.info("the cloud closed the room of conversation %s", self.conversation)
+        self.closing = True
+        if self.dropping_in:
+            self._hang_up()
+        await self._play_out(self.dropping_in)
+
+    async def _play_out(self, dropped_in: bool) -> None:
+        """Nothing more comes of the conversation: what is left of an answer plays out, but
+        nothing of a Drop In."""
+        if self.response is not None and self._finishing is None:
+            self._finish_once_played()  # its end will not come
+        if self._finishing is None:  # before the wait: another conversation may open in it
+            self._set_state(InteractionState.IDLE)
+        if dropped_in:
+            await self.speaker.drop()
+
+    def _hang_up(self) -> None:
+        """The Drop In is live no more: its chime stops, and its sign goes."""
+        self._cancel_announcing()
+        self.bus.publish(SceneRequest(self.name, None))
+        self.bus.publish(DropInChanged(live=False))
 
     def _forget(self) -> None:
         if self.conversation is not None:
@@ -486,22 +517,21 @@ class VoiceModule(Module):
         self.listen = False
         self.turn = None
         self.thinking = False
-        if self.dropping_in:
-            self.dropping_in = False
-            self.announced = False
-            self._cancel_announcing()
-            self.bus.publish(SceneRequest(self.name, None))  # the sign goes
-            self.bus.publish(DropInChanged(live=False))
+        if self.dropping_in and not self.closing:  # the closing hung up already
+            self._hang_up()
+        self.dropping_in = False
+        self.closing = False
 
     def _reset(self) -> None:
         """What a new conversation has heard: nothing yet."""
         self.turn = None
         self.thinking = False
         self._heard = 0
-        self._voiced = False
+        self._spoken = False
         self._quiet = 0
         self._turn_heard = 0
         self._voice_run = 0
+        self._muted = False
 
     def _cue(self) -> None:
         """The robot's cue that it cannot talk now: a face, without words."""
@@ -522,15 +552,19 @@ class VoiceModule(Module):
                 if not self._muted and (self.announced or not self.dropping_in):
                     await self._play(self._at_volume(part.pcm))
             elif isinstance(part, TurnStart):
+                if self.turn is not None and not self.thinking:  # one still open: silence
+                    self._quiet += self._turn_heard
                 self.turn = part.turn
                 self.thinking = False
                 self._turn_heard = 0
+                self._spoken = True
                 if not self._speaking():
                     self._set_state(InteractionState.LISTENING)
             elif isinstance(part, SpeechEnd):
                 if part.turn == self.turn:
                     self.thinking = True
-                    self._set_state(InteractionState.PROCESSING)
+                    if not self._speaking():
+                        self._set_state(InteractionState.PROCESSING)
             elif isinstance(part, TurnCancel):
                 if part.turn == self.turn:
                     self.log.info("the cloud drops turn %s: %s", part.turn, part.reason)
@@ -548,6 +582,8 @@ class VoiceModule(Module):
                 if part.response == self.response:
                     await self._stop_answer()
                     self._set_state(self._at_rest())
+            elif isinstance(part, MediaClosed):
+                await self._on_closed()
             elif isinstance(part, ConversationEnd):
                 await self._on_end(part)
 
@@ -556,10 +592,12 @@ class VoiceModule(Module):
         self.response = part.response
         self._muted = False
         self._voice_run = 0
-        self.thinking = False
-        if part.turn is None or part.turn == self.turn:
+        if part.turn == self.turn:  # one that no turn asked for closes none
             self.turn = None
-        self._quiet = 0
+            self.thinking = False
+        self._spoken = True
+        self._quiet = 0  # the silence, and the time of a turn still open, count from the
+        self._turn_heard = 0  # answer's end (What counts as silence)
         self._set_state(InteractionState.SPEAKING)
 
     def _finish_once_played(self) -> None:
@@ -569,7 +607,6 @@ class VoiceModule(Module):
             await self.speaker.drain()
             self._finishing = None
             self.response = None
-            self._quiet = 0  # the robot has just spoken
             self._set_state(self._at_rest())
 
         self._finishing = start_task(finish(), "finishing an answer", self.log)
@@ -605,7 +642,7 @@ class VoiceModule(Module):
 
     def _at_rest(self) -> InteractionState:
         """Where the conversation is between its turns and answers."""
-        if self.conversation is None:
+        if self.conversation is None or self.closing:
             return InteractionState.IDLE
         if self.thinking:
             return InteractionState.PROCESSING

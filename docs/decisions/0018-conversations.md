@@ -4,6 +4,7 @@
 - **Date:** 2026-10-28
 - **Amended by:** [ADR-0032](0032-echo.md): the audio port cancels the echo as the configuration says, PipeWire's canceller once found in place; without a canceller, the robot also holds the microphone back while what it played still echoes, in a Drop In too (decision 5)
 - **Amends:** [ADR-0012](0012-end-of-speech.md), whose fallbacks give way to the conversation's own limits, and [ADR-0013](0013-listening-on-the-robot.md), whose wake word now opens a conversation
+- **Revised:** 2026-12-30, for the cloud link 3.19 ([ai-platform ADR-0036](https://github.com/trungnguyen278/ai-platform/blob/main/docs/decisions/0036-a-turn-that-waits-and-a-room-that-closes.md), Proposed), three details of decision 1. A turn that a new one ends while it is open counts as silence for `idle`, as a dropped one does. `nothing_heard` ends no conversation in which a turn or an answer came, even where the robot's own detector heard no voice: `idle` does. A room that the cloud closed ends a conversation once the cloud's end comes, or `media_lost` after `end_timeout`, and a wake word meanwhile opens a new one.
 
 ## Context
 

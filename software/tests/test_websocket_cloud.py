@@ -101,6 +101,7 @@ SETTINGS: dict[str, Any] = {
     "catalogue_ttl": 60.0,
     "waiting_events": 100,
     "start_timeout": 1.0,
+    "end_timeout": 1.0,
     "agent_timeout": 1.0,
     "leave_timeout": 5.0,
     "assertion_lifetime": 45,  # not the shipped 60, to see that the setting is used
@@ -215,7 +216,7 @@ def test_the_robot_connects_with_a_token_and_says_what_it_is() -> None:
             claims = cloud.assertions[0]
             assert claims["exp"] - claims["iat"] == SETTINGS["assertion_lifetime"]
             assert "registration" not in claims  # it keeps none: it names none (3.17)
-            assert said["protocol"] == "3.18"
+            assert said["protocol"] == "3.19"
             assert said["device"]["kind"] == "robot" and said["device"]["model"] == "concept-v0"
             assert said["languages"] == ["vi", "en"] and said["time_zone"] == "Asia/Ho_Chi_Minh"
             assert said["allowed_classes"] == ["informational"]
@@ -594,7 +595,7 @@ def test_the_hello_says_how_the_robots_updates_go(
             await link.offer([LAMP], [])
             side = await cloud.connection()
             hello = await side.next("hello")
-            assert hello["protocol"] == "3.18"
+            assert hello["protocol"] == "3.19"
             assert hello["update"] == said
             await side.hello()
             if reported is not None:  # what the hello left out
@@ -1504,7 +1505,8 @@ def test_the_robot_connects_again_after_any_number_of_failures(
 ) -> None:
     """More of them than the doublings that a float holds, 1,024 of a first wait of 1 s,
     which is about 8.5 hours without the cloud. The waits are skipped, and the longest that
-    each could be is kept. Each outage is logged once."""
+    each could be is kept: the first is up to reconnect_first, and each later one up to twice
+    as long (Staying connected). Each outage is logged once."""
     failing = FAILURES
     longest: list[float] = []
 
@@ -1532,7 +1534,7 @@ def test_the_robot_connects_again_after_any_number_of_failures(
 
             monkeypatch.setattr(link, "_connect", connect_later)
             side, _ = await connect(link, cloud, ping_interval=PING_INTERVAL)
-            assert longest == [2.0, 4.0, 8.0, 16.0, 32.0] + [60.0] * (FAILURES - 5)
+            assert longest == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0] + [60.0] * (FAILURES - 6)
             assert outages() == 1
             longest.clear()
             failing = 3
@@ -1701,8 +1703,8 @@ def test_a_session_older_than_both_sides_gives_way_to_a_new_one(
                 await side.send({"type": "bye", "reason": "newer_version"})
                 side = await cloud.connection()
                 hello = await side.next("hello")
-            assert "resume" not in hello and hello["protocol"] == "3.18"
-            assert "opens one of 3.18" in caplog.text
+            assert "resume" not in hello and hello["protocol"] == "3.19"
+            assert "opens one of 3.19" in caplog.text
             assert not [each for each in caplog.records if each.levelno >= logging.WARNING]
 
     run(main)
@@ -2329,6 +2331,10 @@ REPLAYED = {
         "test_websocket_drop_in.py::test_the_resume_older_drop_in_example_runs_as_it_says"
     ),
     "resume-older-version.json": HERE + "test_the_resume_older_version_example_runs_as_it_says",
+    "room-closed.json": (
+        "test_conversation_examples.py::test_the_room_closed_example_runs_as_it_says"
+    ),
+    "turns.json": "test_conversation_examples.py::test_the_turns_example_runs_as_it_says",
     "update.json": HERE + "test_the_update_example_runs_as_it_says",
     "update-hello.json": HERE + "test_the_update_hello_example_runs_as_it_says",
 }

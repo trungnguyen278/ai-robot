@@ -251,6 +251,16 @@ class ConversationEnd:
 
 
 @dataclass(frozen=True, slots=True)
+class MediaClosed:
+    """The cloud closed the media of ``conversation``, which is over then, a Drop In too:
+    the robot listens no more, and tells the person of no loss. Only the conversation's
+    ``ConversationEnd`` follows, with the cloud's reason, or ``media_lost`` if the cloud
+    gives none in time (platform/protocols/cloud/README.md, The room)."""
+
+    conversation: str
+
+
+@dataclass(frozen=True, slots=True)
 class Speech:
     """What the robot hears in a conversation: PCM in the conversation's speech format."""
 
@@ -260,7 +270,8 @@ class Speech:
 
 @dataclass(frozen=True, slots=True)
 class TurnStart:
-    """The cloud heard the user start speaking: a turn begins."""
+    """The cloud heard the user start speaking: a turn begins, and ends the one before if
+    that one still lasts."""
 
     conversation: str
     turn: str
@@ -268,7 +279,8 @@ class TurnStart:
 
 @dataclass(frozen=True, slots=True)
 class SpeechEnd:
-    """The cloud judges that the user has finished speaking."""
+    """The cloud takes a turn: the user has finished speaking, and its answer comes, even
+    one with no voice."""
 
     conversation: str
     turn: str
@@ -276,8 +288,8 @@ class SpeechEnd:
 
 @dataclass(frozen=True, slots=True)
 class TurnCancel:
-    """The cloud dropped a turn, for ``reason``: noise, or speech not meant for the
-    robot."""
+    """The cloud dropped a turn, which gets no answer, for ``reason``: noise, speech not
+    meant for the robot, or a sentence that the user did not finish."""
 
     conversation: str
     turn: str
@@ -287,7 +299,7 @@ class TurnCancel:
 @dataclass(frozen=True, slots=True)
 class ResponseStart:
     """An answer begins, in ``language``. ``turn`` is the turn it answers, or ``None``
-    for an answer that no turn asked for, such as a reminder."""
+    for an answer that no turn asked for, such as a reminder, which closes no turn."""
 
     conversation: str
     response: str
@@ -341,6 +353,7 @@ class Interrupted:
 RobotPart = ConversationRequest | Speech | Interrupted | DropInAnnounced | ConversationEnd
 CloudPart = (
     ConversationStart
+    | MediaClosed
     | ConversationEnd
     | TurnStart
     | SpeechEnd

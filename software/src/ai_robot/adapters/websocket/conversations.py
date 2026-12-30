@@ -6,7 +6,6 @@ their own (``room.py``). The robot holds one at a time."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -21,6 +20,7 @@ from ai_robot.ports.cloud import (
     ConversationStart,
     DropInAnnounced,
     Interrupted,
+    MediaClosed,
     RobotPart,
     SafetyClass,
     Speech,
@@ -44,7 +44,8 @@ class Room(Protocol):
     """A conversation's media: what ``room.py`` makes, and what tests replace."""
 
     async def run(self) -> str | None:
-        """Join, and hold the room until it is left: ``None``, or why it was lost."""
+        """Join, and hold the room until it is left, or the cloud closed it, which a
+        ``MediaClosed`` said: ``None``; or why it was lost."""
 
     async def hear(self, pcm: bytes) -> None:
         """What the robot hears."""
@@ -71,7 +72,8 @@ class Conversation:
     kept: bytearray = field(default_factory=bytearray)  # heard before it has a room
     room: Room | None = None
     task: asyncio.Task[None] | None = None  # holds the room
-    timer: asyncio.TimerHandle | None = None  # start_timeout
+    closed: bool = False  # the cloud closed its room: its end is on its way
+    timer: asyncio.TimerHandle | None = None  # start_timeout; once closed, end_timeout
     # In a Drop In, the identity in the room of the person who drops in (Drop In).
     person: str | None = field(default=None, repr=False)
 
@@ -100,7 +102,8 @@ class Conversations:
 
     @property
     def dropping_in(self) -> bool:
-        """Whether a Drop In is in progress."""
+        """Whether a Drop In is in progress, or its end is on its way: a call that comes
+        before that end was sent during the Drop In."""
         return self.current is not None and self.current.person is not None
 
     # ---- the link's connections ----
@@ -163,11 +166,14 @@ class Conversations:
             await self._end(current, part.reason, tell_cloud=True, tell_robot=False)
 
     async def _request(self, part: ConversationRequest) -> None:
-        if self.dropping_in:  # it opens none of its own during a Drop In (SES-8)
+        current = self.current
+        closed = current is not None and current.closed
+        if self.dropping_in and not closed:  # none of its own during a Drop In (SES-8)
             self._tell(ConversationEnd(part.conversation, "unavailable"))
             return
-        if self.current is not None:  # the robot ends one before it asks for another
-            await self._end(self.current, "user", tell_cloud=True, tell_robot=False)
+        if current is not None:  # the robot ends one before it asks for another
+            reason = "media_lost" if closed else "user"
+            await self._end(current, reason, tell_cloud=True, tell_robot=False)
         if self.link.leaving:
             self._tell(ConversationEnd(part.conversation, "unavailable"))
             return
@@ -202,7 +208,7 @@ class Conversations:
             await self._end(conversation, "no_answer", tell_cloud=True, tell_robot=True)
 
     async def _hear(self, conversation: Conversation, pcm: bytes) -> None:
-        if not conversation.listen:
+        if not conversation.listen or conversation.closed:
             return
         if conversation.room is not None:
             await conversation.room.hear(pcm)
@@ -351,12 +357,31 @@ class Conversations:
         except Exception:  # a failure of the room ends its conversation, not the robot
             log.exception("the room of conversation %s failed", conversation.id)
             reason = "error"
-        if reason is not None and self.current is conversation:
+        if conversation.closed:
+            await room.leave()  # what the robot held for the room goes, before the end comes
+        elif reason is not None and self.current is conversation:
             await self._end(conversation, reason, tell_cloud=True, tell_robot=True)
 
     def _from_room(self, conversation: Conversation, part: CloudPart) -> None:
+        if self.current is not conversation or conversation.closed:
+            return
+        if isinstance(part, MediaClosed):
+            # Its end is on its way on the control channel. The robot holds the conversation
+            # until then, and a hello names it (The room, A room that the cloud closed).
+            conversation.closed = True
+            loop = asyncio.get_running_loop()
+            conversation.timer = loop.call_later(
+                self.link.end_timeout, self._end_late, conversation
+            )
+        self._tell(part)
+
+    def _end_late(self, conversation: Conversation) -> None:
+        start_task(self._no_end(conversation), "ending a conversation with no room", log)
+
+    async def _no_end(self, conversation: Conversation) -> None:
         if self.current is conversation:
-            self._tell(part)
+            log.warning("no end came for conversation %s, whose room is closed", conversation.id)
+            await self._end(conversation, "media_lost", tell_cloud=True, tell_robot=True)
 
     # ---- ending ----
 
@@ -403,8 +428,7 @@ class Conversations:
             await conversation.room.leave()
         task = conversation.task
         if task is not None and task is not asyncio.current_task():
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            await asyncio.wait({task})  # the caller's own cancellation goes through
 
     # ---- helpers ----
 
