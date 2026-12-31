@@ -82,8 +82,12 @@ prepare() {
     user=$(id -un)
     group=$(id -gn)
     [[ -x $PYTHON ]] || fail "$PYTHON not found: set up the robot's software first (software/README.md)"
-    snap list "$FRAME" "$CHROMIUM" >/dev/null 2>&1 ||
-        fail "install the snaps first, as root: snap install $FRAME $CHROMIUM"
+    # Each by itself: of several, snap list passes over the missing ones (snapd 2.78, cmd_list.go).
+    local name missing=()
+    for name in "$FRAME" "$CHROMIUM"; do
+        snap list "$name" >/dev/null 2>&1 || missing+=("$name")
+    done
+    ((${#missing[@]} == 0)) || fail "install the snaps first, as root: snap install ${missing[*]}"
     local values screen adapter port
     values=$("$PYTHON" -I -c "$READ_CONFIG" "$profile" "$CONFIG_DIR") ||
         fail "cannot read the robot's configuration for this profile"

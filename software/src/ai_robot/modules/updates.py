@@ -340,7 +340,8 @@ class UpdatesModule(Module):
         is no check: a failed install waits for the next one (``_failed``), and so does a
         file that the robot refused (Reading the file). Its waits are counted from the
         first read of a run that failed, whichever did it: one that fails after one that
-        did not, even within a wait, starts them again."""
+        did not, even within a wait, starts them again. So does one that did not fail,
+        when a read that began after it has."""
         while True:
             await self._unread.wait()
             wait = self.reread_first
@@ -436,13 +437,17 @@ class UpdatesModule(Module):
             unread = True
         except Exception:
             self.log.exception("cannot read the %s channel's file", channel)
-        if number == self._begun:  # the one that says whether to read again
+        if channel != self.channel:
+            pass  # the robot left it meanwhile: the new one's reads say whether to read again
+        elif number == self._begun:  # the last to begin says it
             if unread:
                 if not self._unread.is_set():
                     self._unread_again.set()
                 self._unread.set()
             else:
                 self._unread.clear()
+        elif not unread:
+            self._unread_again.set()  # if the last to begin failed, it did before this one
         return Reading(number, file)
 
     async def _now(self) -> float | None:
@@ -982,8 +987,10 @@ class UpdatesModule(Module):
     def _moved(self) -> None:
         """The robot follows another channel now: what the old one offered is not
         available, and an install that waits starts only once the new one's file passes
-        its release, but one that the cloud requires (Update requests, ``channel``)."""
+        its release, but one that the cloud requires (Update requests, ``channel``). Nor do
+        the old one's failed reads count: the waits before the new one's start again."""
         self.file = None
+        self._unread.clear()
         self._read_soon(self._read())
 
     # ---- what the robot says ----

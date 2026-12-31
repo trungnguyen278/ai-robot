@@ -1257,7 +1257,7 @@ def test_a_stale_copy_is_read_again_only_if_nothing_else_was(heard: str) -> None
             await asyncio.sleep(0.6)  # past the time the copy went stale
             assert files.reads == expected
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_an_update_required_installs_whatever_the_switch_phase_or_cancel() -> None:
@@ -1748,12 +1748,11 @@ def test_a_failure_found_at_start_is_tried_again_only_in_the_next_period() -> No
         async with running(bus, files, sim, record, check_period=period) as module:
             bus.publish(CHARGING)
             await until(module, lambda u: u.install is not None and u.install.state is FAILED)
-            failed = time.monotonic()
             await until(module, in_state(RESTARTING))
-            assert time.monotonic() - failed >= period / 2
+            assert asyncio.get_running_loop().time() >= period
         assert [r.version for r in sim.writes] == [NEWER]
 
-    asyncio.run(main())
+    virtual_time.run(main())
 
 
 def test_a_failure_kept_from_before_the_start_is_tried_again_at_the_first_check() -> None:
@@ -2458,6 +2457,98 @@ def test_a_read_that_fails_after_one_that_did_not_starts_the_waits_again(during:
                 since = loop.time()
             await waiting.until(lambda: len(files.times) >= 8, TIMEOUT)
             assert files.times[7] - since == pytest.approx(0.01)
+
+    virtual_time.run(main())
+
+
+class SlowOnce(Timed):
+    """Channels whose next read, once ``held``, answers only when the test opens its gate."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.held = False
+        self.gate = asyncio.Event()
+
+    async def read(self, channel: str) -> ChannelFile | None:
+        held, self.held = self.held, False
+        file = None
+        with contextlib.suppress(FileUnread):
+            file = await super().read(channel)
+        if held:
+            await self.gate.wait()
+        if file is None:
+            raise FileUnread("no route")
+        return file
+
+
+def test_a_file_read_after_a_later_read_failed_starts_the_waits_again() -> None:
+    """The loop's read again is slow, and a notice's, which began after it, fails first: the
+    robot has the file, and the next read comes ``reread_first`` later."""
+
+    async def main() -> None:
+        bus, loop = Bus(QUEUE), asyncio.get_running_loop()
+        files = SlowOnce(channels=CHANNELS, releases={"stable": (release(NEWER),)})
+        files.unreadable.add("stable")
+        async with running(bus, files, reread_first=0.01, reread_max=1.0) as module:
+            await waiting.until(lambda: len(files.times) >= 5, TIMEOUT)  # then 0.16 s
+            files.unreadable.clear()
+            files.held = True
+            await waiting.until(lambda: len(files.times) >= 6, TIMEOUT)
+            files.unreadable.add("stable")
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.times) >= 7, TIMEOUT)
+            files.gate.set()
+            since = loop.time()
+            assert (await read(module)).available == NEWER
+            await waiting.until(lambda: len(files.times) >= 8, TIMEOUT)
+            assert files.times[7] - since == pytest.approx(0.01)
+
+    virtual_time.run(main())
+
+
+def test_a_read_that_fails_after_a_later_one_did_starts_no_wait_again() -> None:
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        files = SlowOnce(channels=CHANNELS, releases={"stable": (release(NEWER),)})
+        files.unreadable.add("stable")
+        async with running(bus, files, reread_first=0.01, reread_max=1.0):
+            await waiting.until(lambda: len(files.times) >= 5, TIMEOUT)  # then 0.16 s
+            files.held = True
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.times) >= 6, TIMEOUT)
+            bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+            await waiting.until(lambda: len(files.times) >= 7, TIMEOUT)
+            files.gate.set()
+            await waiting.until(lambda: len(files.times) >= 8, TIMEOUT)
+            assert files.times[7] - files.times[4] == pytest.approx(0.16)
+
+    virtual_time.run(main())
+
+
+@pytest.mark.parametrize("left", ["waits", "answers"])
+def test_the_waits_start_again_on_the_channel_that_it_moved_to(left: str) -> None:
+    """Whatever the reads of the channel that it left did, one that answers only after the
+    move included."""
+
+    async def main() -> None:
+        bus = Bus(QUEUE)
+        answers = bus.subscribe(UpdatesChanged)
+        files = SlowOnce(channels=CHANNELS, releases={"stable": (), "beta": ()})
+        files.unreadable.update(CHANNELS)
+        async with running(bus, files, reread_first=0.02, reread_max=1.0) as module:
+            await waiting.until(lambda: len(files.times) >= 5, TIMEOUT)  # then 0.32 s
+            if left == "answers":
+                files.unreadable.discard("stable")
+                files.held = True
+                bus.publish(UpdateNoticed(UpdateNotice("stable", NEWEST)))
+                await waiting.until(lambda: len(files.times) >= 6, TIMEOUT)
+            before = len(files.times)
+            await ask(module, answers, "configure", channel="beta")
+            await waiting.until(lambda: len(files.times) > before, TIMEOUT)
+            await asyncio.sleep(0.01)  # within the first wait
+            files.gate.set()
+            await waiting.until(lambda: len(files.times) >= before + 4, TIMEOUT)
+            assert files.waits()[before:][:3] == pytest.approx([0.02, 0.04, 0.08])
 
     virtual_time.run(main())
 

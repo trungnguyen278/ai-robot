@@ -7,8 +7,10 @@ import asyncio
 import contextlib
 import select
 import socket
+import threading
 import time
 
+import pytest
 import virtual_time
 
 TIMEOUT = 5.0  # for what comes over this computer's network
@@ -51,6 +53,46 @@ def test_no_time_passes_while_a_thread_works_for_the_loop() -> None:
         assert loop.time() == 1
 
     virtual_time.run(main())
+
+
+def test_the_clock_still_runs_after_years() -> None:
+    """Where a clock of 1e-9 s would stand still, and the loop spin for ever."""
+
+    async def main() -> float:
+        await asyncio.sleep(10 * 366 * 86_400)
+        return asyncio.get_running_loop().time()
+
+    assert virtual_time.run(main()) == 10 * 366 * 86_400
+
+
+def test_a_test_that_is_stuck_fails_at_once_and_says_where_it_waits() -> None:
+    async def main() -> None:
+        await asyncio.sleep(1)
+        await asyncio.Event().wait()
+
+    with pytest.raises(virtual_time.Stuck, match=r"main\(\) running at .*test_virtual_time\.py"):
+        virtual_time.run(main())
+
+
+def test_a_test_that_waits_for_a_thread_or_a_socket_is_not_stuck() -> None:
+    """Though no timer is set."""
+    first, second = socket.socketpair()
+    sender = threading.Timer(0.05, second.sendall, [b"!"])  # no thread of the loop's
+
+    async def main() -> bytes:
+        await asyncio.to_thread(time.sleep, 0.05)
+        loop = asyncio.get_running_loop()
+        heard = loop.create_future()
+        loop.add_reader(first, lambda: heard.set_result(first.recv(1)))
+        sender.start()
+        try:
+            return await heard
+        finally:
+            loop.remove_reader(first)
+
+    with first, second:
+        assert virtual_time.run(main()) == b"!"
+        sender.join()
 
 
 def test_what_is_ready_comes_before_the_clock_jumps() -> None:

@@ -536,6 +536,10 @@ def test_the_revision_follows_the_renderers_files(ui_dir: Path) -> None:
 
     first = asyncio.run(revision())
     assert asyncio.run(revision()) == first
+    packages = ui_dir / "tests" / "node_modules" / "puppeteer"  # npm's, for ui/'s tests
+    packages.mkdir(parents=True)
+    (packages / "index.js").write_text("export {};", "utf-8")
+    assert asyncio.run(revision()) == first
     (ui_dir / "src" / "app.js").write_text("export const changed = true;", "utf-8")
     assert asyncio.run(revision()) != first
 

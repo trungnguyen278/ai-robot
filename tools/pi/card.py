@@ -583,7 +583,8 @@ def _fetch(url: str, path: Path, timeout: float) -> None:
     except (OSError, http.client.HTTPException) as e:
         raise CardError(f"cannot fetch {url}: {getattr(e, 'reason', None) or e}") from None
     finally:
-        partial.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # gone, or held open, as by a virus scanner
+            partial.unlink()
 
 
 def _sha256(path: Path) -> str:
@@ -1289,11 +1290,13 @@ WORK_NAME = re.compile(re.escape(WORK_PREFIX) + "[a-z0-9_]{8}")
 
 def _wipe(folder: Path) -> None:
     inside = folder.resolve()
-    for path in folder.rglob("*"):
-        with contextlib.suppress(OSError):
-            # Never what a link leads to.
-            if path.is_file() and path.resolve().is_relative_to(inside):
-                path.write_bytes(b"\0" * path.stat().st_size)
+    with contextlib.suppress(OSError):  # the walk's own, which Python 3.11 raises
+        for path in folder.rglob("*"):
+            with contextlib.suppress(OSError):
+                # Never what a link leads to, nor a file that has a name elsewhere too.
+                alone = path.stat().st_nlink == 1
+                if path.is_file() and alone and path.resolve().is_relative_to(inside):
+                    path.write_bytes(b"\0" * path.stat().st_size)
     shutil.rmtree(folder, ignore_errors=True)
     if folder.exists():
         print(
@@ -1417,7 +1420,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "_write":
             plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
             return write_card(plan, config)
-        delete_leftovers(config)
+        try:
+            delete_leftovers(config)
+        except OSError as e:  # tidying never stops the command asked for
+            print(f"card.py: what an earlier run left was not looked for: {e}", file=sys.stderr)
         if args.command == "disks":
             return command_disks(config)
         local = load_local(Path(args.local), dict(os.environ))
