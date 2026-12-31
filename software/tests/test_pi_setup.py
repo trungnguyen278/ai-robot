@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""tools/pi/setup.sh, which prints and checks what a new card's Ubuntu needs, run on a tree
-and with commands of the test's own."""
+"""tools/pi/setup.sh, which prints and checks what a new card's Ubuntu needs, and what
+tools/pi/kiosk.sh asks of the snaps first, run on trees and with commands of the test's own."""
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -78,9 +79,9 @@ class Machine:
     def remove(self, name: str) -> None:
         (self.root / name).unlink()
 
-    def run(self, *arguments: str) -> subprocess.CompletedProcess:
+    def run(self, *arguments: str, script: Path = SCRIPT) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", str(SCRIPT), *arguments],
+            ["bash", str(script), *arguments],
             env={
                 **os.environ,
                 "PATH": f"{self.bin}:{os.environ['PATH']}",
@@ -223,3 +224,24 @@ def test_root_is_sent_away(machine, tmp_path, arguments):
 def test_another_usage_is_refused(machine, arguments):
     result = machine.run(*arguments)
     assert result.returncode == 2 and result.stderr.startswith("Usage")
+
+
+@pytest.mark.parametrize("missing", ["ubuntu-frame", "chromium", "ubuntu-frame chromium", ""])
+def test_the_kiosk_asks_for_each_snap_that_is_missing(machine, tmp_path, missing):
+    """And for none when none is: it goes on to the robot's configuration, which this tree's
+    python cannot read."""
+    tree = tmp_path / "tree"
+    shutil.copytree(TOOLS / "kiosk", tree / "tools" / "pi" / "kiosk")
+    shutil.copy(TOOLS / "kiosk.sh", tree / "tools" / "pi")
+    python = tree / "software" / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    python.chmod(0o755)
+    machine.say("no-snaps", "".join(f"{name}\n" for name in missing.split()))
+    result = machine.run("check", "pi", script=tree / "tools" / "pi" / "kiosk.sh")
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        f"install the snaps first, as root: snap install {missing}"
+        if missing
+        else "cannot read the robot's configuration for this profile"
+    ]

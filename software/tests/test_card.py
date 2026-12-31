@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import errno
 import importlib.util
 import io
 import json
@@ -1176,6 +1177,41 @@ def test_a_link_in_a_leftover_is_not_followed(work, tmp_path):
     assert (mine / "seed" / "user-data").read_bytes() == b"a hash"
 
 
+def test_a_file_of_a_leftover_with_a_name_elsewhere_keeps_its_text(work, tmp_path):
+    mine = tmp_path / "mine"
+    mine.write_text("mine", encoding="utf-8")
+    left = _left(work)
+    os.link(mine, left / "seed" / "mine")
+    os.utime(left, (0, 0))
+    card.delete_leftovers(CONFIG)
+    assert not left.exists()
+    assert mine.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_leftover_that_cannot_be_walked_is_still_deleted(work, monkeypatch):
+    """As by Python 3.11's ``rglob``, when the disk fails to list a folder of it."""
+
+    def broken(self, pattern):
+        raise OSError(errno.EIO, "cannot list it", str(self))
+
+    left = _left(work)
+    monkeypatch.setattr(card.Path, "rglob", broken)
+    card._wipe(left)
+    assert not left.exists()
+
+
+def test_a_failure_to_tidy_does_not_stop_the_command(monkeypatch, capsys):
+    def none() -> str:
+        raise FileNotFoundError("no usable temporary directory")
+
+    monkeypatch.setattr(card, "list_disks", lambda: [_disk()])
+    monkeypatch.setattr(card.tempfile, "gettempdir", none)
+    assert card.main(["disks"]) == 0
+    out, err = capsys.readouterr()
+    assert "can be the card" in out
+    assert "not looked for: no usable temporary directory" in err
+
+
 def test_the_administrators_part_deletes_no_leftover(work, tmp_path, monkeypatch):
     left = _left(work)
     monkeypatch.setattr(card, "write_card", lambda plan, config: 0)
@@ -1389,6 +1425,19 @@ def test_a_fetch_that_fails_says_so_and_keeps_nothing(monkeypatch, tmp_path):
         with pytest.raises(card.CardError, match=f"cannot fetch https://x/y: {reason}"):
             card._fetch("https://x/y", tmp_path / "y", timeout)
         assert list(tmp_path.glob("y*")) == []
+
+
+def test_a_fetch_that_fails_says_so_though_its_part_is_held_open(monkeypatch, tmp_path):
+    def urlopen(url, timeout):
+        raise urllib.error.URLError("no route")
+
+    def held(path, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(card.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(card.Path, "unlink", held)
+    with pytest.raises(card.CardError, match="cannot fetch https://x/y: no route"):
+        card._fetch("https://x/y", tmp_path / "y", 1)
 
 
 def test_gpg_gets_paths_relative_to_its_folder(monkeypatch, tmp_path):

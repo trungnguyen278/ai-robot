@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import logging
 import math
+import os
 import re
 import socket
 import time
@@ -129,9 +130,15 @@ def _item_message(item: PanelItem) -> dict[str, Any]:
 
 
 def _revision(folder: Path) -> str:
-    """A fingerprint of the renderer's files: it changes whenever one of them does."""
+    """A fingerprint of the renderer's files: it changes whenever one of them does. The
+    packages that npm puts there for the renderer's tests (ui/README.md), thousands of
+    files, are none of them."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    paths: list[Path] = []
+    for parent, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if name != "node_modules"]  # not entered
+        paths += [Path(parent, name) for name in names]
+    for path in sorted(p for p in paths if p.is_file()):
         digest.update(path.relative_to(folder).as_posix().encode())
         digest.update(b"\0")
         digest.update(path.read_bytes())

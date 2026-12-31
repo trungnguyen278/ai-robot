@@ -30,7 +30,7 @@ dependencies = [
 dev = [
   "livekit-api>=1.2.2,<2",  # the tests' rooms: tokens for a LiveKit server of their own
   "pyjwt>=2.10,<3",  # the tests check the robot's hand-made JWTs with a library of their own
-  "pytest>=8",
+  "pytest>=9",  # faulthandler_exit_on_timeout, below
   "ruff>=0.17,<0.18",
 ]
 tpm = [
@@ -47,6 +47,12 @@ packages = ["src/ai_robot"]
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 filterwarnings = ["error"]
+# A test that hangs ends the run with every thread's stack in the log, long before the job's
+# timeout-minutes, which says only that something hung. The limit is for one test, its fixtures
+# included: the slowest test file took 35 s in CI (2026-12-30). pytest stops counting once a
+# test has failed: a clean-up that hangs after that still waits for the job's limit.
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 
 [tool.ruff]
 line-length = 100

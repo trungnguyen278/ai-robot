@@ -11,10 +11,16 @@ takes only the time of its work.
   nothing is.
 - **Threads:** no time passes while one works for the loop (``run_in_executor``, which
   ``asyncio.to_thread`` and ``getaddrinfo`` use, and the executor's shutdown): the loop
-  waits for it as it would.
+  waits for it as it would. A thread whose waiter was cancelled is not waited for: the
+  clock may jump while it still works.
 - **Input and output** that the loop does not do itself, as a server in another thread
   or process, would find the clock jumped ahead: a test on virtual time keeps all of
   its own in the loop.
+- **A test that is stuck fails at once** (``Stuck``): with no timer set, no thread at work
+  for the loop and nothing to hear from, nothing can happen in it any more. On the wall
+  clock, it would wait without end. It cannot see what wakes the loop from elsewhere: a
+  thread of the test's own, a signal, or on Python 3.11 the end of a subprocess. A test
+  that waits for one of these runs on the wall clock.
 """
 
 from __future__ import annotations
@@ -28,6 +34,10 @@ from typing import Any, TypeVar
 T = TypeVar("T")
 
 
+class Stuck(RuntimeError):
+    """Nothing can happen in the loop any more."""
+
+
 class VirtualTimeLoop(asyncio.SelectorEventLoop):
     """An event loop on virtual time, which starts at zero."""
 
@@ -36,9 +46,12 @@ class VirtualTimeLoop(asyncio.SelectorEventLoop):
         self.thread_work = 0  # what threads do for the loop, not yet back
         super().__init__(_Jumping(self))
         # The loop runs at once a timer due within its clock's resolution (``_run_once``),
-        # which is 15.6 ms on Windows (time.get_clock_info): virtual time keeps only enough
-        # to absorb the rounding of a jump.
-        self._clock_resolution = 1e-9
+        # which is 15.6 ms on Windows until Python 3.13 (its What's New, ``time``): virtual
+        # time keeps only enough to absorb the rounding of a jump. It must also change the
+        # clock when added to it, or CPython 3.11 to 3.14 spin for ever: 1e-9 no longer does
+        # after 194 days (2**24 s; python/cpython#145703), 1e-6 does for 500 years. CPython
+        # 3.16 has no such attribute, and needs none (python/cpython#161032).
+        self._clock_resolution = 1e-6
 
     def time(self) -> float:
         return self.virtual_now
@@ -73,6 +86,11 @@ class _Jumping(selectors.DefaultSelector):
         ready = super().select(0)
         if ready or (timeout is not None and timeout <= 0):
             return ready
+        if timeout is None and not self._loop.thread_work and len(self.get_map()) == 1:
+            # Only the loop's own pipe is left, with which a thread wakes it. A task's repr
+            # says where it waits.
+            tasks = "\n".join(map(repr, asyncio.all_tasks(self._loop)))
+            raise Stuck(f"no timer, no thread and nothing to hear from, while these wait:\n{tasks}")
         if timeout is None or self._loop.thread_work:
             return super().select(timeout)  # what only the system can end
         self._loop.virtual_now += timeout
