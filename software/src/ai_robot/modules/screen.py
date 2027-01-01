@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import math
 import time
@@ -122,46 +123,44 @@ def _showing(kind: str, nullable: bool = False) -> dict[str, Any]:
     }
 
 
-def _data_schema(fields: Mapping[str, Any]) -> dict[str, Any]:
-    """The JSON Schema of a scene's data, from its fields in the vocabulary."""
-    properties: dict[str, Any] = {}
+def _seconds(longest: float, missing: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """An argument that says how long, up to ``longest``, and its limits."""
+    told = f"How long, in seconds: above 0, up to {longest:g}; {missing} when missing"
+    return {"type": "number", "description": told}, {"exclusiveMinimum": 0, "maximum": longest}
+
+
+def _scene_data(fields: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The arguments that give a scene's data, from its fields in the vocabulary, and the
+    limits of those that have one."""
+    arguments: dict[str, Any] = {}
+    limits: dict[str, Any] = {}
     for name, field in fields.items():
-        prop: dict[str, Any] = {"type": field["type"]}
+        argument: dict[str, Any] = {"type": field["type"], "description": field["description"]}
         if "values" in field:
-            prop["enum"] = list(field["values"])
+            argument["enum"] = list(field["values"])
         if "max_length" in field:
-            prop["maxLength"] = field["max_length"]
-        if "description" in field:
-            prop["description"] = field["description"]
-        properties[name] = prop
-    return {"type": "object", "properties": properties, "additionalProperties": False}
+            longest = field["max_length"]
+            argument["description"] += f"; up to {longest} characters"
+            limits[name] = {"maxLength": longest}
+        arguments[name] = argument
+    return arguments, limits
 
 
 def capabilities(
-    vocabulary: Mapping[str, Any],
-    *,
-    reaction_seconds: float,
-    reaction_max_seconds: float,
-    scene_max_seconds: float,
+    vocabulary: Mapping[str, Any], *, reaction_seconds: float, reaction_max_seconds: float
 ) -> list[Capability]:
-    """What the cloud can ask of the screen, from the screen protocol's vocabulary, so
-    that the cloud sees exactly the expressions, colours and scenes the renderer draws,
-    but the robot's own scenes (``robot_only``, such as set-up). A reaction lasts
-    ``reaction_seconds`` unless the cloud says, up to ``reaction_max_seconds``; a scene,
-    up to ``scene_max_seconds``."""
-    expressions = dict(vocabulary["expressions"])
-    looks = "; ".join(f"{name}: {look}" for name, look in expressions.items())
+    """What the cloud can ask of the screen beside its scenes (``scene_capabilities``), from
+    the screen protocol's vocabulary, so that the cloud sees exactly the expressions and the
+    colours the renderer draws. A reaction lasts ``reaction_seconds`` unless the cloud says,
+    up to ``reaction_max_seconds``."""
+    looks = "; ".join(f"{name}: {look}" for name, look in vocabulary["expressions"].items())
+    expression = {"type": "string", "enum": list(vocabulary["expressions"])}
     tone = {
         "type": "string",
         "enum": list(vocabulary["tones"]),
         "description": "A colour; the expression's own when missing",
     }
-    scenes = {
-        name: scene
-        for name, scene in vocabulary["scenes"].items()
-        if not scene.get("robot_only", False)
-    }
-    contents = "; ".join(f"{name}: {scene['description']}" for name, scene in scenes.items())
+    seconds, seconds_limits = _seconds(reaction_max_seconds, f"{reaction_seconds:g}")
     return [
         Capability(
             name="screen.show_expression",
@@ -173,22 +172,14 @@ def capabilities(
             input_schema={
                 "type": "object",
                 "properties": {
-                    "expression": {
-                        "type": "string",
-                        "enum": list(expressions),
-                        "description": looks,
-                    },
-                    "seconds": {
-                        "type": "number",
-                        "exclusiveMinimum": 0,
-                        "maximum": reaction_max_seconds,
-                        "description": f"How long; {reaction_seconds:g} when missing",
-                    },
+                    "expression": {**expression, "description": looks},
+                    "seconds": seconds,
                     "tone": tone,
                 },
                 "required": ["expression"],
                 "additionalProperties": False,
             },
+            limits={"properties": {"seconds": seconds_limits}},
             output_schema=_showing("expression"),
             safety=SafetyClass.INFORMATIONAL,
         ),
@@ -202,11 +193,7 @@ def capabilities(
             input_schema={
                 "type": "object",
                 "properties": {
-                    "expression": {
-                        "type": ["string", "null"],
-                        "enum": [*expressions, None],
-                        "description": looks,
-                    },
+                    "expression": {"anyOf": [expression, {"type": "null"}], "description": looks},
                     "tone": tone,
                 },
                 "required": ["expression"],
@@ -216,42 +203,50 @@ def capabilities(
             safety=SafetyClass.INFORMATIONAL,
         ),
         Capability(
-            name="screen.show_scene",
-            title="Show a scene",
+            name="screen.clear_scene",
+            title="Clear the scene",
             description=(
-                "Fill the screen with a scene while the face watches from a corner. "
-                "null removes the scene the cloud asked for."
+                "Take away the scene that the cloud asked for; one of the robot's own may "
+                "still show."
             ),
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "scene": {
-                        "type": ["string", "null"],
-                        "enum": [*scenes, None],
-                        "description": contents,
-                    },
-                    "data": {"type": "object", "description": "What the scene shows"},
-                    "seconds": {
-                        "type": "number",
-                        "exclusiveMinimum": 0,
-                        "maximum": scene_max_seconds,
-                        "description": "How long; until replaced or removed when missing",
-                    },
-                },
-                "required": ["scene"],
-                "additionalProperties": False,
-                "allOf": [
-                    {
-                        "if": {"properties": {"scene": {"const": name}}},
-                        "then": {"properties": {"data": _data_schema(scene["data"])}},
-                    }
-                    for name, scene in scenes.items()
-                ],
-            },
+            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
             output_schema=_showing("scene", nullable=True),
             safety=SafetyClass.INFORMATIONAL,
         ),
     ]
+
+
+def scene_capabilities(
+    vocabulary: Mapping[str, Any], *, scene_max_seconds: float
+) -> dict[str, Capability]:
+    """The tool that shows each scene of the vocabulary, by the scene's name, but the robot's
+    own scenes (``robot_only``, such as set-up). Each scene has its own, so that its schema
+    says what that scene needs, and the cloud can keep from its model one whose data it fills
+    itself. A scene lasts up to ``scene_max_seconds``."""
+    offered: dict[str, Capability] = {}
+    seconds, seconds_limits = _seconds(scene_max_seconds, "until replaced or cleared")
+    for name, scene in vocabulary["scenes"].items():
+        if scene.get("robot_only", False):
+            continue
+        arguments, limits = _scene_data(scene["data"])
+        offered[name] = Capability(
+            name=f"screen.show_{name}",
+            title=f"Show the {name}",
+            description=(
+                "Fill the screen with a scene while the face watches from a corner. "
+                f"{scene['description']}."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {**arguments, "seconds": seconds},
+                "required": list(scene.get("required", [])),
+                "additionalProperties": False,
+            },
+            limits={"properties": {**limits, "seconds": seconds_limits}},
+            output_schema=_showing("scene", nullable=True),
+            safety=SafetyClass.INFORMATIONAL,
+        )
+    return offered
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,11 +458,13 @@ class ScreenModule(Module):
             vocabulary,
             reaction_seconds=self.reaction_seconds,
             reaction_max_seconds=self.reaction_max_seconds,
-            scene_max_seconds=self.scene_max_seconds,
         )
-        handlers = (self._show_expression, self._set_mood, self._show_scene)
+        handlers = (self._show_expression, self._set_mood, self._clear_scene)
         for capability, handler in zip(offered, handlers, strict=True):
             self.capabilities.add(capability, handler)
+        scenes = scene_capabilities(vocabulary, scene_max_seconds=self.scene_max_seconds)
+        for name, capability in scenes.items():
+            self.capabilities.add(capability, functools.partial(self._show_scene, name))
         self.capabilities.add_event(TOUCHED)
         self.capabilities.offer()
         self.settings.offer()
@@ -751,15 +748,17 @@ class ScreenModule(Module):
         self.faces.put(CLOUD_MOOD, face, priority=ScreenPriority.AMBIENT)
         return await self._showing_expression()
 
-    async def _show_scene(self, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
-        name = arguments["scene"]
-        data = arguments.get("data", {})
-        scene = None if name is None else self._scene(name, data)
+    async def _show_scene(self, name: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        data = {key: value for key, value in arguments.items() if key != "seconds"}
+        return await self._put_scene(self._scene(name, data), arguments.get("seconds"))
+
+    async def _clear_scene(self, _arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        return await self._put_scene(None)
+
+    async def _put_scene(self, scene: Scene | None, seconds: float | None = None) -> dict[str, Any]:
+        """Show ``scene`` for the cloud, or take its scene away."""
         self.scenes.put(
-            CLOUD_SCENE,
-            scene,
-            priority=ScreenPriority.REACTION,
-            expires=self._expires(arguments.get("seconds")),
+            CLOUD_SCENE, scene, priority=ScreenPriority.REACTION, expires=self._expires(seconds)
         )
         await self._refresh()
         assert self.state is not None
