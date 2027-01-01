@@ -21,6 +21,26 @@ from ai_robot.ports.updates import Refusal, UpdateNotice, UpdateRequest, UpdateS
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}  # where plain http:// and ws:// may go (SEC-1)
 
+# What a tool's input schema is made of: the keywords that the tool calls of Google's,
+# OpenAI's and Anthropic's models all read, so that the cloud hands a tool to any of them
+# unchanged (EXT-10). Read 2027-01-01: ai.google.dev, "Structured outputs" and "Function
+# calling"; developers.openai.com, "Structured model outputs", supported schemas;
+# platform.claude.com, "Structured outputs schema rules". Google ignores ``allOf`` and a
+# text's length; OpenAI refuses ``allOf`` and ``if``, and Anthropic a number's bounds and
+# ``oneOf``, in strict mode.
+INPUT_KEYWORDS = frozenset(
+    {
+        "description",
+        "type",
+        "enum",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "anyOf",
+    }
+)
+
 
 def check_url(name: str, url: str, schemes: tuple[str, str]) -> str:
     """``url`` if its scheme is the secure one of ``schemes``, or the other one to this
@@ -55,17 +75,43 @@ def _name(kind: str, name: str) -> str:
     return name
 
 
+def _check_read(name: str, schema: Any) -> None:
+    """``ValueError`` if a model would not read all of ``schema``, a valid JSON Schema."""
+    if not isinstance(schema, Mapping):
+        raise ValueError(f"{name} must be an object: true and false tell a model nothing")
+    unread = sorted(set(schema) - INPUT_KEYWORDS)
+    if unread:
+        raise ValueError(f"{name} holds what models do not read: {', '.join(unread)}")
+    if "anyOf" in schema and set(schema) - {"description"} != {"anyOf"}:
+        # Google ignores an anyOf beside a type, and Anthropic refuses it.
+        raise ValueError(f"{name}: anyOf stands alone, each branch whole")
+    if "enum" in schema and not isinstance(schema.get("type"), str):
+        # Anthropic has null be a branch of an anyOf, rather than a second type.
+        raise ValueError(f"{name}: an enum has one type; null is a branch of an anyOf")
+    if schema.get("additionalProperties", False) is not False:
+        raise ValueError(f"{name}: additionalProperties may only be false")
+    for key, each in schema.get("properties", {}).items():
+        _check_read(f"{name}, {key}", each)
+    for index, each in enumerate(schema.get("anyOf", ())):
+        _check_read(f"{name}, anyOf {index}", each)
+    if "items" in schema:
+        _check_read(f"{name}, items", schema["items"])
+
+
 @dataclass(frozen=True, slots=True)
 class Capability:
     """Something the robot does when the cloud asks: an MCP tool.
 
-    ``name`` starts with the owning module's name (``screen.show_scene``). The schemas
+    ``name`` starts with the owning module's name (``screen.set_mood``). The schemas
     are JSON Schema 2020-12, kept as deep, read-only copies: ``input_schema`` describes
-    the arguments, an object; ``output_schema``, if any, the result's data. ``version``
-    changes when the meaning does (EXT-7). ``covers_screen``, the robot's own and never
-    sent, says that the tool shows something over the whole screen, as the settings
-    panel does: the robot refuses it while a Drop In lasts, since nothing may cover the
-    Drop In's sign (docs/decisions/0031).
+    the arguments, an object, in the keywords that models read (``INPUT_KEYWORDS``);
+    ``output_schema``, if any, the result's data. ``limits``, the robot's own and never
+    sent, is a schema of the bounds that not every model reads, such as a number's maximum
+    or a text's length: the robot checks the arguments against it too, and the argument's
+    description tells it. ``version`` changes when the meaning does (EXT-7).
+    ``covers_screen``, the robot's own and never sent, says that the tool shows something
+    over the whole screen, as the settings panel does: the robot refuses it while a Drop In
+    lasts, since nothing may cover the Drop In's sign (docs/decisions/0031).
     """
 
     name: str
@@ -76,6 +122,7 @@ class Capability:
     output_schema: Mapping[str, Any] | None = None
     title: str | None = None
     covers_screen: bool = False
+    limits: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _name("capability", self.name)
@@ -88,7 +135,12 @@ class Capability:
         if schema.get("type") != "object":
             raise ValueError(f"{self.name} input_schema must describe an object")
         Schema(f"{self.name} input_schema", schema)
+        _check_read(f"{self.name} input_schema", schema)
         object.__setattr__(self, "input_schema", schema)
+        if self.limits is not None:
+            limits = frozen(f"{self.name} limits", self.limits)
+            Schema(f"{self.name} limits", limits)
+            object.__setattr__(self, "limits", limits)
         if self.output_schema is not None:
             output = frozen(f"{self.name} output_schema", self.output_schema)
             Schema(f"{self.name} output_schema", output)

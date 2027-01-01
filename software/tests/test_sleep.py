@@ -35,7 +35,7 @@ from ai_robot.messages import (
     WakeReason,
     WakeUp,
 )
-from ai_robot.modules.screen import Arbiter, ScreenModule
+from ai_robot.modules.screen import Arbiter, ScreenModule, load_vocabulary
 from ai_robot.ports import DisplayPower, Panel, PanelItem, PanelSection
 
 TIMEOUT = 2.0
@@ -90,8 +90,7 @@ class Robot:
 
     async def cloud_shows(self, scene: str, data: dict[str, Any]) -> None:
         """Show ``scene`` as the cloud asks for one."""
-        arguments = {"scene": scene, "data": data}
-        self.bus.publish(CapabilityCall("c1", "screen.show_scene", arguments))
+        self.bus.publish(CapabilityCall("c1", f"screen.show_{scene}", data))
         result = await within(self.results.get(), TIMEOUT)
         assert result.error is None
 
@@ -276,11 +275,17 @@ def test_something_that_starts_while_it_sleeps_wakes_it_and_lights_the_screen() 
     asyncio.run(main())
 
 
-async def show_timer(robot: Robot, source: str, data: dict[str, Any]) -> None:
-    """Show a timer as a module does, without keep_awake, or through the cloud's capability.
+@pytest.fixture
+def timer_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The vocabulary, whose timer the cloud may show: it stands for any scene offered to
+    the cloud with a ``keeps_awake_until``, which holds on both paths."""
+    vocabulary = load_vocabulary()
+    del vocabulary["scenes"]["timer"]["robot_only"]
+    monkeypatch.setattr("ai_robot.modules.screen.load_vocabulary", lambda: vocabulary)
 
-    The timer is the robot's own, which the cloud module refuses to the cloud. It stands
-    here for any scene with a ``keeps_awake_until``, which holds on both paths."""
+
+async def show_timer(robot: Robot, source: str, data: dict[str, Any]) -> None:
+    """Show a timer as a module does, without keep_awake, or through the cloud's tool."""
     if source == "cloud":
         await robot.cloud_shows("timer", data)
     else:
@@ -288,6 +293,7 @@ async def show_timer(robot: Robot, source: str, data: dict[str, Any]) -> None:
         await settle()
 
 
+@pytest.mark.usefixtures("timer_offered")
 @pytest.mark.parametrize("source", ["cloud", "module"])
 def test_a_timer_keeps_it_awake_until_it_rings(source: str) -> None:
     async def main() -> None:
@@ -302,6 +308,7 @@ def test_a_timer_keeps_it_awake_until_it_rings(source: str) -> None:
     asyncio.run(main())
 
 
+@pytest.mark.usefixtures("timer_offered")
 @pytest.mark.parametrize(
     ("source", "ends_at"),
     [("cloud", "passed"), ("module", "passed"), ("module", "missing"), ("module", "soon")],
