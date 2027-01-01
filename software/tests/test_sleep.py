@@ -277,7 +277,10 @@ def test_something_that_starts_while_it_sleeps_wakes_it_and_lights_the_screen() 
 
 
 async def show_timer(robot: Robot, source: str, data: dict[str, Any]) -> None:
-    """Show a timer as the cloud asks for one, or as a module does, without keep_awake."""
+    """Show a timer as a module does, without keep_awake, or through the cloud's capability.
+
+    The timer is the robot's own, which the cloud module refuses to the cloud. It stands
+    here for any scene with a ``keeps_awake_until``, which holds on both paths."""
     if source == "cloud":
         await robot.cloud_shows("timer", data)
     else:

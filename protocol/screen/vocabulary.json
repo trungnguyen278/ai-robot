@@ -18,7 +18,8 @@
   },
   "scenes": {
     "charging": {
-      "description": "A battery filling up, with the level from the status",
+      "description": "A battery filling up, with the level from the status. Only the robot knows whether it is plugged in, so its system module shows it, as the robot is plugged in",
+      "robot_only": true,
       "data": {}
     },
     "clock": {
@@ -58,7 +59,8 @@
       }
     },
     "timer": {
-      "description": "A ring that empties as the time runs out; pulses at zero",
+      "description": "A timer that the robot runs: a ring that empties as the time runs out, and pulses at zero. A scene makes no sound, so only the module that runs the robot's timers, and rings them, shows it",
+      "robot_only": true,
       "keeps_awake_until": "ends_at",
       "data": {
         "ends_at": {"type": "number", "description": "Unix time, in seconds on the software's clock, when it rings"},
