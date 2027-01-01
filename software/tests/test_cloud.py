@@ -624,15 +624,33 @@ def test_the_screens_capabilities_follow_the_vocabulary() -> None:
     assert list(expression["enum"]) == list(vocabulary["expressions"])
     assert list(show.input_schema["properties"]["tone"]["enum"]) == vocabulary["tones"]
     assert list(mood.input_schema["properties"]["expression"]["enum"])[-1] is None
-    offered = [name for name, spec in vocabulary["scenes"].items() if not spec.get("robot_only")]
-    assert "setup" not in offered
-    assert list(scene.input_schema["properties"]["scene"]["enum"]) == [*offered, None]
-    timer = next(
-        branch["then"]["properties"]["data"]
+    data = {
+        branch["if"]["properties"]["scene"]["const"]: branch["then"]["properties"]["data"]
         for branch in scene.input_schema["allOf"]
-        if branch["if"]["properties"]["scene"]["const"] == "timer"
+    }
+    assert data["weather"]["properties"]["place"]["maxLength"] == 18
+
+
+def test_the_cloud_is_offered_only_the_scenes_that_are_not_the_robots_own() -> None:
+    """Listed by name: a scene offered to the cloud promises what the robot does. A timer
+    drawn for it would never ring."""
+    vocabulary = load_vocabulary()
+    limits = {key: SCREEN[key] for key in SCREEN if key != "voice_rate"}
+    schema = capabilities(vocabulary, **limits)[2].input_schema
+    offered = ["charging", "clock", "weather"]
+    assert sorted(set(vocabulary["scenes"]) - set(offered)) == [
+        "drop_in",
+        "reset",
+        "setup",
+        "timer",
+    ]
+    scene = schema["properties"]["scene"]
+    assert list(scene["enum"]) == [*offered, None]
+    assert scene["description"] == "; ".join(
+        f"{name}: {vocabulary['scenes'][name]['description']}" for name in offered
     )
-    assert timer["properties"]["label"]["maxLength"] == 16
+    branches = [branch["if"]["properties"]["scene"]["const"] for branch in schema["allOf"]]
+    assert branches == offered
 
 
 def test_scene_data_the_renderer_cannot_draw_is_refused() -> None:
@@ -645,21 +663,31 @@ def test_scene_data_the_renderer_cannot_draw_is_refused() -> None:
             assert data is None and error is not None
             assert error.startswith("invalid arguments: data.condition: breaks enum [")
             assert "sunny" not in error
-            long = {"scene": "timer", "data": {"label": "x" * 17}}
-            assert (await cloud.call("screen.show_scene", long))[1] is not None
+            long = {"scene": "weather", "data": {"place": "x" * 19}}
+            data, error = await cloud.call("screen.show_scene", long)
+            assert data is None and error is not None
+            assert error.startswith("invalid arguments: data.place: breaks maxLength")
             assert screen.state.scene is None
 
     asyncio.run(main())
 
 
-def test_the_cloud_cannot_show_the_set_up_code() -> None:
+@pytest.mark.parametrize(
+    ("scene", "data"),
+    [
+        ("setup", {"state": "code", "code": "12345678", "link": "setup:2:3F7A:12345678"}),
+        ("timer", {"ends_at": 1798812300, "duration": 300}),
+    ],
+)
+def test_the_cloud_cannot_show_a_scene_of_the_robots_own(scene: str, data: dict[str, Any]) -> None:
     async def main() -> None:
         screen, cloud, module, link = screen_robot()
         async with running(module, link):
             await until(lambda: cloud.online)
-            fake = {"state": "code", "code": "12345678", "link": "setup:2:3F7A:12345678"}
-            data, error = await cloud.call("screen.show_scene", {"scene": "setup", "data": fake})
-            assert data is None and error is not None and error.startswith("invalid arguments")
+            arguments = {"scene": scene, "data": data}
+            shown, error = await cloud.call("screen.show_scene", arguments)
+            assert shown is None and error is not None
+            assert error.startswith("invalid arguments: scene: breaks enum [")
             assert screen.state.scene is None
 
     asyncio.run(main())
