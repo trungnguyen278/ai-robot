@@ -69,17 +69,18 @@
       }
     },
     "weather": {
-      "description": "An animated sky, the temperature and the place",
+      "description": "An animated sky, the temperature and the place. Its data are real measurements, or a forecast, that the caller has, never an estimate",
+      "required": ["condition", "temperature"],
       "data": {
         "condition": {
           "type": "string",
           "values": ["clear", "partly-cloudy", "cloudy", "rain", "storm", "snow", "fog"],
           "description": "The sky"
         },
-        "temperature": {"type": "number", "description": "In the unit"},
+        "temperature": {"type": "number", "description": "The temperature, in the unit"},
         "unit": {"type": "string", "values": ["C", "F"], "description": "C when missing"},
         "night": {"type": "boolean", "description": "true to show the moon instead of the sun"},
-        "place": {"type": "string", "max_length": 18, "description": "Optional"}
+        "place": {"type": "string", "max_length": 18, "description": "The place's name (optional)"}
       }
     }
   },

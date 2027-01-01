@@ -156,6 +156,7 @@ class Offer:
     owner: str
     capability: Capability
     inputs: Schema
+    limits: Schema | None
     outputs: Schema | None
 
 
@@ -432,11 +433,13 @@ class CloudModule(Module):
                 current.owner,
             )
             return
+        limits = capability.limits
         outputs = capability.output_schema
         self.capabilities[capability.name] = Offer(
             message.owner,
             capability,
             Schema(f"{capability.name} input_schema", capability.input_schema),
+            None if limits is None else Schema(f"{capability.name} limits", limits),
             None if outputs is None else Schema(f"{capability.name} output_schema", outputs),
         )
         if capability.safety not in self.allowed:
@@ -635,6 +638,8 @@ class CloudModule(Module):
             await self.link.reply(call, error=f"unknown capability {call.name}")
             return
         problem = offer.inputs.problem(call.arguments)
+        if problem is None and offer.limits is not None:
+            problem = offer.limits.problem(call.arguments)
         if problem is not None:
             await self.link.reply(call, error=f"invalid arguments: {problem}")
             return
