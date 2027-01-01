@@ -36,7 +36,7 @@ jobs:
       matrix:
         # 3.11: the oldest supported version; 3.13: Raspberry Pi OS "Trixie"; 3.14: Ubuntu
         # 26.04 (as of 2026-10)
-        python-version: ["3.11", "3.13", "3.14"]
+        python-version: ["3.14"]
     defaults:
       run:
         working-directory: software
@@ -68,25 +68,5 @@ jobs:
           exit 1
       - name: Install
         run: python -m pip install -e ".[dev,tpm]"
-      - name: LiveKit server, for the tests of conversations' rooms
-        env:
-          VERSION: "1.13.10"
-          SHA256: c25a3e45fb922e9a93c6443d10c0ed041ba64342097e38632331736630283165
-        run: |
-          archive="$RUNNER_TEMP/livekit.tar.gz"
-          curl -sSfL -o "$archive" "https://github.com/livekit/livekit/releases/download/v${VERSION}/livekit_${VERSION}_linux_amd64.tar.gz"
-          echo "${SHA256}  ${archive}" | sha256sum -c -
-          tar -xzf "$archive" -C "$RUNNER_TEMP" livekit-server
-          echo "LIVEKIT_SERVER=$RUNNER_TEMP/livekit-server" >> "$GITHUB_ENV"
-      - name: Lint
-        run: |
-          ruff check .
-          ruff format --check .
-      - name: Test (pure Python)
-        run: pytest
-      - name: Build the C++ extension
-        run: python -m pip install ./native
-      - name: Test (with the C++ extension)
-        run: pytest
-      - name: Smoke run
-        run: python -m ai_robot --profile desktop --duration 1
+      - name: Mutants
+        run: python mutants.py

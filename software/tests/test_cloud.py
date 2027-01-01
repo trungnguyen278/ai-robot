@@ -808,7 +808,9 @@ def test_the_cloud_cannot_show_a_scene_of_the_robots_own(scene: str) -> None:
         screen, cloud, module, link = screen_robot()
         async with running(module, link):
             await until(lambda: cloud.online)
-            shown, error = await cloud.call(f"screen.show_{scene}", {})
+            # Sent though the catalogue lacks it, which a cloud's MCP client would not do.
+            call = cloud.begin(f"screen.show_{scene}", {})
+            shown, error = await cloud.outcome(call, TIMEOUT)
             assert (shown, error) == (None, f"unknown capability screen.show_{scene}")
             assert screen.state.scene is None
 
